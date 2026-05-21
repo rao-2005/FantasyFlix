@@ -1,0 +1,1088 @@
+import { Ionicons } from '@expo/vector-icons';
+import { BlurView } from 'expo-blur';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Dimensions,
+  FlatList,
+  Modal,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+  AppState,
+} from 'react-native';
+import WebView from 'react-native-webview';
+
+import { fetchAnilistId } from '../../api/anilist';
+import { fetchMalId } from '../../api/mal';
+import { fetchSeasonDetails } from '../../api/tmdb';
+import { ProviderConfig, buildEmbedUrl } from '../../constants/providers';
+import { Theme } from '../../constants/theme';
+import { useHistoryStore } from '../../store/historyStore';
+import { loadProgress, saveProgress, useProviderStore } from '../../store/providerStore';
+import { useWatchPartyStore } from '../../store/watchPartyStore';
+import { AppDialog } from '../ui/AppDialog';
+
+const { width: SCREEN_WIDTH } = Dimensions.get('window');
+export const PLAYER_HEIGHT = Math.round(SCREEN_WIDTH * (9 / 16));
+
+/**
+ * Injected into the WebView so we can relay postMessage events that
+ * come from the embedded iframe (same-origin restriction is bypassed
+ * because the WebView page itself listens at the top window level).
+ */
+const INJECTED_JS = `
+  (function() {
+    // 1. Relay messages from iframes (existing logic)
+    function relay(event) {
+      try {
+        window.ReactNativeWebView.postMessage(
+          typeof event.data === 'string' ? event.data : JSON.stringify(event.data)
+        );
+      } catch(_) {}
+    }
+    window.addEventListener('message', relay);
+    document.addEventListener('message', relay);
+
+    // 2. Aggressive Ad/Popup Blocking
+    window.open = function() { console.log('Blocked window.open'); return null; };
+    window.alert = function() { return true; };
+    window.confirm = function() { return true; };
+    
+    // Prevent redirecting the top window
+    window.onbeforeunload = null;
+
+    // 3. Inject Ad-Blocking CSS
+    // NOTE: We intentionally do NOT target div[style*="z-index: 2147483647"] here
+    // because many players (e.g. VidKing) render their control overlays at that z-index.
+    const style = document.createElement('style');
+    style.innerHTML = \`
+      #popunder, .ad, .ads, [id*="popunder"], [class*="popunder"],
+      .overlay-ads, #overlay-ads, [id*="overlay-ads"],
+      iframe[src*="ads"], iframe[src*="googleads"] { 
+        display: none !important; 
+        pointer-events: none !important;
+        visibility: hidden !important;
+        width: 0 !important;
+        height: 0 !important;
+      }
+      body { overflow: hidden !important; } /* Prevent scrolling away from player */
+    \`;
+    document.head.appendChild(style);
+
+    // 4. Repeatedly scrub for new ad elements (MutationObserver could be overkill, simple interval for now)
+    setInterval(() => {
+      document.querySelectorAll('a[target="_blank"]').forEach(a => a.target = "_self");
+    }, 1000);
+  })();
+  true;
+`;
+const INJECTED_JS_MINIMAL = `
+  (function() {
+    function relay(event) {
+      try {
+        window.ReactNativeWebView.postMessage(
+          typeof event.data === 'string' ? event.data : JSON.stringify(event.data)
+        );
+      } catch(_) {}
+    }
+    window.addEventListener('message', relay);
+    document.addEventListener('message', relay);
+  })();
+  true;
+`;
+interface Season {
+  season_number: number;
+  episode_count: number;
+  name: string;
+}
+
+interface VideoPlayerProps {
+  tmdbId: number;
+  imdbId?: string;
+  mediaType: 'movie' | 'tv';
+  /** Flag for anime content to use specialized streaming links */
+  isAnime?: boolean;
+  /** Pass movie.seasons from TMDB response (TV only) */
+  seasons?: Season[];
+  isDark: boolean;
+  accentColor: string;
+  title: string;
+  posterPath: string;
+  initialSeason?: number;
+  initialEpisode?: number;
+}
+
+export function VideoPlayer({
+  tmdbId,
+  imdbId,
+  mediaType,
+  isAnime,
+  seasons,
+  isDark,
+  accentColor,
+  title,
+  posterPath,
+  initialSeason,
+  initialEpisode,
+}: VideoPlayerProps) {
+  const providers = useProviderStore(s => s.providers);
+  const selectedId = useProviderStore(s => s.selectedProviderId);
+  const selectProvider = useProviderStore(s => s.selectProvider);
+  const initProviders = useProviderStore(s => s.init);
+  const addToHistory = useHistoryStore(s => s.addToHistory);
+  const getHistoryItem = useHistoryStore(s => s.getHistoryItem);
+
+  const [season, setSeason] = useState(initialSeason || 1);
+  const [episode, setEpisode] = useState(initialEpisode || 1);
+  const [seasonData, setSeasonData] = useState<any>(null);
+  const [notReleased, setNotReleased] = useState(false);
+  const [isLoading, setIsLoading] = useState(true);
+
+  // Fallback to clear loading overlay if postMessage/onLoadEnd fail (e.g., Vidrock)
+  useEffect(() => {
+    if (isLoading) {
+      const timer = setTimeout(() => {
+        setIsLoading(false);
+      }, 5000);
+      return () => clearTimeout(timer);
+    }
+  }, [isLoading]);
+  const [hasError, setHasError] = useState(false);
+  const [playerKey, setPlayerKey] = useState(0);
+  const [resumeAt, setResumeAt] = useState(0);
+  const [malId, setMalId] = useState<number | null>(null);
+  const [anilistId, setAnilistId] = useState<number | null>(null);
+
+  const wpStore = useWatchPartyStore();
+  const isWPActive = wpStore.roomId !== null && wpStore.tmdbId === tmdbId;
+
+  const webViewRef = useRef<any>(null);
+  const localProgressRef = useRef<number>(0);
+  const durationRef = useRef<number>(0);
+  const lastBumpRef = useRef<number>(0); // Cooldown to prevent reload loops
+  const prevRemoteTimestampRef = useRef<number>(0); // Track previous host timestamp to detect seeks
+  const prevRemoteUpdatedAtRef = useRef<number>(0); // Track when the previous update came
+
+  // Keep fresh refs for watch party state so handleMessage never goes stale
+  const wpActiveRef = useRef(isWPActive);
+  const wpStoreRef = useRef(wpStore);
+  wpActiveRef.current = isWPActive;
+  wpStoreRef.current = wpStore;
+
+  // Fetch remote provider config on mount and every 5 minutes
+  useEffect(() => {
+    initProviders();
+    const interval = setInterval(() => {
+      initProviders();
+    }, 5 * 60 * 1000);
+    return () => clearInterval(interval);
+  }, [initProviders]);
+
+  const saveCurrentProgress = useCallback(() => {
+    const prog = localProgressRef.current;
+    if (prog >= 1) {
+      saveProgress(tmdbId, season, episode, prog);
+      const provIndex = providers.findIndex(p => p.id === selectedId);
+      const provName = providers[provIndex]?.name;
+      addToHistory({
+        id: String(tmdbId),
+        type: mediaType,
+        title,
+        thumbnail: posterPath,
+        progress: prog,
+        duration: durationRef.current || 0,
+        seasonNumber: season,
+        episodeNumber: episode,
+        selectedProvider: provName,
+        selectedProviderIndex: provIndex !== -1 ? provIndex : undefined,
+      });
+    }
+  }, [tmdbId, mediaType, title, posterPath, season, episode, selectedId, providers]);
+
+  const saveCurrentProgressRef = useRef(saveCurrentProgress);
+  useEffect(() => {
+    saveCurrentProgressRef.current = saveCurrentProgress;
+  }, [saveCurrentProgress]);
+
+  // Restore saved progress whenever season / episode changes
+  // For WP guests: ALWAYS use host timestamp, never local saved progress
+  useEffect(() => {
+    if (isWPActive && !wpStore.isHost) {
+      // Guest: use host's timestamp, ignoring any locally saved progress
+      setResumeAt(wpStore.timestamp);
+      localProgressRef.current = wpStore.timestamp;
+      prevRemoteTimestampRef.current = wpStore.timestamp;
+      prevRemoteUpdatedAtRef.current = wpStore.lastUpdatedAt;
+    } else {
+      loadProgress(tmdbId, season, episode).then((val) => {
+        setResumeAt(val);
+        localProgressRef.current = val;
+        saveCurrentProgressRef.current(); // Save immediately on episode/season switch
+      });
+    }
+  }, [tmdbId, season, episode, isWPActive, wpStore.isHost]);
+
+  const prevProvRef = useRef(selectedId);
+  useEffect(() => {
+    if (prevProvRef.current !== selectedId) {
+      saveCurrentProgressRef.current(); // Save immediately on provider switch
+      prevProvRef.current = selectedId;
+    }
+  }, [selectedId]);
+
+  // Pre-select provider on mount
+  const hasRestoredProvider = useRef(false);
+  useEffect(() => {
+    if (!hasRestoredProvider.current && providers.length > 0) {
+      const item = getHistoryItem(tmdbId);
+      if (item && item.selectedProvider) {
+        const match = providers.find(p => p.name === item.selectedProvider);
+        if (match) {
+          selectProvider(match.id);
+        } else if (item.selectedProviderIndex !== undefined && providers[item.selectedProviderIndex]) {
+          selectProvider(providers[item.selectedProviderIndex].id);
+        }
+      }
+      hasRestoredProvider.current = true;
+    }
+  }, [providers, tmdbId, getHistoryItem, selectProvider]);
+
+  // Fetch TV season data
+  useEffect(() => {
+    if (mediaType === 'tv') {
+      fetchSeasonDetails(tmdbId, season).then(data => {
+        if (data) setSeasonData(data);
+      });
+    }
+  }, [mediaType, tmdbId, season]);
+
+  // Sync Watch Party Guest State — detect host seeks vs normal playback
+  useEffect(() => {
+    if (isWPActive && !wpStore.isHost) {
+      // Handle season/episode/server changes immediately (these are intentional host actions)
+      let needsReload = false;
+      if (wpStore.season !== season) { setSeason(wpStore.season); needsReload = true; }
+      if (wpStore.episode !== episode) { setEpisode(wpStore.episode); needsReload = true; }
+      if (wpStore.server && wpStore.server !== selectedId) {
+        selectProvider(wpStore.server);
+        needsReload = true;
+      }
+
+      if (needsReload) {
+        // Season/episode/server change → always reload immediately, reset cooldown
+        setResumeAt(wpStore.timestamp);
+        localProgressRef.current = wpStore.timestamp;
+        prevRemoteTimestampRef.current = wpStore.timestamp;
+        prevRemoteUpdatedAtRef.current = wpStore.lastUpdatedAt;
+        lastBumpRef.current = Date.now();
+        bump();
+        return;
+      }
+
+      // --- Detect if host did an intentional seek (skip 10s, scrub, etc.) ---
+      // Compare how much the remote timestamp jumped vs how much wall-clock time passed.
+      // Normal playback: timestamp advances ~1s per 1s of wall-clock. 
+      // A seek: timestamp jumps by 10+ seconds but wall-clock only advanced ~5s.
+      const prevTs = prevRemoteTimestampRef.current;
+      const prevAt = prevRemoteUpdatedAtRef.current;
+      const remoteJump = Math.abs(wpStore.timestamp - prevTs);
+      const wallClockElapsed = prevAt > 0 ? (wpStore.lastUpdatedAt - prevAt) / 1000 : 999;
+      
+      // Update refs for next comparison
+      prevRemoteTimestampRef.current = wpStore.timestamp;
+      prevRemoteUpdatedAtRef.current = wpStore.lastUpdatedAt;
+
+      // If the remote timestamp jumped much more than wall-clock time, host seeked
+      const isHostSeek = remoteJump > 8 && (remoteJump > wallClockElapsed * 2);
+
+      // Enforce 15-second cooldown after each bump to let the player load
+      const timeSinceLastBump = Date.now() - lastBumpRef.current;
+      if (lastBumpRef.current > 0 && timeSinceLastBump < 15000) {
+        // Still in cooldown — just silently track host position
+        localProgressRef.current = wpStore.timestamp;
+        return;
+      }
+
+      if (isHostSeek && wpStore.timestamp > 0) {
+        // Host seeked! Reload player at new position
+        setResumeAt(wpStore.timestamp);
+        localProgressRef.current = wpStore.timestamp;
+        lastBumpRef.current = Date.now();
+        bump();
+      } else {
+        // Normal playback — just track silently, both players stay in sync naturally
+        localProgressRef.current = wpStore.timestamp;
+      }
+    }
+  }, [wpStore.season, wpStore.episode, wpStore.server, wpStore.timestamp, wpStore.isPlaying, wpStore.lastUpdatedAt, isWPActive, wpStore.isHost]);
+
+  // When this is anime, fetch whichever ID types the enabled providers need.
+  // We inspect ALL enabled providers so switching providers mid-session is instant.
+  useEffect(() => {
+    if (!isAnime || !title) return;
+
+    const needsMal = providers.some(p => p.animeUrl && p.animeIdType === 'mal');
+    const needsAnilist = providers.some(p => p.animeUrl && p.animeIdType === 'anilist');
+    // If animeIdType is absent / 'tmdb' we skip external lookups for that provider.
+    const hasMalProvider = needsMal || providers.some(p => p.animeUrl && !p.animeIdType);
+
+    const fetches: Promise<void>[] = [];
+
+    if (hasMalProvider) {
+      fetches.push(
+        fetchMalId(title).then(id => { if (id) setMalId(id); })
+      );
+    }
+    if (needsAnilist) {
+      fetches.push(
+        fetchAnilistId(title).then(id => { if (id) setAnilistId(id); })
+      );
+    }
+
+    Promise.all(fetches).catch(() => { });
+  }, [isAnime, title, providers]);
+
+  // ─── Derived values ────────────────────────────────────────────────────────
+  const selectedProvider: ProviderConfig | undefined =
+    providers.find(p => p.id === selectedId) ?? providers[0];
+
+  const tvSeasons = seasons?.filter(s => s.season_number > 0) ?? [];
+  const maxSeasons = tvSeasons.length || 9;
+  const currentSObj = tvSeasons.find(s => s.season_number === season);
+  const maxEpisodes = currentSObj?.episode_count ?? 99;
+
+  const seasonOptions = tvSeasons.length > 0
+    ? tvSeasons.map(s => ({ label: `Season ${s.season_number}`, value: s.season_number }))
+    : Array.from({ length: maxSeasons }).map((_, i) => ({ label: `Season ${i + 1}`, value: i + 1 }));
+
+  const episodeOptions = Array.from({ length: maxEpisodes }).map((_, i) => {
+    const epNum = i + 1;
+    const epData = seasonData?.episodes?.find((e: any) => e.episode_number === epNum);
+    let label = `Episode ${epNum}`;
+    if (epData) {
+      if (epData.name && !epData.name.toLowerCase().startsWith('episode')) {
+        label += ` - ${epData.name}`;
+      }
+      if (epData.air_date) {
+        const parts = epData.air_date.split('-');
+        if (parts.length === 3) {
+          label += ` (${parts[2]}-${parts[1]}-${parts[0]})`;
+        } else {
+          label += ` (${epData.air_date})`;
+        }
+      }
+    }
+    return { label, value: epNum };
+  });
+
+  const embedUrl = React.useMemo(() => {
+    if (!selectedProvider) return '';
+    const template = (isAnime && selectedProvider.animeUrl)
+      ? selectedProvider.animeUrl
+      : mediaType === 'tv'
+        ? selectedProvider.tvUrl
+        : selectedProvider.movieUrl;
+
+    let url = buildEmbedUrl(template, { tmdbId, imdbId, malId, anilistId, season, episode });
+
+    // Append resume position using all common aliases
+    if (resumeAt > 5) {
+      const t = Math.floor(resumeAt);
+      const sep = url.includes('?') ? '&' : '?';
+      url += `${sep}startAt=${t}&resumeAt=${t}&progress=${t}`;
+    }
+    return url;
+  }, [selectedProvider, mediaType, tmdbId, imdbId, season, episode, resumeAt]);
+
+  // Save on interval and AppState changes
+  useEffect(() => {
+    const interval = setInterval(() => {
+      saveCurrentProgress();
+    }, 5000);
+
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state !== 'active') saveCurrentProgress();
+    });
+
+    return () => {
+      clearInterval(interval);
+      sub.remove();
+      saveCurrentProgress(); // Save on unmount / navigate away
+    };
+  }, [saveCurrentProgress]);
+
+  // ─── Handlers ──────────────────────────────────────────────────────────────
+  const handleMessage = useCallback((event: any) => {
+    try {
+      const raw = event.nativeEvent.data;
+      const data = typeof raw === 'string' ? JSON.parse(raw) : raw;
+
+      // If we receive ANY valid JSON message from the iframe, it means the player has 
+      // initialized its JS and is active. Dismiss the loading overlay immediately.
+      setIsLoading(false);
+
+      // vaplayer.ru  →  PLAYER_EVENT
+      if (data?.type === 'PLAYER_EVENT') {
+        const { player_status, player_progress, event: ev, currentTime, duration } = data.data ?? {};
+
+        if (duration) durationRef.current = duration;
+
+        if (player_status === 'playing') {
+          if (player_progress !== undefined) localProgressRef.current = player_progress;
+          const wp = wpStoreRef.current;
+          if (wpActiveRef.current && wp.isHost) {
+            if (!wp.isPlaying || Math.abs(wp.timestamp - player_progress) > 5) {
+              wp.updateRoomState({ timestamp: player_progress, isPlaying: true });
+            }
+          }
+        } else if (player_status === 'paused' || player_status === 'idle') {
+          saveCurrentProgress();
+          const wp = wpStoreRef.current;
+          if (wpActiveRef.current && wp.isHost && wp.isPlaying) {
+            wp.updateRoomState({ timestamp: player_progress || localProgressRef.current, isPlaying: false });
+          }
+        }
+        
+        // vidnest.fun sends { type:'PLAYER_EVENT', data:{ event, currentTime, duration } }
+        if (ev === 'timeupdate') {
+          if (currentTime !== undefined) localProgressRef.current = currentTime;
+          const wp = wpStoreRef.current;
+          if (wpActiveRef.current && wp.isHost) {
+            if (!wp.isPlaying || Math.abs(wp.timestamp - currentTime) > 5) {
+              wp.updateRoomState({ timestamp: currentTime, isPlaying: true });
+            }
+          }
+        } else if (ev === 'pause') {
+          saveCurrentProgress();
+          const wp = wpStoreRef.current;
+          if (wpActiveRef.current && wp.isHost && wp.isPlaying) {
+            wp.updateRoomState({ timestamp: currentTime || localProgressRef.current, isPlaying: false });
+          }
+        }
+      }
+
+      // vidnest.fun  →  MEDIA_DATA
+      if (data?.type === 'MEDIA_DATA') {
+        const entry = data.data?.[String(tmdbId)];
+        if (entry) {
+          const watched =
+            entry.progress?.watched ??
+            entry.show_progress?.[`s${season}e${episode}`]?.progress?.watched;
+          if (watched) {
+            localProgressRef.current = watched;
+          }
+        }
+      }
+    } catch { /* non-JSON or unrelated messages */ }
+  }, [tmdbId, season, episode, saveCurrentProgress]);
+
+  const bump = useCallback(() => {
+    setIsLoading(true);
+    setHasError(false);
+    setNotReleased(false);
+    setPlayerKey(k => k + 1);
+  }, []);
+
+  const handleProviderChange = useCallback((id: string) => {
+    selectProvider(id);
+    bump();
+    if (isWPActive && wpStore.isHost) {
+      wpStore.updateRoomState({ server: id });
+    }
+  }, [selectProvider, bump, isWPActive, wpStore]);
+
+  // ─── Style tokens ──────────────────────────────────────────────────────────
+  const bg = isDark ? 'rgba(20,21,32,0.97)' : 'rgba(242,242,247,0.97)';
+  const textColor = isDark ? '#FFFFFF' : '#0A0A0F';
+  const subColor = isDark ? '#A9B1D6' : '#5A5A62';
+  const borderColor = isDark ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.07)';
+
+  // Enable ad-blocking for all providers by default.
+  // We disable it for vidking ONLY on iOS because it causes a flickering loop.
+  // On Android, standard INJECTED_JS safely blocks ads without breaking controls.
+  const isAdBlockEnabled = Platform.OS === 'ios' && selectedProvider?.id === 'vidking' ? false : true;
+  
+  const useLightInjection =
+    (Platform.OS === 'ios' && (selectedProvider?.id === 'vaplayer' || selectedProvider?.id === 'vidrock'));
+
+
+  // iOS-specific ad-blocking tweaks to prevent blank screens/broken controls
+  const iOSInjectedJS = `
+    (function() {
+      // 1. Relay messages
+      function relay(event) {
+        try {
+          window.ReactNativeWebView.postMessage(
+            typeof event.data === 'string' ? event.data : JSON.stringify(event.data)
+          );
+        } catch(_) {}
+      }
+      window.addEventListener('message', relay);
+      document.addEventListener('message', relay);
+
+      // 2. Aggressive Ad Blocking
+      window.open = function() { console.log('Blocked window.open'); return null; };
+      window.alert = function() { return true; };
+      
+      // Inject CSS - targeting known ad containers and overlays
+      const style = document.createElement('style');
+      style.innerHTML = \`
+        #popunder, .ad, .ads, [id*="popunder"], [class*="popunder"],
+        [id*="pop-under"], [class*="pop-under"],
+        .overlay-ads, #overlay-ads, [id*="overlay-ads"],
+        iframe[src*="ads"], iframe[src*="googleads"],
+        div[class*="pop"], div[id*="pop"],
+        [class*="banner"], [id*="banner"],
+        .modal-ads, #modal-ads { 
+          display: none !important; 
+          pointer-events: none !important;
+          visibility: hidden !important;
+          width: 0 !important;
+          height: 0 !important;
+          opacity: 0 !important;
+        }
+      \`;
+      document.head.appendChild(style);
+
+      // 3. Prevent link hijacking and popup clicks
+      document.addEventListener('click', function(e) {
+        const target = e.target.closest('a');
+        if (target) {
+          const href = target.getAttribute('href');
+          // If it's an external link (different from player domain) or target blank, block it
+          if (href && (href.startsWith('http') || href.startsWith('//'))) {
+            try {
+              const url = new URL(href, window.location.href);
+              if (url.hostname !== window.location.hostname && !url.hostname.includes('vaplayer')) {
+                e.preventDefault();
+                e.stopPropagation();
+                return false;
+              }
+            } catch(err) {}
+          }
+          if (target.target === '_blank') {
+            target.target = '_self';
+          }
+        }
+      }, true);
+      
+      // Periodically scrub for new ad elements
+      setInterval(() => {
+        document.querySelectorAll('a[target="_blank"]').forEach(a => a.target = "_self");
+      }, 2000);
+    })();
+    true;
+  `;
+
+
+  const userAgent = Platform.OS === 'ios'
+    ? "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1"
+    : "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36";
+
+  return (
+    <View style={styles.root}>
+      {/* ── Player Frame ── */}
+      <View style={[styles.playerFrame, { borderColor }]}>
+
+        {!hasError && embedUrl ? (
+          <WebView
+            key={`${playerKey}_${embedUrl}`}
+            ref={webViewRef}
+            source={{ uri: embedUrl }}
+            style={styles.webView}
+            injectedJavaScript={
+              useLightInjection
+                ? iOSInjectedJS
+                : Platform.OS === 'ios'
+                  ? (isAdBlockEnabled ? iOSInjectedJS : INJECTED_JS_MINIMAL)
+                  : (isAdBlockEnabled ? INJECTED_JS : INJECTED_JS_MINIMAL)
+            }
+            onMessage={handleMessage}
+            onLoadStart={() => setIsLoading(true)}
+            onLoadEnd={() => setIsLoading(false)}
+            onError={() => { setIsLoading(false); setHasError(true); }}
+            onHttpError={() => { setIsLoading(false); setHasError(true); }}
+            allowsFullscreenVideo
+            allowsInlineMediaPlayback
+            mediaPlaybackRequiresUserAction={false}
+            scrollEnabled={false}
+            javaScriptCanOpenWindowsAutomatically={!isAdBlockEnabled}
+            setSupportMultipleWindows={false}
+            onOpenWindow={(event) => {
+              if (isAdBlockEnabled) {
+                console.log('Blocked onOpenWindow:', event.nativeEvent.targetUrl);
+              }
+            }}
+            onShouldStartLoadWithRequest={(request) => {
+              if (!isAdBlockEnabled) return true;
+              if (Platform.OS === 'ios') {
+                const { url, navigationType } = request;
+                
+                // Allow the initial embed URL and non-click navigations (standard player bounces)
+                if (navigationType === 'other' || url === embedUrl) return true;
+
+                // For clicks, only allow if they stay on the same domain
+                if (navigationType === 'click') {
+                  try {
+                    const targetHost = new URL(url).hostname;
+                    const baseHost = new URL(embedUrl).hostname;
+                    if (targetHost === baseHost || targetHost.endsWith('.' + baseHost)) {
+                      return true;
+                    }
+                    console.log('[AdBlock] Blocked popup click to:', url);
+                    return false;
+                  } catch {
+                    return false;
+                  }
+                }
+
+                return true;
+              }
+
+              const { url, mainDocumentURL } = request;
+              // Only allow the initial embed URL or things on the same domain
+              if (!embedUrl) return false;
+
+              try {
+                const targetHost = new URL(url).hostname;
+                const baseHost = new URL(embedUrl).hostname;
+
+                // Allow the base domain, common CDN domains, or internal blob/data URLs
+                const isAllowed =
+                  targetHost === baseHost ||
+                  targetHost.endsWith(baseHost) ||
+                  url.startsWith('blob:') ||
+                  url.startsWith('data:') ||
+                  url === embedUrl ||
+                  url === mainDocumentURL;
+
+                if (!isAllowed) {
+                  console.log('[AdBlock] Blocked navigation to:', url);
+                }
+
+                return isAllowed;
+              } catch {
+                return false;
+              }
+            }}
+            // Use platform-specific UA
+            userAgent={userAgent}
+          />
+        ) : null}
+
+        {/* Loading */}
+        {isLoading && (
+          <View style={styles.overlay} pointerEvents="none">
+            <ActivityIndicator size="large" color={accentColor} />
+            <Text style={[styles.overlayText, { color: 'rgba(255,255,255,0.5)' }]}>
+              Loading player…
+            </Text>
+          </View>
+        )}
+
+        {/* Error */}
+        {hasError && (
+          <View style={styles.overlay}>
+            <Ionicons name="alert-circle-outline" size={44} color="rgba(255,255,255,0.3)" />
+            <Text style={styles.errTitle}>{notReleased ? 'Episode Not Released' : 'Player unavailable'}</Text>
+            <Text style={styles.errSub}>{notReleased ? 'This episode is not released yet or playing differently. Try a different provider.' : 'Try switching to another provider below'}</Text>
+            <TouchableOpacity
+              onPress={bump}
+              style={[styles.retryBtn, { borderColor: accentColor }]}
+              activeOpacity={0.7}
+            >
+              <Ionicons name="refresh" size={15} color={accentColor} />
+              <Text style={[styles.retryText, { color: accentColor }]}>Retry</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+      </View>
+
+      {/* ── Controls Bar ── */}
+      <View style={[styles.controlsBar, { backgroundColor: bg, borderColor }]}>
+
+        <View style={styles.wpBar}>
+          <Text style={[styles.wpLabel, { color: textColor }]}>Watch Party</Text>
+          {isWPActive ? (
+            <TouchableOpacity onPress={() => wpStore.leaveRoom()} style={[styles.wpBtn, { backgroundColor: 'rgba(255,59,48,0.15)' }]}>
+              <Ionicons name="exit-outline" size={14} color="#FF3B30" />
+              <Text style={[styles.wpBtnText, { color: '#FF3B30' }]}>Leave {wpStore.roomId}</Text>
+            </TouchableOpacity>
+          ) : (
+            <TouchableOpacity onPress={async () => {
+              await wpStore.createRoom({
+                tmdbId, mediaType, season, episode, server: selectedId, timestamp: resumeAt
+              });
+            }} style={[styles.wpBtn, { backgroundColor: accentColor + '20' }]}>
+              <Ionicons name="people" size={14} color={accentColor} />
+              <Text style={[styles.wpBtnText, { color: accentColor }]}>Create Room</Text>
+            </TouchableOpacity>
+          )}
+        </View>
+
+        {/* TV: Season / Episode pickers */}
+        {mediaType === 'tv' && (
+          <View style={styles.epRow}>
+            <DropdownPicker
+              label="Season"
+              value={season}
+              options={seasonOptions}
+              textColor={textColor}
+              subColor={subColor}
+              accentColor={accentColor}
+              onChange={(val) => { 
+                setSeason(val); 
+                setEpisode(1); 
+                bump(); 
+                if (isWPActive && wpStore.isHost) wpStore.updateRoomState({ season: val, episode: 1, timestamp: 0 });
+              }}
+            />
+            <View style={[styles.vDivider, { backgroundColor: borderColor }]} />
+            <DropdownPicker
+              label="Episode"
+              value={episode}
+              options={episodeOptions}
+              textColor={textColor}
+              subColor={subColor}
+              accentColor={accentColor}
+              onChange={(val) => { 
+                setEpisode(val); 
+                bump(); 
+                if (isWPActive && wpStore.isHost) wpStore.updateRoomState({ episode: val, timestamp: 0 });
+              }}
+            />
+          </View>
+        )}
+
+        {/* Provider Selector */}
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.providerRow}
+        >
+          {providers.map(p => {
+            const active = p.id === selectedId;
+            return (
+              <TouchableOpacity
+                key={p.id}
+                onPress={() => handleProviderChange(p.id)}
+                activeOpacity={0.7}
+                style={[
+                  styles.pill,
+                  {
+                    backgroundColor: active ? accentColor : 'transparent',
+                    borderColor: active ? accentColor : borderColor,
+                  },
+                ]}
+              >
+                {p.icon ? (
+                  <Text style={styles.pillIcon}>{p.icon}</Text>
+                ) : null}
+                <Text style={[styles.pillText, { color: active ? '#FFF' : subColor }]}>
+                  {p.name}
+                </Text>
+                {active && (
+                  <View style={styles.activeDot} />
+                )}
+              </TouchableOpacity>
+            );
+          })}
+        </ScrollView>
+      </View>
+
+      {/* Watch Party In-App Dialog */}
+      <AppDialog
+        config={wpStore.notification ? {
+          title: wpStore.notification.title,
+          message: wpStore.notification.message,
+          icon: wpStore.notification.icon as any,
+          iconColor: wpStore.notification.iconColor,
+          buttons: [{ text: 'OK', style: 'accent' }],
+        } : null}
+        onDismiss={() => wpStore.clearNotification()}
+      />
+    </View>
+  );
+}
+
+// ─── Sub-component: DropdownPicker ──────────────────────────────────────────
+
+interface DropdownOption {
+  label: string;
+  value: number;
+}
+
+interface DropdownPickerProps {
+  label: string;
+  value: number;
+  options: DropdownOption[];
+  textColor: string;
+  subColor: string;
+  accentColor: string;
+  onChange: (val: number) => void;
+}
+
+function DropdownPicker({ label, value, options, textColor, subColor, accentColor, onChange }: DropdownPickerProps) {
+  const [visible, setVisible] = useState(false);
+  const buttonLabel = `${label} ${value}`;
+
+  return (
+    <>
+      <TouchableOpacity
+        style={styles.dropdownBtn}
+        onPress={() => setVisible(true)}
+        activeOpacity={0.7}
+      >
+        <View style={{ flexShrink: 1 }}>
+          <Text style={[styles.pickerLabel, { color: subColor }]} numberOfLines={1}>{label}</Text>
+          <Text style={[styles.pickerValue, { color: textColor }]} numberOfLines={1}>{buttonLabel}</Text>
+        </View>
+        <Ionicons name="chevron-down" size={18} color={subColor} style={{ marginLeft: 6 }} />
+      </TouchableOpacity>
+
+      <Modal visible={visible} transparent animationType="fade" onRequestClose={() => setVisible(false)}>
+        <BlurView intensity={90} tint="dark" style={StyleSheet.absoluteFill}>
+          <TouchableOpacity style={{ flex: 1 }} activeOpacity={1} onPress={() => setVisible(false)}>
+            <View style={styles.modalOverlay}>
+              <TouchableOpacity activeOpacity={1} style={styles.modalContent}>
+                <View style={styles.modalHeader}>
+                  <Text style={styles.modalTitle}>Select {label}</Text>
+                  <TouchableOpacity onPress={() => setVisible(false)} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
+                    <Ionicons name="close-circle" size={28} color="rgba(255,255,255,0.5)" />
+                  </TouchableOpacity>
+                </View>
+                <FlatList
+                  data={options}
+                  keyExtractor={item => String(item.value)}
+                  style={styles.modalList}
+                  showsVerticalScrollIndicator={false}
+                  renderItem={({ item }) => {
+                    const isActive = item.value === value;
+                    return (
+                      <TouchableOpacity
+                        style={[styles.modalOption, { backgroundColor: isActive ? accentColor + '20' : 'transparent' }]}
+                        onPress={() => {
+                          onChange(item.value);
+                          setVisible(false);
+                        }}
+                      >
+                        <Text style={[styles.modalOptionText, {
+                          color: isActive ? accentColor : '#FFF',
+                          fontFamily: isActive ? Theme.typography.fontFamily.bold : Theme.typography.fontFamily.medium,
+                          flexShrink: 1,
+                          marginRight: 8
+                        }]} numberOfLines={2}>
+                          {item.label}
+                        </Text>
+                        {isActive && <Ionicons name="checkmark" size={20} color={accentColor} />}
+                      </TouchableOpacity>
+                    );
+                  }}
+                />
+              </TouchableOpacity>
+            </View>
+          </TouchableOpacity>
+        </BlurView>
+      </Modal>
+    </>
+  );
+}
+
+// ─── Styles ─────────────────────────────────────────────────────────────────
+
+const styles = StyleSheet.create({
+  root: {
+    width: '100%',
+  },
+
+  // Player
+  playerFrame: {
+    width: SCREEN_WIDTH,
+    height: PLAYER_HEIGHT,
+    backgroundColor: '#000',
+    overflow: 'hidden',
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  webView: {
+    flex: 1,
+    backgroundColor: '#000',
+  },
+  overlay: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: '#08090E',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+  },
+  overlayText: {
+    fontSize: 13,
+    fontFamily: Theme.typography.fontFamily.regular,
+  },
+  errTitle: {
+    color: 'rgba(255,255,255,0.75)',
+    fontSize: 16,
+    fontFamily: Theme.typography.fontFamily.bold,
+    marginTop: 6,
+  },
+  errSub: {
+    color: 'rgba(255,255,255,0.35)',
+    fontSize: 13,
+    fontFamily: Theme.typography.fontFamily.regular,
+    textAlign: 'center',
+    paddingHorizontal: 32,
+  },
+  retryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 14,
+    paddingHorizontal: 22,
+    paddingVertical: 10,
+    borderRadius: 20,
+    borderWidth: 1.5,
+  },
+  retryText: {
+    fontSize: 14,
+    fontFamily: Theme.typography.fontFamily.bold,
+  },
+
+  // Controls
+  controlsBar: {
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    paddingTop: 10,
+    paddingBottom: 12,
+  },
+
+  // TV pickers
+  wpBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 20,
+    paddingBottom: 12,
+  },
+  wpLabel: {
+    fontSize: 13,
+    fontFamily: Theme.typography.fontFamily.bold,
+  },
+  wpBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 12,
+  },
+  wpBtnText: {
+    fontSize: 12,
+    fontFamily: Theme.typography.fontFamily.bold,
+  },
+  epRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 20,
+    paddingBottom: 12,
+    gap: 20,
+  },
+  dropdownBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 4,
+    paddingHorizontal: 8,
+  },
+  pickerLabel: {
+    fontSize: 10,
+    fontFamily: Theme.typography.fontFamily.bold,
+    letterSpacing: 0.8,
+    textTransform: 'uppercase',
+    marginBottom: 2,
+  },
+  pickerValue: {
+    fontSize: 16,
+    fontFamily: Theme.typography.fontFamily.heavy,
+  },
+  modalOverlay: {
+    flex: 1,
+    justifyContent: 'flex-end',
+  },
+  modalContent: {
+    backgroundColor: 'rgba(20, 21, 32, 0.95)',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    maxHeight: SCREEN_WIDTH * 1.2,
+    paddingBottom: 30,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 24,
+    paddingTop: 24,
+    paddingBottom: 16,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.1)',
+  },
+  modalTitle: {
+    fontSize: 18,
+    fontFamily: Theme.typography.fontFamily.bold,
+    color: '#FFF',
+  },
+  modalList: {
+    paddingHorizontal: 16,
+    paddingTop: 8,
+  },
+  modalOption: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 16,
+    paddingHorizontal: 16,
+    borderRadius: 12,
+    marginBottom: 4,
+  },
+  modalOptionText: {
+    fontSize: 16,
+  },
+  vDivider: {
+    width: 1,
+    height: 36,
+    marginTop: 12,
+  },
+
+  // Provider pills
+  providerRow: {
+    paddingHorizontal: 16,
+    gap: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  pill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 20,
+    borderWidth: 1.5,
+  },
+  pillIcon: {
+    fontSize: 13,
+  },
+  pillText: {
+    fontSize: 13,
+    fontFamily: Theme.typography.fontFamily.bold,
+    letterSpacing: 0.2,
+  },
+  activeDot: {
+    width: 5,
+    height: 5,
+    borderRadius: 2.5,
+    backgroundColor: 'rgba(255,255,255,0.6)',
+    marginLeft: 2,
+  },
+});

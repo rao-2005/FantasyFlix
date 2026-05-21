@@ -1,0 +1,86 @@
+{
+  "name": "preview",
+  "id": "019d7b28-af5d-7877-8535-81c0ffae7808",
+  "currentPage": [
+    {
+      "branch": "preview",
+      "message": "\"Clean Deployment: iOS 26 Liquid Glass Navbar\" (1 minute ago by rakshakrao)",
+      "runtimeVersion": "1",
+      "isRollBackToEmbedded": false,
+      "group": "918428fb-2a9d-409a-9625-cecc4ebf7590",
+      "platforms": "android"
+    },
+    {
+      "branch": "preview",
+      "message": "\"iOS 26 Liquid Glass Navbar\" (8 minutes ago by rakshakrao)",
+      "runtimeVersion": "1",
+      "isRollBackToEmbedded": false,
+      "group": "1ed9985a-e3a9-400d-bdee-9d69f49b5ec2",
+      "platforms": "android"
+    },
+    {
+      "branch": "preview",
+      "message": "\"Final Android Sync Update - Runtime 1\" (1 hour ago by rakshakrao)",
+      "runtimeVersion": "1",
+      "isRollBackToEmbedded": false,
+      "group": "61b4d544-13de-40fb-b957-9fc63ac57d1d",
+      "platforms": "android"
+    },
+    {
+      "branch": "preview",
+      "message": "\"Legacy Compatibility Update - Runtime 1.1.0\" (1 hour ago by rakshakrao)",
+      "runtimeVersion": "1.1.0",
+      "isRollBackToEmbedded": false,
+      "group": "23534517-210a-476d-bd1a-e95ee16afe98",
+      "platforms": "android"
+    },
+    {
+      "branch": "preview",
+      "message": "\"Pushing version 1.2.2 to both platforms\" (1 hour ago by rakshakrao)",
+      "runtimeVersion": "1",
+      "isRollBackToEmbedded": false,
+      "group": "f30e409c-d4aa-42cf-9615-e7ecf34a4230",
+      "platforms": "android, ios"
+    },
+    {
+      "branch": "preview",
+      "message": "\"Forcing asset re-sync - runtime 1\" (1 hour ago by rakshakrao)",
+      "runtimeVersion": "1",
+      "isRollBackToEmbedded": false,
+      "group": "cd0b10e6-cd3b-488d-b799-449618c0e41e",
+      "platforms": "android"
+    },
+    {
+      "branch": "preview",
+      "message": "\"Redeploying with fresh export - runtime 1\" (1 hour ago by rakshakrao)",
+      "runtimeVersion": "1",
+      "isRollBackToEmbedded": false,
+      "group": "70d02b88-171f-4ae2-8bdb-a0b0bf92e246",
+      "platforms": "android"
+    },
+    {
+      "branch": "preview",
+      "message": "\"Forced update push with CI=1\" (1 hour ago by rakshakrao)",
+      "runtimeVersion": "1",
+      "isRollBackToEmbedded": false,
+      "group": "3720d862-ad07-49bd-a38c-d47c0c8ebef8",
+      "platforms": "android"
+    },
+    {
+      "branch": "preview",
+      "message": "\"Manual update push - runtime 1\" (1 hour ago by rakshakrao)",
+      "runtimeVersion": "1",
+      "isRollBackToEmbedded": false,
+      "group": "61905aaf-057a-4637-8bb8-c7217bb43af0",
+      "platforms": "android"
+    },
+    {
+      "branch": "preview",
+      "message": "\"Implement True Native iOS 26 Bottom Navbar with Dark Mode fix\" (1 day ago by rakshakrao)",
+      "runtimeVersion": "1",
+      "isRollBackToEmbedded": false,
+      "group": "b25e6e84-8a88-4356-b440-9f743f892824",
+      "platforms": "ios"
+    }
+  ]
+}

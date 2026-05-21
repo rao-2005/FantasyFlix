@@ -1,0 +1,625 @@
+import { Ionicons } from '@expo/vector-icons';
+import * as Haptics from 'expo-haptics';
+import { Image } from 'expo-image';
+import { LinearGradient } from 'expo-linear-gradient';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import { StatusBar } from 'expo-status-bar';
+import React, { useEffect, useState, useRef } from 'react';
+import {
+  Dimensions,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import Animated, {
+  FadeInDown,
+  FadeInUp,
+  useAnimatedScrollHandler,
+  useAnimatedStyle,
+  useSharedValue,
+  withSequence,
+  withSpring,
+  withTiming,
+} from 'react-native-reanimated';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { BlurView } from 'expo-blur';
+import { fetchMovieDetails, getImageUrl } from '../../api/tmdb';
+import { VideoPlayer, PLAYER_HEIGHT } from '../../components/movies/VideoPlayer';
+import { Skeleton } from '../../components/ui/Skeleton';
+import { Theme } from '../../constants/theme';
+import { useTheme } from '../../constants/ThemeContext';
+import { useAppStore } from '../../store/appStore';
+
+const { width } = Dimensions.get('window');
+
+// ─── Theme-transition overlay (derived state pattern) ──────────────────────
+
+const ThemeTransitionOverlay = ({ isDark }: { isDark: boolean }) => {
+  const [currentIsDark, setCurrentIsDark] = useState(isDark);
+  const [prevIsDark, setPrevIsDark] = useState<boolean | null>(null);
+  const overlayOpacity = useSharedValue(0);
+
+  if (isDark !== currentIsDark) {
+    setPrevIsDark(currentIsDark);
+    setCurrentIsDark(isDark);
+    overlayOpacity.value = 1; // Snap transition overlay to opaque instantly
+  }
+
+  useEffect(() => {
+    if (prevIsDark !== null) {
+      overlayOpacity.value = withTiming(0, { duration: 400 });
+    }
+  }, [prevIsDark]);
+
+  const overlayStyle = useAnimatedStyle(() => ({
+    opacity: overlayOpacity.value,
+  }));
+
+  if (prevIsDark === null) return null;
+
+  return (
+    <Animated.View
+      pointerEvents="none"
+      style={[
+        StyleSheet.absoluteFill,
+        {
+          backgroundColor: prevIsDark ? '#1A1B26' : '#F2F2F7',
+          zIndex: 99999,
+        },
+        overlayStyle,
+      ]}
+    />
+  );
+};
+
+// ─── Screen ───────────────────────────────────────────────────────────────────
+
+export default function MediaDetailsScreen() {
+  const { 
+    id, 
+    type, 
+    initialSeason, 
+    initialEpisode 
+  } = useLocalSearchParams();
+  
+  const [season, setSeason] = useState(initialSeason ? parseInt(initialSeason as string) : 1);
+  const [episode, setEpisode] = useState(initialEpisode ? parseInt(initialEpisode as string) : 1);
+  
+  const router        = useRouter();
+  const insets        = useSafeAreaInsets();
+  const theme         = useTheme();
+  const isDark        = theme.colors.isDark;
+
+  const [movie, setMovie]     = useState<any>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const isFavorite     = useAppStore(state => state.isFavorite(Number(id)));
+  const toggleFavorite = useAppStore(state => state.toggleFavorite);
+
+  const heartScale      = useSharedValue(1);
+  const heartTranslateX = useSharedValue(0);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  const heartStyle = useAnimatedStyle(() => ({
+    transform: [
+      { scale: heartScale.value },
+      { translateX: heartTranslateX.value },
+    ],
+  }));
+
+  const load = async () => {
+    if (abortControllerRef.current) abortControllerRef.current.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    setLoading(true);
+    setError(null);
+    try {
+      const mediaType = type === 'tv' ? 'tv' : 'movie';
+      const data      = await fetchMovieDetails(Number(id), mediaType, controller.signal);
+      if (data) {
+        setMovie(data);
+      } else {
+        if (!controller.signal.aborted) {
+          setError('Unable to load details. Please check your internet connection.');
+        }
+      }
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') return;
+      console.error('Failed to load movie details:', err);
+      setError('An unexpected error occurred.');
+    } finally {
+      if (!controller.signal.aborted) {
+        setLoading(false);
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (id) {
+      setMovie(null); // Clear previous movie to show skeleton
+      load();
+    }
+    return () => {
+      if (abortControllerRef.current) abortControllerRef.current.abort();
+    };
+  }, [id, type]);
+
+  // Memoised backdrop source for the atmospheric background blur
+  const backdropSource = React.useMemo(() => {
+    if (!movie) return null;
+    const path = movie.backdrop_path || movie.poster_path;
+    // Ultra-low resolution for the blur background to save massive bandwidth
+    const url  = getImageUrl(path, 'w500');
+    return url ? { uri: url } : null;
+  }, [movie?.backdrop_path, movie?.poster_path]);
+
+  const imdbId: string | undefined =
+    movie?.imdb_id || movie?.external_ids?.imdb_id || undefined;
+
+  // Anime detection: Animation genre (16) + Japan (JP) origin
+  const isAnime = React.useMemo(() => {
+    if (!movie) return false;
+    const hasAnimationGenre = movie.genres?.some((g: any) => g.id === 16);
+    const isFromJapan = movie.origin_country?.includes('JP') || 
+                       movie.production_countries?.some((c: any) => c.iso_3166_1 === 'JP');
+    return hasAnimationGenre && isFromJapan;
+  }, [movie]);
+
+  const handleFavorite = () => {
+    if (isFavorite) {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+      heartTranslateX.value = withSequence(
+        withTiming(-1.5, { duration: 60 }),
+        withTiming(1.5,  { duration: 60 }),
+        withTiming(-1.5, { duration: 60 }),
+        withTiming(1.5,  { duration: 60 }),
+        withTiming(0,    { duration: 60 })
+      );
+    } else {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      heartScale.value = 0.8;
+      heartScale.value = withSequence(
+        withTiming(1.3,  { duration: 100 }),
+        withSpring(1, { damping: 15, stiffness: 300 })
+      );
+    }
+    if (movie) toggleFavorite(movie);
+  };
+
+  // ─── Loading skeleton ────────────────────────────────────────────────────
+  if (loading || !movie) {
+    return (
+      <View style={[styles.container, { paddingTop: insets.top }]}>
+        <StatusBar style={isDark ? 'light' : 'dark'} />
+        <View style={[StyleSheet.absoluteFillObject, { backgroundColor: isDark ? '#1A1B26' : '#F2F2F7' }]} />
+        {/* Nav bar for back button even during loading */}
+        <View style={[styles.navBar, { top: insets.top + 8, position: 'absolute', zIndex: 100 }]}>
+          <TouchableOpacity style={styles.iconButton} onPress={() => router.back()}>
+            <BlurView intensity={50} tint="dark" style={StyleSheet.absoluteFill} />
+            <Ionicons name="chevron-back" size={24} color="#FFF" />
+          </TouchableOpacity>
+        </View>
+
+        {error ? (
+          <View style={[styles.container, { alignItems: 'center', justifyContent: 'center', padding: 40 }]}>
+            <Ionicons name="cloud-offline-outline" size={64} color={theme.colors.textMuted} />
+            <Text style={[styles.title, { color: theme.colors.text, textAlign: 'center', marginTop: 20, fontSize: 20 }]}>
+              {error}
+            </Text>
+            <TouchableOpacity 
+              onPress={load} 
+              style={{ marginTop: 30, backgroundColor: theme.colors.primary, paddingHorizontal: 30, paddingVertical: 12, borderRadius: 25 }}
+            >
+              <Text style={{ color: '#FFF', fontFamily: Theme.typography.fontFamily.bold }}>Retry</Text>
+            </TouchableOpacity>
+          </View>
+        ) : (
+          <>
+            {/* Player skeleton */}
+            <Skeleton width={width} height={PLAYER_HEIGHT} />
+            {/* Controls bar skeleton */}
+            <Skeleton width={width} height={54} style={{ marginTop: 0 }} />
+            <View style={{ padding: 20, gap: 16 }}>
+              <Skeleton width={200} height={36} borderRadius={8} />
+              <Skeleton width={width - 40} height={18} borderRadius={6} />
+              <Skeleton width={width - 40} height={80} borderRadius={8} />
+            </View>
+          </>
+        )}
+        <ThemeTransitionOverlay isDark={isDark} />
+      </View>
+    );
+  }
+
+  // ─── Main render ─────────────────────────────────────────────────────────
+  return (
+    <View style={styles.container}>
+      <StatusBar style="light" />
+
+      {/* Atmospheric blurred background */}
+      {backdropSource && (
+        <Image
+          source={backdropSource}
+          style={StyleSheet.absoluteFillObject}
+          blurRadius={55}
+          contentFit="cover"
+          transition={300}
+        />
+      )}
+
+      {/* ── Floating nav bar ── */}
+      <Animated.View
+        entering={FadeInUp.delay(100)}
+        style={[styles.navBar, { top: insets.top + 8 }]}
+      >
+        <TouchableOpacity style={styles.iconButton} onPress={() => router.back()}>
+          <BlurView
+            intensity={Platform.OS === 'ios' ? 50 : 120}
+            tint="dark"
+            style={StyleSheet.absoluteFill}
+          />
+          <Ionicons name="chevron-back" size={24} color="#FFF" />
+        </TouchableOpacity>
+
+        <TouchableOpacity style={styles.iconButton} onPress={handleFavorite}>
+          <BlurView
+            intensity={Platform.OS === 'ios' ? 50 : 120}
+            tint="dark"
+            style={StyleSheet.absoluteFill}
+          />
+          <Animated.View style={heartStyle}>
+            <Ionicons
+              name={isFavorite ? 'heart' : 'heart-outline'}
+              size={24}
+              color={isFavorite ? Theme.colors.primary : '#FFF'}
+            />
+          </Animated.View>
+        </TouchableOpacity>
+      </Animated.View>
+
+      {/* ── Scrollable content ── */}
+      <Animated.ScrollView
+        scrollEventThrottle={16}
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={{ paddingBottom: 120 }}
+      >
+        {/* 
+          Spacer so the video player starts just below the nav bar.
+          Nav bar sits at (insets.top + 8) and is 44px tall → 
+          insets.top + 8 + 44 + 4 (gap) = insets.top + 56 
+        */}
+        <View style={{ height: insets.top + 56 }} />
+
+        {/* ── Embedded video player ── */}
+        <Animated.View entering={FadeInDown.delay(80)}>
+          <VideoPlayer 
+            tmdbId={movie.id} 
+            imdbId={movie.imdb_id || movie.external_ids?.imdb_id}
+            mediaType={type as 'movie' | 'tv'}
+            isAnime={isAnime}
+            seasons={movie.seasons}
+            isDark={isDark}
+            accentColor={theme.colors.primary}
+            title={movie.title || movie.name || 'Untitled'}
+            posterPath={movie.poster_path}
+            initialSeason={season}
+            initialEpisode={episode}
+          />
+        </Animated.View>
+
+        {/* ── Info card ── */}
+        <BlurView
+          intensity={80}
+          tint={isDark ? 'dark' : 'light'}
+          style={styles.content}
+        >
+          <Animated.View entering={FadeInDown.delay(200).springify()}>
+
+            {/* Type badge */}
+            <View
+              style={[
+                styles.typeBadge,
+                {
+                  backgroundColor: isDark
+                    ? 'rgba(255,255,255,0.10)'
+                    : isAnime ? '#FF9500' : (type === 'tv' ? '#007AFF' : theme.colors.primary),
+                  borderColor: isDark ? 'rgba(255,255,255,0.18)' : 'transparent',
+                  borderWidth: 1,
+                },
+              ]}
+            >
+              <Ionicons
+                name={isAnime ? 'sparkles-outline' : (type === 'tv' ? 'tv-outline' : 'film-outline')}
+                size={13}
+                color={isDark ? (isAnime ? '#FF9500' : (type === 'tv' ? '#60b4ff' : theme.colors.primary)) : '#FFF'}
+              />
+              <Text
+                style={[
+                  styles.typeBadgeText,
+                  { color: isDark ? (isAnime ? '#FF9500' : (type === 'tv' ? '#60b4ff' : theme.colors.primary)) : '#FFF' },
+                ]}
+              >
+                {isAnime ? 'ANIME' : (type === 'tv' ? 'SERIES' : 'MOVIE')}
+              </Text>
+            </View>
+
+            {/* Title */}
+            <Text style={[styles.title, { color: theme.colors.text }]}>
+              {movie.title || movie.name}
+            </Text>
+
+            {/* Rating / year / runtime row */}
+            <View style={styles.metaRow}>
+              <View
+                style={[
+                  styles.ratingBadge,
+                  { backgroundColor: isDark ? 'rgba(139,92,246,0.15)' : theme.colors.primary },
+                ]}
+              >
+                <Ionicons
+                  name="star"
+                  size={13}
+                  color={isDark ? Theme.colors.primary : '#FFF'}
+                />
+                <Text style={[styles.ratingText, { color: isDark ? theme.colors.primary : '#FFF' }]}>
+                  {movie.vote_average?.toFixed(1)}
+                </Text>
+              </View>
+              <Text style={[styles.metaText, { color: theme.colors.textSecondary }]}>
+                {(movie.release_date || movie.first_air_date)?.split('-')[0]}
+              </Text>
+              <Text style={[styles.metaText, { color: theme.colors.textSecondary }]}>
+                {type === 'tv'
+                  ? `${movie.number_of_seasons || 1} Season${movie.number_of_seasons !== 1 ? 's' : ''}`
+                  : `${movie.runtime || '?'} min`}
+              </Text>
+            </View>
+
+            {/* Genres */}
+            <View style={styles.genresRow}>
+              {movie.genres?.map((g: any) => (
+                <View key={g.id} style={[styles.genreChip, { borderColor: theme.colors.border }]}>
+                  <Text style={[styles.genreText, { color: theme.colors.text }]}>{g.name}</Text>
+                </View>
+              ))}
+            </View>
+
+            {/* Tagline */}
+            {!!movie.tagline && (
+              <Text style={[styles.tagline, { color: theme.colors.textSecondary }]}>
+                "{movie.tagline}"
+              </Text>
+            )}
+
+            {/* Overview */}
+            <Text style={[styles.overview, { color: theme.colors.text }]}>
+              {movie.overview}
+            </Text>
+
+            {/* ── Cast & Crew ── */}
+            {movie.credits?.cast?.length > 0 && (
+              <View style={styles.castSection}>
+                <Text style={[styles.sectionTitle, { color: theme.colors.text }]}>
+                  Cast &amp; Crew
+                </Text>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.castScroll}
+                >
+                  {movie.credits.cast.slice(0, 12).map((person: any) => (
+                    <View key={person.id} style={styles.castCard}>
+                      <View style={styles.castImageContainer}>
+                        {person.profile_path ? (
+                          <Image
+                            source={{ uri: getImageUrl(person.profile_path, 'w500') as string }}
+                            style={styles.castImage}
+                            contentFit="cover"
+                          />
+                        ) : (
+                          <View
+                            style={[
+                              styles.castPlaceholder,
+                              {
+                                backgroundColor: isDark
+                                  ? 'rgba(255,255,255,0.05)'
+                                  : 'rgba(0,0,0,0.05)',
+                              },
+                            ]}
+                          >
+                            <Ionicons name="person" size={24} color={theme.colors.textMuted} />
+                          </View>
+                        )}
+                      </View>
+                      <Text
+                        style={[styles.castName, { color: theme.colors.text }]}
+                        numberOfLines={1}
+                      >
+                        {person.name}
+                      </Text>
+                      <Text
+                        style={[styles.castRole, { color: theme.colors.textSecondary }]}
+                        numberOfLines={1}
+                      >
+                        {person.character}
+                      </Text>
+                    </View>
+                  ))}
+                </ScrollView>
+              </View>
+            )}
+          </Animated.View>
+        </BlurView>
+      </Animated.ScrollView>
+      <ThemeTransitionOverlay isDark={isDark} />
+    </View>
+  );
+}
+
+// ─── Styles ──────────────────────────────────────────────────────────────────
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    backgroundColor: Theme.colors.background,
+  },
+
+  // Nav bar
+  navBar: {
+    position: 'absolute',
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    left: 20,
+    right: 20,
+    zIndex: 100,
+  },
+  iconButton: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+    // Subtle shadow so buttons pop on any background
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.35,
+    shadowRadius: 6,
+    elevation: 6,
+  },
+
+  // Info card
+  content: {
+    paddingHorizontal: 20,
+    paddingTop: 28,
+    paddingBottom: 1000,
+    marginBottom: -970,
+    overflow: 'hidden',
+  },
+  typeBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 20,
+    marginBottom: 10,
+    gap: 6,
+  },
+  typeBadgeText: {
+    fontSize: 10,
+    fontFamily: Theme.typography.fontFamily.bold,
+    letterSpacing: 1.4,
+  },
+  title: {
+    fontSize: Theme.typography.sizes.h1,
+    fontFamily: Theme.typography.fontFamily.heavy,
+    marginBottom: 12,
+    lineHeight: 38,
+  },
+  metaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 18,
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  ratingBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 10,
+    gap: 4,
+  },
+  ratingText: {
+    fontFamily: Theme.typography.fontFamily.bold,
+    fontSize: 13,
+  },
+  metaText: {
+    fontSize: Theme.typography.sizes.base,
+  },
+  genresRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginBottom: 22,
+  },
+  genreChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 14,
+    borderWidth: 1,
+  },
+  genreText: {
+    fontSize: Theme.typography.sizes.small,
+    fontFamily: Theme.typography.fontFamily.medium,
+  },
+  tagline: {
+    fontStyle: 'italic',
+    fontSize: Theme.typography.sizes.body,
+    marginBottom: 14,
+    lineHeight: 24,
+  },
+  overview: {
+    fontSize: Theme.typography.sizes.body,
+    lineHeight: 26,
+    marginBottom: 32,
+    opacity: 0.9,
+  },
+
+  // Cast
+  castSection: {
+    marginTop: 8,
+    marginHorizontal: -20,
+  },
+  sectionTitle: {
+    fontSize: Theme.typography.sizes.h3,
+    fontFamily: Theme.typography.fontFamily.bold,
+    marginBottom: 16,
+    marginLeft: 20,
+  },
+  castScroll: {
+    paddingHorizontal: 20,
+    gap: 16,
+  },
+  castCard: {
+    width: 82,
+    alignItems: 'center',
+  },
+  castImageContainer: {
+    width: 72,
+    height: 72,
+    borderRadius: 36,
+    overflow: 'hidden',
+    marginBottom: 8,
+    backgroundColor: 'rgba(255,255,255,0.05)',
+  },
+  castImage: {
+    width: '100%',
+    height: '100%',
+  },
+  castPlaceholder: {
+    width: '100%',
+    height: '100%',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  castName: {
+    fontSize: 12,
+    fontFamily: Theme.typography.fontFamily.bold,
+    textAlign: 'center',
+    marginBottom: 2,
+  },
+  castRole: {
+    fontSize: 11,
+    fontFamily: Theme.typography.fontFamily.regular,
+    textAlign: 'center',
+  },
+});

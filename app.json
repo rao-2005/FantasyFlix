@@ -1,15 +1,22 @@
 {
   "expo": {
-    "name": "MovieRecommendation",
+    "name": "FantasyFlix",
     "slug": "MovieRecommendation",
-    "version": "1.0.0",
+    "version": "1.2.4",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "movierecommendation",
     "userInterfaceStyle": "automatic",
     "newArchEnabled": true,
     "ios": {
-      "supportsTablet": true
+      "bundleIdentifier": "com.rakshakrao.MovieRecommendation",
+      "supportsTablet": true,
+      "infoPlist": {
+        "CADisableMinimumFrameDurationOnPhone": true,
+        "ITSAppUsesNonExemptEncryption": false
+      },
+      "buildNumber": "1.2.6",
+      "runtimeVersion": "1.1.0"
     },
     "android": {
       "adaptiveIcon": {
@@ -19,7 +26,16 @@
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
       "edgeToEdgeEnabled": true,
-      "predictiveBackGestureEnabled": false
+      "predictiveBackGestureEnabled": false,
+      "package": "com.rakshakrao.MovieRecommendation",
+      "hardwareAccelerated": true,
+      "metaData": {
+        "android.max_aspect": "2.4",
+        "com.samsung.android.multistar.keep_process_alive": "true",
+        "google_analytics_automatic_screen_reporting_enabled": "false"
+      },
+      "versionCode": 124,
+      "runtimeVersion": "1.1.0"
     },
     "web": {
       "output": "static",
@@ -38,11 +54,25 @@
             "backgroundColor": "#000000"
           }
         }
-      ]
+      ],
+      "expo-updates"
     ],
     "experiments": {
       "typedRoutes": true,
       "reactCompiler": true
+    },
+    "extra": {
+      "router": {},
+      "eas": {
+        "projectId": "5b372474-4740-45be-98d7-37647bb03bf3"
+      }
+    },
+    "owner": "rakshakrao",
+    "updates": {
+      "url": "https://u.expo.dev/5b372474-4740-45be-98d7-37647bb03bf3",
+      "channel": "preview",
+      "checkOnLaunch": "ALWAYS",
+      "fallbackToCacheTimeout": 0
     }
   }
 }

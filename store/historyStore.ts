@@ -1,0 +1,82 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { create } from 'zustand';
+import { createJSONStorage, persist } from 'zustand/middleware';
+
+export interface HistoryItem {
+  id: string;              // movie/series ID
+  type: 'movie' | 'tv';
+  title: string;
+  thumbnail: string;
+  progress: number;        // seconds watched
+  duration: number;        // total duration in seconds
+  lastWatchedAt: number;   // Date.now() — update this EVERY time
+
+  // for series only:
+  seasonNumber?: number;
+  episodeNumber?: number;
+  episodeTitle?: string;
+
+  // player state:
+  selectedProvider?: string;   // e.g. "VidSrc", "SuperEmbed" etc — exact provider name
+  selectedProviderIndex?: number; // index in provider list as backup
+}
+
+interface HistoryState {
+  history: HistoryItem[];
+  addToHistory: (item: Partial<HistoryItem> & { id: string | number, type: 'movie' | 'tv' }) => void;
+  removeFromHistory: (id: string | number) => void;
+  getHistoryItem: (id: string | number) => HistoryItem | undefined;
+  clearHistory: () => void;
+}
+
+export const useHistoryStore = create<HistoryState>()(
+  persist(
+    (set, get) => ({
+      history: [],
+
+      addToHistory: (item) => {
+        const now = Date.now();
+
+        set((state) => {
+          const stringId = String(item.id);
+          const existing = state.history.find(h => String(h.id) === stringId);
+          const updatedItem: HistoryItem = {
+            id: stringId,
+            type: existing?.type || item.type,
+            title: item.title ?? existing?.title ?? '',
+            thumbnail: item.thumbnail ?? existing?.thumbnail ?? '',
+            progress: item.progress ?? existing?.progress ?? 0,
+            duration: item.duration ?? existing?.duration ?? 0,
+            lastWatchedAt: now,
+
+            seasonNumber: item.seasonNumber ?? existing?.seasonNumber,
+            episodeNumber: item.episodeNumber ?? existing?.episodeNumber,
+            episodeTitle: item.episodeTitle ?? existing?.episodeTitle,
+
+            selectedProvider: item.selectedProvider ?? existing?.selectedProvider,
+            selectedProviderIndex: item.selectedProviderIndex ?? existing?.selectedProviderIndex,
+          };
+
+          const filtered = state.history.filter((h) => String(h.id) !== stringId);
+          return { history: [updatedItem, ...filtered].sort((a, b) => b.lastWatchedAt - a.lastWatchedAt) };
+        });
+      },
+
+      removeFromHistory: (id) => {
+        set((state) => ({
+          history: state.history.filter((h) => String(h.id) !== String(id))
+        }));
+      },
+
+      getHistoryItem: (id) => {
+        return get().history.find(h => String(h.id) === String(id));
+      },
+
+      clearHistory: () => set({ history: [] }),
+    }),
+    {
+      name: 'watch-history-storage',
+      storage: createJSONStorage(() => AsyncStorage),
+    }
+  )
+);

@@ -1,0 +1,100 @@
+/**
+ * Provider Configuration
+ *
+ * Providers are loaded from a remote URL at runtime so they can be updated
+ * without shipping a new app version. If the remote fetch fails, the app
+ * falls back to DEFAULT_PROVIDERS defined here.
+ *
+ * To add/remove a provider without an app update:
+ *  1. Host a JSON file matching the ProviderRemoteConfig schema on any
+ *     static URL (e.g. a GitHub Gist raw link).
+ *  2. Set PROVIDER_CONFIG_URL below to that URL.
+ *  3. Edit the hosted JSON — the app will pick it up within 1 hour
+ *     (or immediately on next cold start after the cache expires).
+ *
+ * URL Templates support these placeholders:
+ *   {tmdbId}    - TMDB numeric ID
+ *   {imdbId}    - IMDB ID (tt-prefixed, if available)
+ *   {malId}     - MyAnimeList numeric ID (anime only; falls back to tmdbId)
+ *   {anilistId} - AniList numeric ID     (anime only; falls back to tmdbId)
+ *   {season}    - Season number (TV only)
+ *   {episode}   - Episode number (TV only)
+ */
+
+export interface ProviderConfig {
+  id: string;
+  name: string;
+  /** Show / hide in the provider selector */
+  enabled: boolean;
+  /** URL template for movies */
+  movieUrl: string;
+  /** URL template for TV episodes */
+  tvUrl: string;
+  /**
+   * URL template for Anime episodes.
+   * Supports {malId} and {anilistId} in addition to the standard placeholders.
+   */
+  animeUrl?: string;
+  /**
+   * Which anime ID system the animeUrl template uses.
+   *  'mal'     → fetches MyAnimeList ID  → resolves {malId}
+   *  'anilist' → fetches AniList ID      → resolves {anilistId}
+   *  'tmdb'    → uses TMDB ID as-is      → resolves {tmdbId}  (default)
+   *
+   * The VideoPlayer reads ALL enabled providers' animeIdType values and
+   * fetches whichever ID types are needed in parallel so switching providers
+   * mid-session is instant.
+   */
+  animeIdType?: 'mal' | 'anilist' | 'tmdb';
+  /** Optional emoji shown in the selector pill */
+  icon?: string;
+}
+
+export interface ProviderRemoteConfig {
+  version: number;
+  lastUpdated: string;
+  providers: ProviderConfig[];
+}
+
+/**
+ * 🌐 Remote config URL
+ * Replace with your hosted providers.json (e.g. GitHub Gist raw URL).
+ * Example: 'https://raw.githubusercontent.com/YOU/REPO/main/providers.json'
+ */
+export const PROVIDER_CONFIG_URL =
+  'https://gist.githubusercontent.com/rao-2005/fd872104b96331cc1ae7d4bdf1951c6b/raw/providers.json';
+
+/** Local fallback — used when the remote fetch fails or hasn't run yet. */
+export const DEFAULT_PROVIDERS: ProviderConfig[] = [
+  {
+    id: 'vaplayer',
+    name: 'VaPlayer',
+    enabled: true,
+    icon: '🎬',
+    movieUrl: 'https://vaplayer.ru/embed/movie/{tmdbId}',
+    tvUrl: 'https://vaplayer.ru/embed/tv/{tmdbId}/{season}/{episode}',
+    animeUrl: 'https://vaplayer.ru/embed/anime/{malId}/{season}/{episode}',
+    animeIdType: 'mal',
+  },
+];
+
+/** Build the final embed URL from a template + context values */
+export function buildEmbedUrl(
+  template: string,
+  ctx: {
+    tmdbId: number;
+    imdbId?: string;
+    malId?: number | null;
+    anilistId?: number | null;
+    season?: number;
+    episode?: number;
+  }
+): string {
+  return template
+    .replace('{tmdbId}',    String(ctx.tmdbId))
+    .replace('{imdbId}',    ctx.imdbId ?? String(ctx.tmdbId))
+    .replace('{malId}',     ctx.malId     != null ? String(ctx.malId)     : String(ctx.tmdbId))
+    .replace('{anilistId}', ctx.anilistId != null ? String(ctx.anilistId) : String(ctx.tmdbId))
+    .replace('{season}',    String(ctx.season  ?? 1))
+    .replace('{episode}',   String(ctx.episode ?? 1));
+}

@@ -1,0 +1,19 @@
+0 verbose cli /usr/local/bin/node /usr/local/lib/node_modules/npm/bin/npm-cli.js
+1 info using npm@11.12.1
+2 info using node@v24.14.0
+3 silly config load:file:/usr/local/lib/node_modules/npm/npmrc
+4 silly config load:file:/Users/rakshakrao/Documents/extras/MovieRecommendation/.npmrc
+5 silly config load:file:/Users/rakshakrao/.npmrc
+6 silly config load:file:/usr/local/etc/npmrc
+7 verbose title npm exec expo config --json
+8 verbose argv "exec" "--" "expo" "config" "--json"
+9 verbose logfile logs-max:10 dir:/Users/rakshakrao/Documents/extras/MovieRecommendation/.npm-cache/_logs/2026-04-17T15_39_56_201Z-
+10 verbose logfile /Users/rakshakrao/Documents/extras/MovieRecommendation/.npm-cache/_logs/2026-04-17T15_39_56_201Z-debug-0.log
+11 silly logfile start cleaning logs, removing 1 files
+12 silly logfile done cleaning log files
+13 verbose cwd /Users/rakshakrao/Documents/extras/MovieRecommendation
+14 verbose os Darwin 25.4.0
+15 verbose node v24.14.0
+16 verbose npm  v11.12.1
+17 verbose exit 0
+18 info ok

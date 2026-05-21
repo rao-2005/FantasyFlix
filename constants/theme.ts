@@ -1,53 +1,127 @@
-/**
- * Below are the colors that are used in the app. The colors are defined in the light and dark mode.
- * There are many other ways to style your app. For example, [Nativewind](https://www.nativewind.dev/), [Tamagui](https://tamagui.dev/), [unistyles](https://reactnativeunistyles.vercel.app), etc.
- */
 
-import { Platform } from 'react-native';
-
-const tintColorLight = '#0a7ea4';
-const tintColorDark = '#fff';
-
-export const Colors = {
-  light: {
-    text: '#11181C',
-    background: '#fff',
-    tint: tintColorLight,
-    icon: '#687076',
-    tabIconDefault: '#687076',
-    tabIconSelected: tintColorLight,
+const baseTheme = {
+  typography: {
+    fontFamily: {
+      regular: 'Inter-Regular',
+      medium: 'Inter-Medium',
+      bold: 'Inter-Bold',
+      heavy: 'Inter-Heavy',
+    },
+    sizes: {
+      small: 12,
+      base: 14,
+      body: 16,
+      h3: 20,
+      h2: 24,
+      h1: 32,
+      hero: 48,
+    },
+    weights: {
+      regular: '400' as const,
+      medium: '500' as const,
+      bold: '700' as const,
+      heavy: '900' as const,
+    }
   },
-  dark: {
-    text: '#ECEDEE',
-    background: '#151718',
-    tint: tintColorDark,
-    icon: '#9BA1A6',
-    tabIconDefault: '#9BA1A6',
-    tabIconSelected: tintColorDark,
+  animation: {
+    spring: {
+      damping: 15,
+      stiffness: 150,
+      mass: 0.5,
+    },
+    fade: {
+      duration: 300,
+    },
   },
 };
 
-export const Fonts = Platform.select({
-  ios: {
-    /** iOS `UIFontDescriptorSystemDesignDefault` */
-    sans: 'system-ui',
-    /** iOS `UIFontDescriptorSystemDesignSerif` */
-    serif: 'ui-serif',
-    /** iOS `UIFontDescriptorSystemDesignRounded` */
-    rounded: 'ui-rounded',
-    /** iOS `UIFontDescriptorSystemDesignMonospaced` */
-    mono: 'ui-monospace',
-  },
+
+export type ThemeID = 'default' | 'midnight' | 'forest' | 'sunset' | 'cyber' | 'classic';
+
+export const THEME_CONFIGS: Record<ThemeID, { name: string; primary: string; accent: string }> = {
   default: {
-    sans: 'normal',
-    serif: 'serif',
-    rounded: 'normal',
-    mono: 'monospace',
+    name: 'Violet',
+    primary: '#8B5CF6',
+    accent: '#7C3AED',
   },
-  web: {
-    sans: "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif",
-    serif: "Georgia, 'Times New Roman', serif",
-    rounded: "'SF Pro Rounded', 'Hiragino Maru Gothic ProN', Meiryo, 'MS PGothic', sans-serif",
-    mono: "SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace",
+  midnight: {
+    name: 'Midnight',
+    primary: '#3B82F6',
+    accent: '#2563EB',
   },
-});
+  forest: {
+    name: 'Forest',
+    primary: '#10B981',
+    accent: '#059669',
+  },
+  sunset: {
+    name: 'Sunset',
+    primary: '#F59E0B',
+    accent: '#D97706',
+  },
+  cyber: {
+    name: 'Cyberpunk',
+    primary: '#FF007F',
+    accent: '#9D00FF',
+  },
+  classic: {
+    name: 'Classic',
+    primary: '#6B7280',
+    accent: '#4B5563',
+  },
+};
+
+const getColors = (isDark: boolean, themeId: ThemeID = 'default') => {
+  const config = THEME_CONFIGS[themeId] || THEME_CONFIGS.default;
+  
+  if (isDark) {
+    return {
+      background: '#1A1B26',
+      surface: '#24283B',
+      surfaceHighlight: '#292E42',
+      primary: config.primary,
+      accent: config.accent,
+      text: '#FFFFFF',
+      textSecondary: '#A9B1D6',
+      textMuted: '#565F89',
+      border: '#3B4261',
+      error: '#FF453A',
+      success: '#32D74B',
+      isDark: true,
+    };
+  }
+  
+  return {
+    background: '#F2F2F7',
+    surface: '#FFFFFF',
+    surfaceHighlight: '#E5E5EA',
+    primary: config.primary,
+    accent: config.accent,
+    text: '#0A0A0F',
+    textSecondary: '#5A5A62',
+    textMuted: '#9A9AA0',
+    border: '#C8C8D0',
+    error: '#FF3B30',
+    success: '#34C759',
+    isDark: false,
+  };
+};
+
+export const getAppTheme = (isDark: boolean, themeId: ThemeID): AppTheme => {
+  return {
+    ...baseTheme,
+    colors: getColors(isDark, themeId),
+  };
+};
+
+// Default exports for initial states
+export const DarkTheme = getAppTheme(true, 'default');
+export const LightTheme = getAppTheme(false, 'default');
+
+export const Theme = DarkTheme;
+export type AppTheme = {
+  typography: typeof baseTheme.typography;
+  animation: typeof baseTheme.animation;
+  colors: ReturnType<typeof getColors>;
+};
+
