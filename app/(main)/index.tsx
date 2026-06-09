@@ -708,10 +708,55 @@ export default function HomeScreen() {
         setGenreResults(allProcessed);
 
       } else {
-        try {
-          const rData = await discoverMovies(selectedGenreIds, randPage(), selectedLanguageIds, signal);
-          applyRecommended(rData);
-        } catch (e) { }
+        // Background mode: fetch recommended + any missing genre rows in parallel
+        const genreRequests = missingGenreIds.map(id => discoverMovies([id], randPage(), selectedLanguageIds, signal));
+        const [rData, ...genreResponses] = await Promise.all([
+          discoverMovies(selectedGenreIds, randPage(), selectedLanguageIds, signal).catch(() => null),
+          ...genreRequests.map(r => r.catch(() => null))
+        ]);
+        if (isStale()) return;
+
+        applyRecommended(rData);
+
+        if (missingGenreIds.length > 0) {
+          // Resolve genre names if needed
+          if (needsGenres) {
+            try {
+              const fetchedGenres = await fetchGenres(signal);
+              if (!isStale() && Array.isArray(fetchedGenres) && fetchedGenres.length > 0) {
+                genres = fetchedGenres;
+                setAllGenres(fetchedGenres);
+              }
+            } catch { }
+          }
+
+          const newResults: { genre: any, movies: any[] }[] = [...genreResultsRef.current];
+          for (let i = 0; i < missingGenreIds.length; i++) {
+            const id = missingGenreIds[i];
+            const rawMovies = genreResponses[i];
+            if (!rawMovies || !Array.isArray(rawMovies)) continue;
+
+            const gName = genres.find(g => g.id === id);
+            const pureMovies = rawMovies.filter((m: any) => m.genre_ids.length === 1 && m.genre_ids.includes(id));
+            const primaryMovies = rawMovies.filter((m: any) => m.genre_ids[0] === id && m.genre_ids.length > 1);
+
+            let finalMovies = [...pureMovies, ...primaryMovies].slice(0, 15);
+            if (finalMovies.length < 5) {
+              finalMovies = rawMovies.filter((m: any) => m.genre_ids.includes(id)).slice(0, 15);
+            }
+
+            // Replace or add
+            const existingIdx = newResults.findIndex(r => r.genre.id === id);
+            const entry = { genre: gName || { id, name: 'Unknown' }, movies: finalMovies };
+            if (existingIdx >= 0) {
+              newResults[existingIdx] = entry;
+            } else {
+              newResults.push(entry);
+            }
+          }
+
+          if (!isStale()) setGenreResults(newResults);
+        }
       }
     } catch (error) {
       if (error instanceof Error && error.name === 'AbortError') return;
@@ -762,8 +807,8 @@ export default function HomeScreen() {
         // Instantly drop unselected local row data perfectly in sync
         setGenreResults(prev => prev.filter(row => selectedGenreIds.includes(row.genre.id)));
 
-        // Immediately fetch the background rows
-        loadData(false, true);
+        // Immediately fetch the background rows, forcing genre rows to be fetched for new genres
+        loadData(false, true, { forceGenreRows: true });
       }
     }
   }, [hasHydrated, JSON.stringify(selectedGenreIds), JSON.stringify(selectedLanguageIds)]);
@@ -814,9 +859,8 @@ export default function HomeScreen() {
     const items: any[] = [
       { id: 'header', type: 'header' },
       { id: 'hero', type: 'hero' },
-      { id: 'rec', type: 'row', title: selectedGenreIds.length > 0 ? "Recommended For You" : "Popular Picks", movies: recommended, w: 150, h: 225, rowLoading: recommendedLoading },
-      { id: 'disc', type: 'row', title: "Discover", movies: discover.slice(0, 15), w: 140, h: 210, rowLoading: discoverLoading },
-      { id: 'trend', type: 'row', title: "Trending Now", movies: trending.slice(0, 15), w: 140, h: 210, rowLoading: trendingLoading },
+      { id: 'rec', type: 'row', title: selectedGenreIds.length > 0 ? "Recommended For You" : "Recommended", movies: recommended, w: 110, h: 165, rowLoading: recommendedLoading },
+      { id: 'trend', type: 'row', title: "Trending Now", movies: trending.slice(0, 15), w: 110, h: 165, rowLoading: trendingLoading },
       { id: 'providers', type: 'providers' },
     ];
 
@@ -830,8 +874,8 @@ export default function HomeScreen() {
           type: 'row',
           title: `${activeRow.genre.name} Originals`,
           movies: activeRow.movies,
-          w: 150,
-          h: 225,
+          w: 110,
+          h: 165,
           rowLoading: false
         });
       } else {
@@ -842,8 +886,8 @@ export default function HomeScreen() {
           type: 'row',
           title: `${fallbackTitle} Originals`,
           movies: [], // Empty movies flag automatically transforms to Skeleton locally
-          w: 150,
-          h: 225,
+          w: 110,
+          h: 165,
           rowLoading: true
         });
       }
@@ -855,16 +899,13 @@ export default function HomeScreen() {
   const renderItem = (item: any) => {
     if (item.type === 'header') {
       return (
-        <View key={item.id} style={[styles.header, { marginTop: 20 }]}>
+        <View key={item.id} style={[styles.header, { marginTop: 20, justifyContent: 'space-between' }]}>
           <Text style={[styles.greeting, { color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.hero }]}>Explore</Text>
-          <View style={styles.headerActions}>
-            <WatchPartyButton onPress={() => setWatchPartyVisible(true)} />
+          <View style={[styles.headerActions, { flexDirection: 'row', gap: 12, alignItems: 'center' }]}>
             <ThemeToggleButton isDark={isDarkMode} toggle={toggleDarkMode} />
-            {Platform.OS !== 'web' && (
-              <TouchableOpacity onPress={() => router.push('/onboarding')} style={[styles.categoryAction, { backgroundColor: `${theme.colors.primary}22` }]}>
-                <Ionicons name="options" size={20} color={theme.colors.primary} />
-              </TouchableOpacity>
-            )}
+            <TouchableOpacity onPress={() => router.push('/onboarding')} style={[styles.categoryAction, { backgroundColor: theme.colors.surface, borderRadius: 20 }]}>
+              <Ionicons name="options-outline" size={20} color={theme.colors.textPrimary} />
+            </TouchableOpacity>
           </View>
         </View>
       );
@@ -947,6 +988,15 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     marginBottom: 20,
     zIndex: 10,
+    gap: 12,
+  },
+  searchBar: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    height: 40,
+    borderRadius: 20,
+    paddingHorizontal: 16,
   },
   greeting: {
     fontSize: Theme.typography.sizes.h1,
@@ -955,9 +1005,9 @@ const styles = StyleSheet.create({
     paddingRight: 8,
   },
   categoryAction: {
-    width: 36,
-    height: 36,
-    borderRadius: 10,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -997,6 +1047,25 @@ const styles = StyleSheet.create({
   },
   listContainer: {
     marginBottom: 30,
+  },
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingRight: 20,
+    marginBottom: 16,
+  },
+  sectionArrows: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  arrowBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   sectionTitle: {
     fontSize: Theme.typography.sizes.h3,

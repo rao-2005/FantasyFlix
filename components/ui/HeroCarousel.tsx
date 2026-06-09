@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { StyleSheet, View, Text, Dimensions, TouchableOpacity, Platform } from 'react-native';
 import Animated, {
   useSharedValue,
@@ -6,42 +6,121 @@ import Animated, {
   useAnimatedStyle,
   interpolate,
   Extrapolation,
+  withTiming,
   withSpring,
   runOnJS,
   SharedValue,
 } from 'react-native-reanimated';
 import { Image } from 'expo-image';
+import { Movie, getImageUrl, fetchMovieDetails } from '../../api/tmdb';
 import { LinearGradient } from 'expo-linear-gradient';
-import { Movie, getImageUrl } from '../../api/tmdb';
-import { useTheme } from '../../constants/ThemeContext';
-import { SPRING_PRESETS } from '../../utils/animations';
 import { useRouter } from 'expo-router';
+import { useTheme } from '../../constants/ThemeContext';
+import { useThemeStore } from '../../themes';
 import * as Haptics from 'expo-haptics';
+import { Ionicons } from '@expo/vector-icons';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
-const CAROUSEL_HEIGHT = 380;
-const DOT_SIZE = 8;
-const DOT_SPACING = 16;
+const ITEM_WIDTH = SCREEN_WIDTH * 0.65;
+const ITEM_HEIGHT = ITEM_WIDTH * 1.4;
+const DOT_SIZE = 6;
+const DOT_SPACING = 12;
 
 interface HeroCarouselProps {
   movies: Movie[];
 }
 
+interface CarouselItemProps {
+  item: Movie;
+  index: number;
+  scrollX: SharedValue<number>;
+  router: any;
+}
+
+const CarouselItem = React.memo(({ item, index, scrollX, router }: CarouselItemProps) => {
+  const backdropUrl = getImageUrl(item.poster_path || item.backdrop_path, 'w500');
+
+  const animatedStyle = useAnimatedStyle(() => {
+    const scale = interpolate(
+      scrollX.value,
+      [(index - 1) * ITEM_WIDTH, index * ITEM_WIDTH, (index + 1) * ITEM_WIDTH],
+      [0.85, 1, 0.85],
+      Extrapolation.CLAMP
+    );
+    return {
+      transform: [{ scale }],
+    };
+  });
+
+  const handlePress = () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    router.push({ pathname: '/media/[id]', params: { id: item.id, type: item.media_type || 'movie' } });
+  };
+
+  return (
+    <Animated.View style={[{ width: ITEM_WIDTH, alignItems: 'center', justifyContent: 'center' }, animatedStyle]}>
+      <TouchableOpacity activeOpacity={0.9} onPress={handlePress} style={styles.imageContainer}>
+        <Image
+          source={{ uri: backdropUrl || '' }}
+          style={styles.image}
+          contentFit="cover"
+          transition={300}
+        />
+      </TouchableOpacity>
+    </Animated.View>
+  );
+});
+
 export const HeroCarousel: React.FC<HeroCarouselProps> = ({ movies }) => {
   const theme = useTheme();
   const router = useRouter();
+  const isDark = useThemeStore(state => state.isDark);
   const scrollX = useSharedValue(0);
   const flatListRef = useRef<any>(null);
   const activeIndex = useRef(0);
+  const [currentIndex, setCurrentIndex] = useState(0);
+  const [displayIndex, setDisplayIndex] = useState(0);
+  const metadataOpacity = useSharedValue(1);
+  const [currentDetails, setCurrentDetails] = useState<any>(null);
   const isInteracting = useRef(false);
 
   const onScroll = useAnimatedScrollHandler({
     onScroll: (event) => {
       scrollX.value = event.contentOffset.x;
     },
+    onMomentumEnd: (e) => {
+      const index = Math.round(e.contentOffset.x / ITEM_WIDTH);
+      runOnJS(setCurrentIndex)(index);
+    }
   });
 
-  // Auto-scroll loop every 5s
+  useEffect(() => {
+    if (displayIndex !== currentIndex) {
+      metadataOpacity.value = withTiming(0, { duration: 150 }, (finished) => {
+        if (finished) {
+          runOnJS(setDisplayIndex)(currentIndex);
+          metadataOpacity.value = withTiming(1, { duration: 150 });
+        }
+      });
+    }
+  }, [currentIndex, displayIndex]);
+
+  useEffect(() => {
+    const currentMovie = movies[currentIndex] || movies[0];
+    if (!currentMovie) return;
+
+    let isMounted = true;
+    setCurrentDetails(null); // Show loading state briefly
+
+    fetchMovieDetails(currentMovie.id, currentMovie.media_type || 'movie').then(data => {
+      if (isMounted && data) {
+        setCurrentDetails(data);
+      }
+    });
+
+    return () => { isMounted = false; };
+  }, [currentIndex, movies]);
+
   useEffect(() => {
     if (movies.length === 0) return;
 
@@ -50,9 +129,10 @@ export const HeroCarousel: React.FC<HeroCarouselProps> = ({ movies }) => {
       
       const nextIdx = (activeIndex.current + 1) % movies.length;
       activeIndex.current = nextIdx;
+      setCurrentIndex(nextIdx);
 
       flatListRef.current?.scrollToOffset({
-        offset: nextIdx * SCREEN_WIDTH,
+        offset: nextIdx * ITEM_WIDTH,
         animated: true,
       });
     }, 5000);
@@ -65,7 +145,7 @@ export const HeroCarousel: React.FC<HeroCarouselProps> = ({ movies }) => {
     if (movies.length === 0) return { transform: [{ translateX: 0 }] };
     const translateX = interpolate(
       scrollX.value,
-      [0, (movies.length - 1) * SCREEN_WIDTH],
+      [0, (movies.length - 1) * ITEM_WIDTH],
       [0, (movies.length - 1) * DOT_SPACING],
       Extrapolation.CLAMP
     );
@@ -75,95 +155,42 @@ export const HeroCarousel: React.FC<HeroCarouselProps> = ({ movies }) => {
     };
   });
 
-interface CarouselItemProps {
-  item: Movie;
-  index: number;
-  scrollX: SharedValue<number>;
-  theme: any;
-  router: any;
-}
-
-const CarouselItem: React.FC<CarouselItemProps> = ({ item, index, scrollX, theme, router }) => {
-  const backdropUrl = getImageUrl(item.backdrop_path || item.poster_path, 'w780');
-
-  // Parallax background image translate style (moves at 0.4x scroll speed)
-  const parallaxStyle = useAnimatedStyle(() => {
-    const offset = scrollX.value - (index * SCREEN_WIDTH);
-    return {
-      transform: [{ translateX: offset * 0.4 }],
-    };
-  });
-
-  const handlePress = () => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-    router.push({ pathname: '/media/[id]', params: { id: item.id, type: item.media_type || 'movie' } } as any);
-  };
-
-  return (
-    <TouchableOpacity
-      activeOpacity={0.9}
-      onPress={handlePress}
-      style={styles.slide}
-    >
-      {/* Parallax Image Container */}
-      <View style={styles.imageContainer}>
-        <Animated.View style={[StyleSheet.absoluteFill, parallaxStyle]}>
-          <Image
-            source={{ uri: backdropUrl || '' }}
-            style={styles.image}
-            contentFit="cover"
-            transition={300}
-          />
-        </Animated.View>
-      </View>
-
-      {/* Ambient Overlay Gradients */}
-      <LinearGradient
-        colors={
-          theme.id === 'light'
-            ? ['transparent', `${theme.colors.bg}99`, theme.colors.bg]
-            : ['transparent', 'rgba(0,0,0,0.6)', theme.colors.bg]
-        }
-        style={styles.gradient}
-      />
-
-      {/* Slide text contents */}
-      <View style={styles.info}>
-        <Text
-          style={[
-            styles.title,
-            { color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.hero },
-          ]}
-          numberOfLines={2}
-        >
-          {item.title || item.name}
-        </Text>
-
-        <Text
-          style={[
-            styles.overview,
-            { color: theme.colors.textSecondary, fontFamily: theme.typography.fontFamily.body },
-          ]}
-          numberOfLines={2}
-        >
-          {item.overview}
-        </Text>
-      </View>
-    </TouchableOpacity>
-  );
-};
-
   const renderItem = ({ item, index }: { item: Movie; index: number }) => (
-    <CarouselItem
-      item={item}
-      index={index}
-      scrollX={scrollX}
-      theme={theme}
-      router={router}
-    />
+    <CarouselItem item={item} index={index} scrollX={scrollX} router={router} />
   );
 
   if (movies.length === 0) return null;
+
+  const currentMovie = movies[currentIndex] || movies[0];
+  const displayMovie = movies[displayIndex] || movies[0];
+
+  const formatRuntime = (mins?: number) => {
+    if (!mins) return 'N/A';
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    if (h > 0) return `${h}h ${m}min`;
+    return `${m}min`;
+  };
+
+  const getRuntime = () => {
+    if (!currentDetails) return '...';
+    if (displayMovie.media_type === 'tv') {
+      return formatRuntime(currentDetails.episode_run_time?.[0] || currentDetails.runtime);
+    }
+    return formatRuntime(currentDetails.runtime);
+  };
+
+  const getGenre = () => {
+    if (!currentDetails) return 'Loading...';
+    if (currentDetails.genres && currentDetails.genres.length > 0) {
+      return currentDetails.genres[0].name;
+    }
+    return 'Action';
+  };
+
+  const metadataAnimatedStyle = useAnimatedStyle(() => ({
+    opacity: metadataOpacity.value,
+  }));
 
   return (
     <View style={styles.container}>
@@ -172,38 +199,64 @@ const CarouselItem: React.FC<CarouselItemProps> = ({ item, index, scrollX, theme
         data={movies}
         renderItem={renderItem}
         horizontal
-        pagingEnabled
         showsHorizontalScrollIndicator={false}
+        contentContainerStyle={{ paddingHorizontal: (SCREEN_WIDTH - ITEM_WIDTH) / 2 }}
+        snapToInterval={ITEM_WIDTH}
+        decelerationRate="fast"
         onScroll={onScroll}
         scrollEventThrottle={16}
         keyExtractor={(item) => String(item.id)}
         onScrollBeginDrag={() => { isInteracting.current = true; }}
         onScrollEndDrag={() => { isInteracting.current = false; }}
         onMomentumScrollEnd={(e) => {
-          activeIndex.current = Math.round(e.nativeEvent.contentOffset.x / SCREEN_WIDTH);
+          const newIndex = Math.round(e.nativeEvent.contentOffset.x / ITEM_WIDTH);
+          activeIndex.current = newIndex;
+          setCurrentIndex(newIndex);
           isInteracting.current = false;
         }}
       />
 
-      {/* Dynamic Sliding Dot Indicator */}
-      <View style={styles.indicatorContainer}>
-        <View style={styles.dotsRow}>
-          {movies.map((_, i) => (
-            <View
-              key={i}
-              style={[styles.staticDot, { backgroundColor: theme.colors.border }]}
+      <View style={styles.metadataContainer}>
+        {/* Dynamic Sliding Dot Indicator */}
+        <View style={styles.indicatorContainer}>
+          <View style={styles.dotsRow}>
+            {movies.map((_, i) => (
+              <View
+                key={i}
+                style={[styles.staticDot, { backgroundColor: theme.colors.border }]}
+              />
+            ))}
+            
+            <Animated.View
+              style={[
+                styles.slidingDot,
+                { backgroundColor: theme.colors.accent },
+                sliderDotStyle,
+              ]}
             />
-          ))}
-          
-          {/* Animated active slider dot */}
-          <Animated.View
-            style={[
-              styles.slidingDot,
-              { backgroundColor: theme.colors.accent },
-              sliderDotStyle,
-            ]}
-          />
+          </View>
         </View>
+
+        <Animated.View style={[{ alignItems: 'center', width: '100%' }, metadataAnimatedStyle]}>
+          <Text style={[styles.year, { color: theme.colors.textSecondary }]}>
+            {displayMovie.release_date ? displayMovie.release_date.substring(0, 4) : '2026'}
+          </Text>
+          <Text style={[styles.title, { color: theme.colors.textPrimary }]} numberOfLines={1}>
+            {(displayMovie.title || displayMovie.name || '').toUpperCase()}
+          </Text>
+          
+          <View style={styles.tagsContainer}>
+            <View style={[styles.tag, { backgroundColor: isDark ? '#1A1A1A' : theme.colors.elevated }]}>
+              <Text style={[styles.tagText, { color: isDark ? '#FFFFFF' : theme.colors.textPrimary }]}>{getGenre()}</Text>
+            </View>
+            <View style={[styles.tag, { backgroundColor: isDark ? '#1A1A1A' : theme.colors.elevated }]}>
+              <Text style={[styles.tagText, { color: isDark ? '#FFFFFF' : theme.colors.textPrimary }]}>{getRuntime()}</Text>
+            </View>
+            <View style={[styles.tag, { backgroundColor: isDark ? '#1A1A1A' : theme.colors.elevated }]}>
+              <Text style={[styles.tagText, { color: isDark ? '#FFFFFF' : theme.colors.textPrimary }]}>⭐️ {(displayMovie.vote_average || 0).toFixed(1)}</Text>
+            </View>
+          </View>
+        </Animated.View>
       </View>
     </View>
   );
@@ -212,55 +265,29 @@ const CarouselItem: React.FC<CarouselItemProps> = ({ item, index, scrollX, theme
 const styles = StyleSheet.create({
   container: {
     width: SCREEN_WIDTH,
-    height: CAROUSEL_HEIGHT,
-    position: 'relative',
-    overflow: 'hidden',
-  },
-  slide: {
-    width: SCREEN_WIDTH,
-    height: CAROUSEL_HEIGHT,
-    position: 'relative',
+    alignItems: 'center',
+    marginBottom: 16,
   },
   imageContainer: {
-    width: SCREEN_WIDTH,
-    height: CAROUSEL_HEIGHT,
+    width: ITEM_WIDTH,
+    height: ITEM_HEIGHT,
+    borderRadius: 24,
     overflow: 'hidden',
-    position: 'relative',
   },
   image: {
-    width: SCREEN_WIDTH * 1.5, // wider so translation doesn't expose borders
-    height: CAROUSEL_HEIGHT,
+    width: '100%',
+    height: '100%',
   },
-  gradient: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    bottom: 0,
-    height: '70%',
-  },
-  info: {
-    position: 'absolute',
-    bottom: 36,
-    left: 20,
-    right: 20,
-    gap: 8,
-  },
-  title: {
-    fontSize: 28,
-    lineHeight: 34,
-  },
-  overview: {
-    fontSize: 14,
-    lineHeight: 20,
-    opacity: 0.8,
+  metadataContainer: {
+    alignItems: 'center',
+    marginTop: 16,
+    width: '100%',
+    paddingHorizontal: 20,
   },
   indicatorContainer: {
-    position: 'absolute',
-    bottom: 12,
-    width: '100%',
     alignItems: 'center',
     justifyContent: 'center',
-    zIndex: 10,
+    marginBottom: 16,
   },
   dotsRow: {
     flexDirection: 'row',
@@ -279,6 +306,31 @@ const styles = StyleSheet.create({
     height: DOT_SIZE,
     borderRadius: DOT_SIZE / 2,
     position: 'absolute',
-    left: (DOT_SPACING - DOT_SIZE) / 2 + 8, // align offset with margin
+    left: (DOT_SPACING - DOT_SIZE) / 2 + 8,
+  },
+  year: {
+    fontSize: 14,
+    fontWeight: '600',
+    marginBottom: 8,
+  },
+  title: {
+    fontSize: 24,
+    fontWeight: '800',
+    letterSpacing: 1,
+    marginBottom: 16,
+  },
+  tagsContainer: {
+    flexDirection: 'row',
+    gap: 12,
+  },
+  tag: {
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderRadius: 20,
+  },
+  tagText: {
+    color: '#CCC',
+    fontSize: 12,
+    fontWeight: '600',
   },
 });
