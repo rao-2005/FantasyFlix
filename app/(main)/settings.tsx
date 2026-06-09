@@ -29,6 +29,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import Svg, { Circle } from 'react-native-svg';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { LinearGradient } from 'expo-linear-gradient';
 import { getImageUrl } from '../../api/tmdb';
 import { useScrollContext } from '../../constants/ScrollContext';
 import { useTheme } from '../../constants/ThemeContext';
@@ -330,15 +331,22 @@ export default function MySpaceScreen() {
                       style={[
                         styles.themeCard,
                         {
-                          backgroundColor: active ? `${configTokens.colors.accent}14` : theme.colors.surface,
-                          borderColor: active ? configTokens.colors.accent : theme.colors.border,
-                        }
+                          backgroundColor: active ? `${configTokens.colors.accent}1A` : theme.colors.surface,
+                          borderColor: active ? configTokens.colors.accent : 'transparent',
+                          borderWidth: active ? 2 : 1,
+                          borderStyle: 'solid'
+                        },
+                        !active && { borderColor: theme.colors.border }
                       ]}
                     >
-                      {/* Split color swatch */}
-                      <View style={styles.themeSwatch}>
-                        <View style={[styles.themeSwatchLeft, { backgroundColor: configTokens.colors.bg }]} />
-                        <View style={[styles.themeSwatchRight, { backgroundColor: configTokens.colors.accent }]} />
+                      {/* Premium Circular Swatch */}
+                      <View style={[styles.themeCircleOuter, { borderColor: theme.colors.surface }]}>
+                        <LinearGradient
+                          colors={[configTokens.colors.accent, configTokens.colors.bg]}
+                          start={{ x: 0.1, y: 0.1 }}
+                          end={{ x: 0.9, y: 0.9 }}
+                          style={styles.themeCircleInner}
+                        />
                       </View>
 
                       {/* Name */}
@@ -348,7 +356,7 @@ export default function MySpaceScreen() {
 
                       {active && (
                         <View style={[styles.themeCheckBadge, { backgroundColor: configTokens.colors.accent }]}>
-                          <Feather name="check" size={10} color="#000" />
+                          <Feather name="check" size={12} color="#000" />
                         </View>
                       )}
                     </TouchableOpacity>
@@ -622,43 +630,54 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     paddingLeft: 4,
     paddingRight: 16,
-    gap: 12,
-    paddingBottom: 8,
+    gap: 16,
+    paddingBottom: 16,
+    paddingTop: 8,
   },
   themeCard: {
-    width: 106,
-    borderRadius: 18,
-    borderWidth: 2,
-    overflow: 'hidden',
+    width: 100,
+    height: 120,
+    borderRadius: 24,
     alignItems: 'center',
-    paddingBottom: 12,
+    justifyContent: 'center',
+    padding: 12,
   },
-  themeSwatch: {
-    flexDirection: 'row',
+  themeCircleOuter: {
+    width: 54,
+    height: 54,
+    borderRadius: 27,
+    borderWidth: 3,
+    marginBottom: 12,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.3,
+    shadowRadius: 6,
+    elevation: 8,
+  },
+  themeCircleInner: {
     width: '100%',
-    height: 48,
-    marginBottom: 10,
-  },
-  themeSwatchLeft: {
-    flex: 1,
-  },
-  themeSwatchRight: {
-    flex: 1,
+    height: '100%',
+    borderRadius: 24,
   },
   themeCheckBadge: {
     position: 'absolute',
-    bottom: 8,
-    right: 8,
-    width: 18,
-    height: 18,
-    borderRadius: 9,
+    top: -6,
+    right: -6,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
     alignItems: 'center',
     justifyContent: 'center',
-    zIndex: 5,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.3,
+    shadowRadius: 3,
+    elevation: 4,
   },
   themeName: {
-    fontSize: 11,
-    letterSpacing: 0.4,
+    fontSize: 12,
+    textAlign: 'center',
+    letterSpacing: 0.2,
   },
   transitionOverlay: {
     zIndex: 999999,
