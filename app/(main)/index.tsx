@@ -5,7 +5,6 @@ import { Image } from 'expo-image';
 import { useFocusEffect, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Dimensions, Platform, RefreshControl, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { Gesture, GestureDetector, ScrollView as RNGHScrollView } from 'react-native-gesture-handler';
 import Animated, {
   Easing,
   Extrapolation,
@@ -36,10 +35,12 @@ import { CinematicBackground } from '../../components/ui/CinematicBackground';
 import { Skeleton } from '../../components/ui/Skeleton';
 import { WatchPartyModal } from '../../components/WatchPartyModal';
 import { Theme } from '../../constants/theme';
+import { useThemeStore } from '../../themes';
 import { useAppStore } from '../../store/appStore';
 import { PROVIDERS } from '../provider/[slug]';
+import { HeroCarousel } from '../../components/ui/HeroCarousel';
 
-const AnimatedRNGHScrollView = Animated.createAnimatedComponent(RNGHScrollView);
+
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 const HOME_CACHE_KEY = 'HOME_BASE_ROWS_V1';
@@ -77,7 +78,7 @@ const HorizontalScrollItem = React.memo(({
 
   return (
     <Animated.View style={animatedStyle}>
-      <MovieCard movie={movie} width={itemWidth} height={itemHeight} />
+      <MovieCard movie={movie} width={itemWidth} height={itemHeight} index={index} />
     </Animated.View>
   );
 });
@@ -253,7 +254,7 @@ const RefreshingIndicator = () => {
   const rotation = useSharedValue(0);
   const insets = useSafeAreaInsets();
   const theme = useTheme();
-  const isDark = theme.colors.isDark;
+  const isDark = theme.id !== 'light';
 
   const filmOffset = useSharedValue(0);
 
@@ -491,8 +492,11 @@ const WatchPartyButton = ({ onPress }: { onPress: () => void }) => {
 export default function HomeScreen() {
   const router = useRouter();
   const theme = useTheme();
-  const toggleDarkMode = useAppStore(state => state.toggleDarkMode);
-  const isDarkMode = useAppStore(state => state.isDarkMode);
+  const isDarkMode = useThemeStore(state => state.isDark);
+  const toggleDarkMode = () => {
+    useThemeStore.getState().toggleDark();
+    useAppStore.getState().toggleDarkMode();
+  };
   const [trending, setTrending] = useState<Movie[]>([]);
   const [recommended, setRecommended] = useState<Movie[]>([]);
   const [discover, setDiscover] = useState<Movie[]>([]);
@@ -794,27 +798,7 @@ export default function HomeScreen() {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => { });
   };
 
-  const panGesture = Gesture.Pan()
-    .simultaneousWithExternalGesture(scrollRef)
-    .onChange((e) => {
-      if (Platform.OS === 'android' && scrollY.value <= 0 && e.translationY > 0) {
-        pullDownY.value = e.translationY * 0.35;
-        if (pullDownY.value > 60 && !isRefreshingHandled.value) {
-          runOnJS(triggerHaptic)();
-          isRefreshingHandled.value = true;
-        }
-      }
-    })
-    .onEnd(() => {
-      if (pullDownY.value > 60) {
-        runOnJS(onRefresh)();
-      }
-      pullDownY.value = withTiming(0, { duration: 350, easing: Easing.out(Easing.quad) });
-      isRefreshingHandled.value = false;
-    })
-    .activeOffsetY([-5, 5])
-    .failOffsetX([-5, 5])
-    .shouldCancelWhenOutside(false);
+
 
   const animatedContentStyle = useAnimatedStyle(() => {
     const iosCounteract = scrollY.value < 0 ? scrollY.value * 0.45 : 0;
@@ -829,7 +813,8 @@ export default function HomeScreen() {
   const listItems = React.useMemo(() => {
     const items: any[] = [
       { id: 'header', type: 'header' },
-      { id: 'rec', type: 'row', title: selectedGenreIds.length > 0 ? "Recommended For You" : "Popular Picks", movies: recommended, w: 220, h: 330, autoScroll: true, rowLoading: recommendedLoading },
+      { id: 'hero', type: 'hero' },
+      { id: 'rec', type: 'row', title: selectedGenreIds.length > 0 ? "Recommended For You" : "Popular Picks", movies: recommended, w: 150, h: 225, rowLoading: recommendedLoading },
       { id: 'disc', type: 'row', title: "Discover", movies: discover.slice(0, 15), w: 140, h: 210, rowLoading: discoverLoading },
       { id: 'trend', type: 'row', title: "Trending Now", movies: trending.slice(0, 15), w: 140, h: 210, rowLoading: trendingLoading },
       { id: 'providers', type: 'providers' },
@@ -871,7 +856,7 @@ export default function HomeScreen() {
     if (item.type === 'header') {
       return (
         <View key={item.id} style={[styles.header, { marginTop: 20 }]}>
-          <Text style={[styles.greeting, { color: theme.colors.text }]}>Explore</Text>
+          <Text style={[styles.greeting, { color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.hero }]}>Explore</Text>
           <View style={styles.headerActions}>
             <WatchPartyButton onPress={() => setWatchPartyVisible(true)} />
             <ThemeToggleButton isDark={isDarkMode} toggle={toggleDarkMode} />
@@ -883,6 +868,17 @@ export default function HomeScreen() {
           </View>
         </View>
       );
+    }
+
+    if (item.type === 'hero') {
+      if (trendingLoading && trending.length === 0) {
+        return (
+          <View key="hero-skeleton" style={{ paddingHorizontal: 20, marginBottom: 24 }}>
+            <Skeleton width="100%" height={380} borderRadius={24} />
+          </View>
+        );
+      }
+      return <HeroCarousel key="hero" movies={trending.slice(0, 6)} />;
     }
 
     if (item.type === 'providers') {
@@ -904,32 +900,28 @@ export default function HomeScreen() {
   return (
     <CinematicBackground>
       {refreshing && <RefreshingIndicator />}
-      <GestureDetector gesture={panGesture}>
-        <AnimatedRNGHScrollView
-          ref={scrollRef}
-          showsVerticalScrollIndicator={false}
-          onScroll={onMainScroll}
-          scrollEventThrottle={16}
-          overScrollMode="always"
-          bounces={true}
-          contentContainerStyle={{ paddingBottom: 120, paddingTop: insets.top }}
-          refreshControl={
-            Platform.OS === 'ios' ? (
-              <RefreshControl
-                refreshing={refreshing}
-                onRefresh={onRefresh}
-                tintColor="transparent"
-                colors={['transparent']}
-                progressBackgroundColor="transparent"
-              />
-            ) : undefined
-          }
-        >
-          <Animated.View style={[animatedContentStyle, Platform.OS === 'web' && { maxWidth: 1200, alignSelf: 'center', width: '100%' }]}>
-            {listItems.map(renderItem)}
-          </Animated.View>
-        </AnimatedRNGHScrollView>
-      </GestureDetector>
+      <Animated.ScrollView
+        ref={scrollRef}
+        showsVerticalScrollIndicator={false}
+        onScroll={onMainScroll}
+        scrollEventThrottle={16}
+        overScrollMode="always"
+        bounces={true}
+        contentContainerStyle={{ paddingBottom: 120, paddingTop: insets.top }}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={onRefresh}
+            tintColor={Platform.OS === 'ios' ? 'transparent' : theme.colors.accent}
+            colors={[theme.colors.accent]}
+            progressBackgroundColor={theme.colors.surface}
+          />
+        }
+      >
+        <Animated.View style={[animatedContentStyle, Platform.OS === 'web' && { maxWidth: 1200, alignSelf: 'center', width: '100%' }]}>
+          {listItems.map(renderItem)}
+        </Animated.View>
+      </Animated.ScrollView>
       {activePlatform && (
         <PlatformSubPage
           slug={activePlatform}

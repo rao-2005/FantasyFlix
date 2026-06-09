@@ -33,7 +33,7 @@ interface AppDialogProps {
 
 export function AppDialog({ config, onDismiss }: AppDialogProps) {
   const theme = useTheme();
-  const isDark = theme.colors.isDark;
+  const isDark = theme.id !== 'light';
 
   useEffect(() => {
     if (config?.autoDismissMs) {

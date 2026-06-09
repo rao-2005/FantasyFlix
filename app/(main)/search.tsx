@@ -1,19 +1,24 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { StyleSheet, View, Text, TextInput, ScrollView, Platform, TouchableOpacity, Pressable } from 'react-native';
-import { useWindowDimensions } from 'react-native';
-import Animated, { FadeInDown, useAnimatedScrollHandler } from 'react-native-reanimated';
+import { StyleSheet, View, Text, TextInput, ScrollView, Platform, TouchableOpacity, Pressable, useWindowDimensions } from 'react-native';
+import Animated, {
+  FadeInDown,
+  useAnimatedScrollHandler,
+  useSharedValue,
+  useAnimatedStyle,
+  withSpring,
+} from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { useScrollContext } from '../../constants/ScrollContext';
-
 import { CinematicBackground } from '../../components/ui/CinematicBackground';
 import { searchMovies, Movie } from '../../api/tmdb';
-import { Theme } from '../../constants/theme';
 import { MovieCard } from '../../components/movies/MovieCard';
 import { Skeleton } from '../../components/ui/Skeleton';
 import { useTheme } from '../../constants/ThemeContext';
 import { useSearchHistoryStore } from '../../store/searchHistoryStore';
+import { EmptyState } from '../../components/ui/EmptyState';
+import { SPRING_PRESETS } from '../../utils/animations';
 
 export default function SearchScreen() {
   const insets = useSafeAreaInsets();
@@ -26,6 +31,9 @@ export default function SearchScreen() {
   
   const { history, addToHistory, removeFromHistory, clearHistory } = useSearchHistoryStore();
   const abortControllerRef = useRef<AbortController | null>(null);
+
+  // Search Bar Spring Width Animation
+  const searchBarWidth = useSharedValue(80); // 80% default width
 
   const onScroll = useAnimatedScrollHandler({
     onScroll: (event) => {
@@ -74,25 +82,39 @@ export default function SearchScreen() {
   }, []);
 
   const handleClearSearch = () => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     setQuery('');
     setResults([]);
   };
 
   const handleHistoryItemPress = (item: string) => {
-    Haptics.selectionAsync();
+    Haptics.selectionAsync().catch(() => {});
     setQuery(item);
   };
 
   const handleRemoveHistoryItem = (item: string) => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
     removeFromHistory(item);
   };
 
   const handleClearAllHistory = () => {
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     clearHistory();
   };
+
+  const handleFocus = () => {
+    searchBarWidth.value = withSpring(100, SPRING_PRESETS.snappy);
+  };
+
+  const handleBlur = () => {
+    if (query.length === 0) {
+      searchBarWidth.value = withSpring(80, SPRING_PRESETS.snappy);
+    }
+  };
+
+  const animatedSearchContainerStyle = useAnimatedStyle(() => ({
+    width: `${searchBarWidth.value}%`,
+  }));
 
   return (
     <CinematicBackground>
@@ -100,11 +122,24 @@ export default function SearchScreen() {
 
         {/* Header */}
         <View style={[styles.header, Platform.OS === 'web' && { maxWidth: 1200, alignSelf: 'center', width: '100%' }]}>
-          <Text style={[styles.title, { color: theme.colors.text }]}>Search</Text>
-          <View style={[styles.searchContainer, { backgroundColor: theme.colors.surfaceHighlight, borderColor: theme.colors.border, borderWidth: 1 }]}>
+          <Text style={[styles.title, { color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.hero }]}>
+            Search
+          </Text>
+          
+          <Animated.View
+            style={[
+              styles.searchContainer,
+              {
+                backgroundColor: theme.colors.surfaceHighlight,
+                borderColor: theme.colors.border,
+                borderWidth: 1,
+              },
+              animatedSearchContainerStyle,
+            ]}
+          >
             <Ionicons name="search" size={20} color={theme.colors.textSecondary} style={styles.searchIcon} />
             <TextInput
-              style={[styles.searchInput, { color: theme.colors.text }]}
+              style={[styles.searchInput, { color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.body }]}
               placeholder="Search movies & series..."
               placeholderTextColor={theme.colors.textMuted}
               value={query}
@@ -112,13 +147,15 @@ export default function SearchScreen() {
               autoCorrect={false}
               autoCapitalize="none"
               returnKeyType="search"
+              onFocus={handleFocus}
+              onBlur={handleBlur}
             />
             {query.length > 0 && (
               <TouchableOpacity onPress={handleClearSearch} style={styles.clearButton}>
                 <Ionicons name="close-circle" size={20} color={theme.colors.textMuted} />
               </TouchableOpacity>
             )}
-          </View>
+          </Animated.View>
         </View>
 
         <Animated.ScrollView 
@@ -141,25 +178,24 @@ export default function SearchScreen() {
               {results.length > 0 && (
                 <View style={styles.grid}>
                   {results.map((movie, index) => (
-                    <Animated.View
+                    <MovieCard
                       key={`${movie.id}-${index}`}
-                      entering={FadeInDown.delay(index * 50).springify()}
-                      style={{ width: cardWidth, marginBottom: 16 }}
-                    >
-                      <MovieCard
-                        movie={movie}
-                        width={cardWidth}
-                        height={cardHeight}
-                        showTitle
-                        containerStyle={{ marginRight: 0 }}
-                      />
-                    </Animated.View>
+                      movie={movie}
+                      width={cardWidth}
+                      height={cardHeight}
+                      showTitle
+                      containerStyle={{ marginRight: 0, marginBottom: 16 }}
+                      index={index}
+                    />
                   ))}
                 </View>
               )}
 
               {results.length === 0 && query.length > 0 && !loading && (
-                <Text style={[styles.emptyText, { color: theme.colors.textSecondary }]}>No results found.</Text>
+                <EmptyState
+                  title="No Results Found"
+                  description={`We couldn't find any matches for "${query}". Check the spelling or try searching for another term.`}
+                />
               )}
 
               {query.length === 0 && (
@@ -167,46 +203,22 @@ export default function SearchScreen() {
                   {history.length > 0 ? (
                     <>
                       <View style={styles.historyHeader}>
-                        <View />
+                        <Text style={[styles.sectionTitle, { color: theme.colors.textSecondary, fontFamily: theme.typography.fontFamily.bodyBold }]}>
+                          RECENT SEARCHES
+                        </Text>
                         <TouchableOpacity onPress={handleClearAllHistory}>
-                          <Text style={[styles.clearAllText, { color: theme.colors.primary }]}>Clear All</Text>
+                          <Text style={[styles.clearAllText, { color: theme.colors.accent, fontFamily: theme.typography.fontFamily.bodyBold }]}>
+                            Clear All
+                          </Text>
                         </TouchableOpacity>
                       </View>
-                      {history.length > 5 ? (
-                        <View style={{ maxHeight: 400 }}>
-                          <ScrollView 
-                            showsVerticalScrollIndicator={false}
-                            nestedScrollEnabled={true}
-                          >
-                            {history.map((item, index) => (
-                              <Animated.View 
-                                key={`history-${item}`}
-                                entering={FadeInDown.delay(index * 30).springify()}
-                              >
-                                <Pressable 
-                                  style={({ pressed }) => [
-                                    styles.historyItem,
-                                    pressed && { backgroundColor: theme.colors.surfaceHighlight }
-                                  ]}
-                                  onPress={() => handleHistoryItemPress(item)}
-                                >
-                                  <View style={styles.historyItemLeft}>
-                                    <Ionicons name="time-outline" size={20} color={theme.colors.textSecondary} />
-                                    <Text style={[styles.historyItemText, { color: theme.colors.text }]}>{item}</Text>
-                                  </View>
-                                  <TouchableOpacity 
-                                    onPress={() => handleRemoveHistoryItem(item)}
-                                    hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-                                  >
-                                    <Ionicons name="close" size={20} color={theme.colors.textSecondary} />
-                                  </TouchableOpacity>
-                                </Pressable>
-                              </Animated.View>
-                            ))}
-                          </ScrollView>
-                        </View>
-                      ) : (
-                        history.map((item, index) => (
+                      
+                      <ScrollView 
+                        showsVerticalScrollIndicator={false}
+                        nestedScrollEnabled={true}
+                        style={{ maxHeight: 400 }}
+                      >
+                        {history.map((item, index) => (
                           <Animated.View 
                             key={`history-${item}`}
                             entering={FadeInDown.delay(index * 30).springify()}
@@ -214,13 +226,16 @@ export default function SearchScreen() {
                             <Pressable 
                               style={({ pressed }) => [
                                 styles.historyItem,
+                                { borderBottomColor: theme.colors.border },
                                 pressed && { backgroundColor: theme.colors.surfaceHighlight }
                               ]}
                               onPress={() => handleHistoryItemPress(item)}
                             >
                               <View style={styles.historyItemLeft}>
                                 <Ionicons name="time-outline" size={20} color={theme.colors.textSecondary} />
-                                <Text style={[styles.historyItemText, { color: theme.colors.text }]}>{item}</Text>
+                                <Text style={[styles.historyItemText, { color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.body }]}>
+                                  {item}
+                                </Text>
                               </View>
                               <TouchableOpacity 
                                 onPress={() => handleRemoveHistoryItem(item)}
@@ -230,11 +245,14 @@ export default function SearchScreen() {
                               </TouchableOpacity>
                             </Pressable>
                           </Animated.View>
-                        ))
-                      )}
+                        ))}
+                      </ScrollView>
                     </>
                   ) : (
-                    <Text style={[styles.emptyText, { color: theme.colors.textSecondary }]}>Find your next favorite.</Text>
+                    <EmptyState
+                      title="Find your next favorite"
+                      description="Search for movies, series, genres, or keywords to start discovering premium content."
+                    />
                   )}
                 </View>
               )}
@@ -257,10 +275,8 @@ const styles = StyleSheet.create({
     zIndex: 10,
   },
   title: {
-    fontSize: Theme.typography.sizes.h1,
-    fontFamily: Theme.typography.fontFamily.heavy,
+    fontSize: 32,
     marginBottom: 16,
-    paddingRight: 8,
   },
   searchContainer: {
     flexDirection: 'row',
@@ -274,8 +290,7 @@ const styles = StyleSheet.create({
   },
   searchInput: {
     flex: 1,
-    fontSize: Theme.typography.sizes.body,
-    fontFamily: Theme.typography.fontFamily.medium,
+    fontSize: 16,
   },
   clearButton: {
     marginLeft: 8,
@@ -289,13 +304,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     justifyContent: 'space-between',
   },
-  emptyText: {
-    fontSize: Theme.typography.sizes.body,
-    textAlign: 'center',
-    width: '100%',
-    marginTop: 40,
-    fontFamily: Theme.typography.fontFamily.regular,
-  },
   historyContainer: {
     paddingHorizontal: 20,
   },
@@ -307,20 +315,18 @@ const styles = StyleSheet.create({
     marginTop: 10,
   },
   sectionTitle: {
-    fontSize: Theme.typography.sizes.h3,
-    fontFamily: Theme.typography.fontFamily.bold,
+    fontSize: 12,
+    letterSpacing: 1.2,
   },
   clearAllText: {
-    fontSize: Theme.typography.sizes.base,
-    fontFamily: Theme.typography.fontFamily.medium,
+    fontSize: 12,
   },
   historyItem: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingVertical: 12,
+    paddingVertical: 14,
     borderBottomWidth: 1,
-    borderBottomColor: 'rgba(255, 255, 255, 0.05)',
   },
   historyItemLeft: {
     flexDirection: 'row',
@@ -328,9 +334,7 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   historyItemText: {
-    fontSize: Theme.typography.sizes.body,
-    fontFamily: Theme.typography.fontFamily.regular,
+    fontSize: 15,
     marginLeft: 12,
   },
 });
-

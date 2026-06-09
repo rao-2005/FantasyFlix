@@ -10,8 +10,6 @@ import Animated, {
   runOnJS,
   FadeIn,
   FadeOut,
-  SlideInDown,
-  SlideOutDown,
   ZoomIn,
   ZoomOut,
   useAnimatedScrollHandler
@@ -21,13 +19,13 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { BlurView } from 'expo-blur';
 import { useScrollContext } from '../../constants/ScrollContext';
-
 import { useTheme } from '../../constants/ThemeContext';
 import { useAppStore } from '../../store/appStore';
-import { Theme } from '../../constants/theme';
 import { MovieCard } from '../../components/movies/MovieCard';
 import { CinematicBackground } from '../../components/ui/CinematicBackground';
 import { LinearGradient } from 'expo-linear-gradient';
+import { EmptyState } from '../../components/ui/EmptyState';
+import { AnimatedButton } from '../../components/ui/AnimatedButton';
 
 // Custom Dissolve Exit Animation
 const dissolveExit = (values: any) => {
@@ -73,7 +71,6 @@ export default function FavoritesScreen() {
   const { width } = useWindowDimensions();
   const GRID_PADDING = 20;
   const numColumns = width > 1100 ? 5 : width > 800 ? 4 : width > 600 ? 3 : 2;
-  // Subtract padding from both sides, divide evenly; -6 gives natural breathing room
   const cardWidth = Math.floor((width - GRID_PADDING * 2) / numColumns) - 6;
   const cardHeight = Math.floor(cardWidth * 1.5);
 
@@ -94,7 +91,7 @@ export default function FavoritesScreen() {
   };
 
   const confirmDelete = () => {
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     selectedIds.forEach(id => {
       const movie = favoriteMovies.find(m => m.id === id);
       if (movie) toggleFavorite(movie);
@@ -116,7 +113,6 @@ export default function FavoritesScreen() {
         return dateB - dateA;
       case 'dateAdded':
       default:
-        // Since newest added is at the end, B - A makes newest appear first
         return (b.addedAt || 0) - (a.addedAt || 0); 
     }
   });
@@ -127,28 +123,31 @@ export default function FavoritesScreen() {
         <View style={styles.headerContainer}>
           <View style={styles.header}>
             <View style={styles.headerTop}>
-              <Text style={[styles.title, { color: theme.colors.text }]}>My Collection</Text>
+              <Text style={[styles.title, { color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.hero }]}>
+                My Collection
+              </Text>
+              
               {favoriteMovies.length > 0 && (
                 <View style={{ flexDirection: 'row', gap: 10 }}>
                   {!isSelectionMode && (
                     <TouchableOpacity 
                       onPress={() => setIsSortModalVisible(true)}
-                      style={[styles.selectBtn, { backgroundColor: `${theme.colors.primary}22`, paddingHorizontal: 12 }]}
+                      style={[styles.selectBtn, { backgroundColor: `${theme.colors.accent}22`, paddingHorizontal: 12 }]}
                     >
-                      <Ionicons name="swap-vertical" size={20} color={theme.colors.primary} />
+                      <Ionicons name="swap-vertical" size={20} color={theme.colors.accent} />
                     </TouchableOpacity>
                   )}
                   <TouchableOpacity 
                     onPress={isSelectionMode ? cancelSelection : () => setIsSelectionMode(true)}
                     style={[styles.selectBtn, { 
-                      backgroundColor: isSelectionMode ? 'rgba(255,255,255,0.1)' : `${theme.colors.primary}22`,
+                      backgroundColor: isSelectionMode ? 'rgba(255,255,255,0.1)' : `${theme.colors.accent}22`,
                       paddingHorizontal: 12
                     }]}
                   >
                     <Ionicons 
                       name={isSelectionMode ? "close" : "checkbox-outline"} 
                       size={22} 
-                      color={isSelectionMode ? theme.colors.text : theme.colors.primary} 
+                      color={isSelectionMode ? theme.colors.textPrimary : theme.colors.accent} 
                     />
                   </TouchableOpacity>
                 </View>
@@ -181,13 +180,15 @@ export default function FavoritesScreen() {
                     isSelectionMode={isSelectionMode}
                     isSelected={selectedIds.includes(movie.id)}
                     onSelectionToggle={handleSelectionToggle}
+                    index={index}
                   />
                 </Animated.View>
               ))}
               {favoriteMovies.length === 0 && (
-                <Text style={[styles.emptyText, { color: theme.colors.textSecondary }]}>
-                  You haven't saved anything yet.
-                </Text>
+                <EmptyState
+                  title="Your collection is empty"
+                  description="Tap the heart icon on any movie or series detail page to save it to your local premium collection."
+                />
               )}
             </View>
         </Animated.ScrollView>
@@ -198,21 +199,23 @@ export default function FavoritesScreen() {
             exiting={FadeOut}
             style={[styles.deleteActionContainer, { bottom: insets.bottom + 85 }]}
           >
-            <TouchableOpacity 
+            <AnimatedButton 
               style={[styles.deleteFab, Platform.OS === 'web' && { maxWidth: 400, alignSelf: 'center', width: '100%' }]} 
               onPress={() => setIsDeleteModalVisible(true)}
-              activeOpacity={0.8}
+              accessibilityLabel={`Remove selected ${selectedIds.length} items`}
             >
-                <LinearGradient
-                  colors={[theme.colors.primary, theme.colors.accent]}
-                  start={{ x: 0, y: 0 }}
-                  end={{ x: 1, y: 1 }}
-                  style={styles.deleteFabGradient}
-                >
-                  <Ionicons name="trash" size={24} color="white" />
-                  <Text style={styles.deleteFabText}>Remove ({selectedIds.length})</Text>
-                </LinearGradient>
-              </TouchableOpacity>
+              <LinearGradient
+                colors={[theme.colors.accent, theme.colors.accent2]}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 1 }}
+                style={styles.deleteFabGradient}
+              >
+                <Ionicons name="trash" size={24} color="#000" />
+                <Text style={[styles.deleteFabText, { color: '#000', fontFamily: theme.typography.fontFamily.bodyBold }]}>
+                  Remove ({selectedIds.length})
+                </Text>
+              </LinearGradient>
+            </AnimatedButton>
           </Animated.View>
         )}
 
@@ -230,15 +233,17 @@ export default function FavoritesScreen() {
             <Animated.View 
               entering={ZoomIn.duration(300).easing(Easing.out(Easing.quad))} 
               exiting={ZoomOut.duration(200)}
-              style={[styles.modalContent, { backgroundColor: theme.colors.surface }]}
+              style={[styles.modalContent, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
             >
-              <View style={[styles.modalIconContainer, { backgroundColor: `${Theme.colors.primary}22` }]}>
-                <Ionicons name="trash" size={32} color={Theme.colors.primary} />
+              <View style={[styles.modalIconContainer, { backgroundColor: `${theme.colors.accent}22` }]}>
+                <Ionicons name="trash" size={32} color={theme.colors.accent} />
               </View>
               
-              <Text style={[styles.modalTitle, { color: theme.colors.text }]}>Remove Items?</Text>
-              <Text style={[styles.modalSubtitle, { color: theme.colors.textSecondary }]}>
-                Are you sure you want to remove {selectedIds.length} items from your collection? This action cannot be undone.
+              <Text style={[styles.modalTitle, { color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.bodyBold }]}>
+                Remove Items?
+              </Text>
+              <Text style={[styles.modalSubtitle, { color: theme.colors.textSecondary, fontFamily: theme.typography.fontFamily.body }]}>
+                Are you sure you want to remove {selectedIds.length} items from your collection?
               </Text>
               
               <View style={styles.modalButtons}>
@@ -246,19 +251,20 @@ export default function FavoritesScreen() {
                   style={[styles.modalButton, { backgroundColor: theme.colors.surfaceHighlight }]} 
                   onPress={() => setIsDeleteModalVisible(false)}
                 >
-                  <Text style={[styles.modalButtonText, { color: theme.colors.textSecondary }]}>Cancel</Text>
+                  <Text style={[styles.modalButtonText, { color: theme.colors.textSecondary, fontFamily: theme.typography.fontFamily.bodyBold }]}>Cancel</Text>
                 </TouchableOpacity>
                 
                 <TouchableOpacity 
-                  style={[styles.modalButton, { backgroundColor: Theme.colors.primary }]} 
+                  style={[styles.modalButton, { backgroundColor: theme.colors.accent }]} 
                   onPress={confirmDelete}
                 >
-                  <Text style={[styles.modalButtonText, { color: 'white' }]}>Remove</Text>
+                  <Text style={[styles.modalButtonText, { color: '#000', fontFamily: theme.typography.fontFamily.bodyBold }]}>Remove</Text>
                 </TouchableOpacity>
               </View>
             </Animated.View>
           </View>
         </Modal>
+
         <Modal
           visible={isSortModalVisible}
           transparent
@@ -273,9 +279,11 @@ export default function FavoritesScreen() {
             <Animated.View 
               entering={ZoomIn.duration(250).easing(Easing.out(Easing.quad))} 
               exiting={ZoomOut.duration(200)}
-              style={[styles.modalContent, { backgroundColor: theme.colors.surface }]}
+              style={[styles.modalContent, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
             >
-              <Text style={[styles.modalTitle, { color: theme.colors.text, marginBottom: 20 }]}>Sort By</Text>
+              <Text style={[styles.modalTitle, { color: theme.colors.textPrimary, marginBottom: 20, fontFamily: theme.typography.fontFamily.hero }]}>
+                Sort By
+              </Text>
               
               {[
                 { id: 'dateAdded', label: 'Date Added', icon: 'time-outline' as const },
@@ -287,21 +295,21 @@ export default function FavoritesScreen() {
                   key={opt.id}
                   style={[
                     styles.sortOption,
-                    sortOption === opt.id && { backgroundColor: `${theme.colors.primary}22`, borderColor: theme.colors.primary }
+                    sortOption === opt.id && { backgroundColor: `${theme.colors.accent}14`, borderColor: theme.colors.accent }
                   ]}
                   onPress={() => {
                     setSortOption(opt.id as SortOption);
                     setIsSortModalVisible(false);
-                    Haptics.selectionAsync();
+                    Haptics.selectionAsync().catch(() => {});
                   }}
                 >
-                  <Ionicons name={opt.icon} size={20} color={sortOption === opt.id ? theme.colors.primary : theme.colors.textSecondary} />
+                  <Ionicons name={opt.icon} size={20} color={sortOption === opt.id ? theme.colors.accent : theme.colors.textSecondary} />
                   <Text style={[
                      styles.sortOptionText, 
-                     { color: sortOption === opt.id ? theme.colors.primary : theme.colors.text }
+                     { color: sortOption === opt.id ? theme.colors.accent : theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.bodyMedium }
                   ]}>{opt.label}</Text>
                   {sortOption === opt.id && (
-                    <Ionicons name="checkmark" size={20} color={theme.colors.primary} style={{ marginLeft: 'auto' }} />
+                    <Ionicons name="checkmark" size={20} color={theme.colors.accent} style={{ marginLeft: 'auto' }} />
                   )}
                 </TouchableOpacity>
               ))}
@@ -323,11 +331,6 @@ const styles = StyleSheet.create({
     alignSelf: 'center',
     paddingTop: 20,
   },
-  contentContainer: {
-    width: '100%',
-    maxWidth: 1200,
-    alignSelf: 'center',
-  },
   header: {
     paddingHorizontal: 20,
     paddingBottom: 20,
@@ -340,38 +343,21 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   title: {
-    fontSize: Theme.typography.sizes.h1,
-    fontFamily: Theme.typography.fontFamily.heavy,
+    fontSize: 32,
   },
   selectBtn: {
     paddingHorizontal: 16,
     paddingVertical: 8,
     borderRadius: 12,
   },
-  selectBtnText: {
-    fontSize: Theme.typography.sizes.small,
-    fontFamily: Theme.typography.fontFamily.bold,
-  },
   scrollContent: {
     paddingBottom: 150,
   },
-  // No alignSelf/maxWidth on grid — those break Android flex inside ScrollView
   grid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     paddingHorizontal: 20,
     justifyContent: 'space-between',
-  },
-  cardWrapper: {
-    marginBottom: 20,
-    position: 'relative',
-  },
-  emptyText: {
-    fontSize: Theme.typography.sizes.body,
-    textAlign: 'center',
-    width: '100%',
-    marginTop: 40,
-    fontFamily: Theme.typography.fontFamily.regular,
   },
   deleteActionContainer: {
     position: 'absolute',
@@ -384,12 +370,6 @@ const styles = StyleSheet.create({
     width: '100%',
     height: 56,
     borderRadius: 28,
-    overflow: 'hidden',
-    shadowColor:Theme.colors.primary,
-    shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.5,
-    shadowRadius: 15,
-    elevation: 10,
   },
   deleteFabGradient: {
     flex: 1,
@@ -397,11 +377,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 10,
+    width: '100%',
+    height: '100%',
   },
   deleteFabText: {
-    color: 'white',
-    fontSize: Theme.typography.sizes.body,
-    fontFamily: Theme.typography.fontFamily.bold,
+    fontSize: 16,
   },
   modalOverlay: {
     flex: 1,
@@ -417,7 +397,6 @@ const styles = StyleSheet.create({
     padding: 24,
     alignItems: 'center',
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.1)',
   },
   modalIconContainer: {
     width: 64,
@@ -428,14 +407,12 @@ const styles = StyleSheet.create({
     marginBottom: 20,
   },
   modalTitle: {
-    fontSize: Theme.typography.sizes.h3,
-    fontFamily: Theme.typography.fontFamily.bold,
+    fontSize: 20,
     marginBottom: 12,
     textAlign: 'center',
   },
   modalSubtitle: {
-    fontSize: Theme.typography.sizes.body,
-    fontFamily: Theme.typography.fontFamily.regular,
+    fontSize: 14,
     textAlign: 'center',
     marginBottom: 32,
     lineHeight: 22,
@@ -454,8 +431,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   modalButtonText: {
-    fontSize: Theme.typography.sizes.body,
-    fontFamily: Theme.typography.fontFamily.bold,
+    fontSize: 16,
   },
   sortOption: {
     flexDirection: 'row',
@@ -470,7 +446,6 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   sortOptionText: {
-    fontSize: Theme.typography.sizes.body,
-    fontFamily: Theme.typography.fontFamily.medium,
+    fontSize: 16,
   },
 });

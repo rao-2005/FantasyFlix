@@ -8,7 +8,7 @@ export default function MainTabLayout() {
   const theme = useTheme();
 
   if (Platform.OS === 'ios') {
-    const isDark = theme.colors.isDark;
+    const isDark = theme.id !== 'light';
     return (
       <NativeTabs
         // Top-level props for the bar itself (stable across navigation)

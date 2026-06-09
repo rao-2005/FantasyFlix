@@ -1,5 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { BlurView } from 'expo-blur';
+import { useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -14,17 +15,23 @@ import {
   View,
   AppState,
 } from 'react-native';
+import Animated from 'react-native-reanimated';
 import WebView from 'react-native-webview';
+import { Image } from 'expo-image';
 
 import { fetchAnilistId } from '../../api/anilist';
 import { fetchMalId } from '../../api/mal';
-import { fetchSeasonDetails } from '../../api/tmdb';
+import { fetchSeasonDetails, getImageUrl } from '../../api/tmdb';
 import { ProviderConfig, buildEmbedUrl } from '../../constants/providers';
+
+const AnimatedExpoImage: any = Animated.createAnimatedComponent(Image);
 import { Theme } from '../../constants/theme';
 import { useHistoryStore } from '../../store/historyStore';
 import { loadProgress, saveProgress, useProviderStore } from '../../store/providerStore';
 import { useWatchPartyStore } from '../../store/watchPartyStore';
 import { AppDialog } from '../ui/AppDialog';
+import { AnimatedBottomSheet } from '../ui/AnimatedBottomSheet';
+import { useTheme } from '../../constants/ThemeContext';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 export const PLAYER_HEIGHT = Math.round(SCREEN_WIDTH * (9 / 16));
@@ -136,27 +143,15 @@ export function VideoPlayer({
   const addToHistory = useHistoryStore(s => s.addToHistory);
   const getHistoryItem = useHistoryStore(s => s.getHistoryItem);
 
+  const router = useRouter();
+
   const [season, setSeason] = useState(initialSeason || 1);
   const [episode, setEpisode] = useState(initialEpisode || 1);
   const [seasonData, setSeasonData] = useState<any>(null);
   const [notReleased, setNotReleased] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
 
-  // Fallback to clear loading overlay if postMessage/onLoadEnd fail (e.g., Vidrock)
-  useEffect(() => {
-    if (isLoading) {
-      const timer = setTimeout(() => {
-        setIsLoading(false);
-      }, 5000);
-      return () => clearTimeout(timer);
-    }
-  }, [isLoading]);
-  const [hasError, setHasError] = useState(false);
-  const [playerKey, setPlayerKey] = useState(0);
-  const [resumeAt, setResumeAt] = useState(0);
-  const [malId, setMalId] = useState<number | null>(null);
-  const [anilistId, setAnilistId] = useState<number | null>(null);
-
+  // Watch Party states
   const wpStore = useWatchPartyStore();
   const isWPActive = wpStore.roomId !== null && wpStore.tmdbId === tmdbId;
 
@@ -172,6 +167,32 @@ export function VideoPlayer({
   const wpStoreRef = useRef(wpStore);
   wpActiveRef.current = isWPActive;
   wpStoreRef.current = wpStore;
+
+  const [hasError, setHasError] = useState(false);
+  const [playerKey, setPlayerKey] = useState(0);
+  const [resumeAt, setResumeAt] = useState(0);
+
+  const bump = useCallback(() => {
+    setIsLoading(true);
+    setHasError(false);
+    setNotReleased(false);
+    setPlayerKey(k => k + 1);
+  }, []);
+
+  // Fallback to clear loading overlay if postMessage/onLoadEnd fail (e.g., Vidrock)
+  useEffect(() => {
+    if (isLoading) {
+      const timer = setTimeout(() => {
+        setIsLoading(false);
+      }, 5000);
+      return () => clearTimeout(timer);
+    }
+  }, [isLoading]);
+
+  const [malId, setMalId] = useState<number | null>(null);
+  const [anilistId, setAnilistId] = useState<number | null>(null);
+
+
 
   // Fetch remote provider config on mount and every 5 minutes
   useEffect(() => {
@@ -429,10 +450,14 @@ export function VideoPlayer({
       if (data?.type === 'PLAYER_EVENT') {
         const { player_status, player_progress, event: ev, currentTime, duration } = data.data ?? {};
 
-        if (duration) durationRef.current = duration;
+        if (duration) {
+          durationRef.current = duration;
+        }
 
         if (player_status === 'playing') {
-          if (player_progress !== undefined) localProgressRef.current = player_progress;
+          if (player_progress !== undefined) {
+            localProgressRef.current = player_progress;
+          }
           const wp = wpStoreRef.current;
           if (wpActiveRef.current && wp.isHost) {
             if (!wp.isPlaying || Math.abs(wp.timestamp - player_progress) > 5) {
@@ -449,7 +474,9 @@ export function VideoPlayer({
         
         // vidnest.fun sends { type:'PLAYER_EVENT', data:{ event, currentTime, duration } }
         if (ev === 'timeupdate') {
-          if (currentTime !== undefined) localProgressRef.current = currentTime;
+          if (currentTime !== undefined) {
+            localProgressRef.current = currentTime;
+          }
           const wp = wpStoreRef.current;
           if (wpActiveRef.current && wp.isHost) {
             if (!wp.isPlaying || Math.abs(wp.timestamp - currentTime) > 5) {
@@ -480,12 +507,7 @@ export function VideoPlayer({
     } catch { /* non-JSON or unrelated messages */ }
   }, [tmdbId, season, episode, saveCurrentProgress]);
 
-  const bump = useCallback(() => {
-    setIsLoading(true);
-    setHasError(false);
-    setNotReleased(false);
-    setPlayerKey(k => k + 1);
-  }, []);
+
 
   const handleProviderChange = useCallback((id: string) => {
     selectProvider(id);
@@ -677,8 +699,16 @@ export function VideoPlayer({
         {/* Loading */}
         {isLoading && (
           <View style={styles.overlay} pointerEvents="none">
+            {posterPath && (
+              <AnimatedExpoImage
+                source={{ uri: getImageUrl(posterPath, 'w500') ?? undefined }}
+                style={[StyleSheet.absoluteFillObject, { opacity: 0.35 }]}
+                contentFit="cover"
+                sharedTransitionTag={`poster-${tmdbId}`}
+              />
+            )}
             <ActivityIndicator size="large" color={accentColor} />
-            <Text style={[styles.overlayText, { color: 'rgba(255,255,255,0.5)' }]}>
+            <Text style={[styles.overlayText, { color: 'rgba(255,255,255,0.5)', textShadowColor: 'rgba(0,0,0,0.8)', textShadowRadius: 4, textShadowOffset: { width: 0, height: 1 } }]}>
               Loading player…
             </Text>
           </View>
@@ -700,6 +730,7 @@ export function VideoPlayer({
             </TouchableOpacity>
           </View>
         )}
+
       </View>
 
       {/* ── Controls Bar ── */}
@@ -828,6 +859,7 @@ interface DropdownPickerProps {
 
 function DropdownPicker({ label, value, options, textColor, subColor, accentColor, onChange }: DropdownPickerProps) {
   const [visible, setVisible] = useState(false);
+  const theme = useTheme();
   const buttonLabel = `${label} ${value}`;
 
   return (
@@ -837,57 +869,56 @@ function DropdownPicker({ label, value, options, textColor, subColor, accentColo
         onPress={() => setVisible(true)}
         activeOpacity={0.7}
       >
-        <View style={{ flexShrink: 1 }}>
-          <Text style={[styles.pickerLabel, { color: subColor }]} numberOfLines={1}>{label}</Text>
-          <Text style={[styles.pickerValue, { color: textColor }]} numberOfLines={1}>{buttonLabel}</Text>
+        <View style={{ flex: 1 }}>
+          <Text style={[styles.pickerLabel, { color: subColor, fontFamily: theme.typography.fontFamily.bodyBold }]} numberOfLines={1}>{label}</Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+            <Text style={[styles.pickerValue, { color: textColor, fontFamily: theme.typography.fontFamily.bodyMedium, flexShrink: 1 }]} numberOfLines={1}>{buttonLabel}</Text>
+            <Ionicons name="chevron-down" size={16} color={subColor} style={{ marginLeft: 4, marginTop: Platform.OS === 'ios' ? 1 : 0 }} />
+          </View>
         </View>
-        <Ionicons name="chevron-down" size={18} color={subColor} style={{ marginLeft: 6 }} />
       </TouchableOpacity>
 
-      <Modal visible={visible} transparent animationType="fade" onRequestClose={() => setVisible(false)}>
-        <BlurView intensity={90} tint="dark" style={StyleSheet.absoluteFill}>
-          <TouchableOpacity style={{ flex: 1 }} activeOpacity={1} onPress={() => setVisible(false)}>
-            <View style={styles.modalOverlay}>
-              <TouchableOpacity activeOpacity={1} style={styles.modalContent}>
-                <View style={styles.modalHeader}>
-                  <Text style={styles.modalTitle}>Select {label}</Text>
-                  <TouchableOpacity onPress={() => setVisible(false)} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
-                    <Ionicons name="close-circle" size={28} color="rgba(255,255,255,0.5)" />
-                  </TouchableOpacity>
-                </View>
-                <FlatList
-                  data={options}
-                  keyExtractor={item => String(item.value)}
-                  style={styles.modalList}
-                  showsVerticalScrollIndicator={false}
-                  renderItem={({ item }) => {
-                    const isActive = item.value === value;
-                    return (
-                      <TouchableOpacity
-                        style={[styles.modalOption, { backgroundColor: isActive ? accentColor + '20' : 'transparent' }]}
-                        onPress={() => {
-                          onChange(item.value);
-                          setVisible(false);
-                        }}
-                      >
-                        <Text style={[styles.modalOptionText, {
-                          color: isActive ? accentColor : '#FFF',
-                          fontFamily: isActive ? Theme.typography.fontFamily.bold : Theme.typography.fontFamily.medium,
-                          flexShrink: 1,
-                          marginRight: 8
-                        }]} numberOfLines={2}>
-                          {item.label}
-                        </Text>
-                        {isActive && <Ionicons name="checkmark" size={20} color={accentColor} />}
-                      </TouchableOpacity>
-                    );
-                  }}
-                />
+      <AnimatedBottomSheet
+        visible={visible}
+        onClose={() => setVisible(false)}
+        title={`Select ${label}`}
+      >
+        <FlatList
+          data={options}
+          keyExtractor={item => String(item.value)}
+          style={styles.modalList}
+          showsVerticalScrollIndicator={false}
+          renderItem={({ item }) => {
+            const isActive = item.value === value;
+            return (
+              <TouchableOpacity
+                style={[
+                  styles.modalOption,
+                  { 
+                    backgroundColor: isActive ? `${accentColor}1F` : 'transparent',
+                    borderColor: isActive ? accentColor : 'transparent',
+                    borderWidth: 1,
+                  }
+                ]}
+                onPress={() => {
+                  onChange(item.value);
+                  setVisible(false);
+                }}
+              >
+                <Text style={[styles.modalOptionText, {
+                  color: isActive ? accentColor : theme.colors.textPrimary,
+                  fontFamily: isActive ? theme.typography.fontFamily.bodyBold : theme.typography.fontFamily.bodyMedium,
+                  flexShrink: 1,
+                  marginRight: 8
+                }]} numberOfLines={2}>
+                  {item.label}
+                </Text>
+                {isActive && <Ionicons name="checkmark" size={20} color={accentColor} />}
               </TouchableOpacity>
-            </View>
-          </TouchableOpacity>
-        </BlurView>
-      </Modal>
+            );
+          }}
+        />
+      </AnimatedBottomSheet>
     </>
   );
 }
@@ -1086,3 +1117,4 @@ const styles = StyleSheet.create({
     marginLeft: 2,
   },
 });
+

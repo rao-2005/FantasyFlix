@@ -1,13 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { StyleSheet, View, Text, ScrollView, TouchableOpacity, Platform } from 'react-native';
+import { StyleSheet, View, Text, ScrollView, Platform } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
-import { Theme } from '../../constants/theme';
 import { useTheme } from '../../constants/ThemeContext';
 import { useAppStore } from '../../store/appStore';
-import { fetchGenreThumbnail, getImageUrl } from '../../api/tmdb';
+import { fetchGenreThumbnail } from '../../api/tmdb';
+import { AnimatedButton } from '../ui/AnimatedButton';
 
 interface SectionProps {
   title: string;
@@ -16,11 +16,12 @@ interface SectionProps {
 
 const Section = ({ title, children }: SectionProps) => {
   const theme = useTheme();
-  const isDarkMode = theme.colors.isDark;
   
   return (
     <View style={styles.sectionContainer}>
-      <Text style={[styles.sectionTitle, { color: isDarkMode ? '#FFF' : '#000' }]}>{title}</Text>
+      <Text style={[styles.sectionTitle, { color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.bodyBold }]}>
+        {title}
+      </Text>
       <ScrollView 
         horizontal 
         showsHorizontalScrollIndicator={false}
@@ -54,9 +55,11 @@ const REMOTE_LANG_IMAGES: Record<string, string> = {
 
 export const StudioCard = ({ id }: { id: string }) => {
   const router = useRouter();
+  const theme = useTheme();
   const setActivePlatform = useAppStore(state => state.setActivePlatform);
   const setHasOnboarded = useAppStore(state => state.setHasOnboarded);
   const hasOnboarded = useAppStore(state => state.hasOnboarded);
+  const activePlatform = useAppStore(state => state.activePlatform);
   const logo = REMOTE_STUDIO_LOGOS[id];
 
   const handlePress = () => {
@@ -69,22 +72,30 @@ export const StudioCard = ({ id }: { id: string }) => {
     }
   };
 
+  const isSelected = activePlatform === id;
+
   return (
-    <TouchableOpacity 
-      activeOpacity={0.8} 
-      style={styles.studioCard}
+    <AnimatedButton 
+      style={[
+        styles.studioCard, 
+        { borderColor: isSelected ? theme.colors.accent : theme.colors.border },
+      ]}
       onPress={handlePress}
+      accessibilityLabel={`Select platform ${id}`}
     >
       <LinearGradient
-        colors={['#2A2A35', '#1A1A22']}
+        colors={[theme.colors.surface, theme.colors.elevated]}
         style={StyleSheet.absoluteFillObject}
       />
+      {/* 1px Inner-Light Rim */}
+      <View style={[styles.rimLightBorder, { borderColor: theme.colors.rimLight }]} pointerEvents="none" />
+      
       <Image 
         source={{ uri: logo }} 
         style={styles.studioLogo} 
         contentFit="contain"
       />
-    </TouchableOpacity>
+    </AnimatedButton>
   );
 }
 
@@ -114,10 +125,13 @@ export const LanguageCard = ({ name, nativeName, id }: { name: string, nativeNam
   };
 
   return (
-    <TouchableOpacity 
-      activeOpacity={0.8} 
-      style={[styles.languageCard, hasGenresSelected && isSelected && { borderColor: theme.colors.primary }]}
+    <AnimatedButton 
+      style={[
+        styles.languageCard, 
+        { borderColor: isSelected ? theme.colors.accent : theme.colors.border },
+      ]}
       onPress={handlePress}
+      accessibilityLabel={`Select language ${name}`}
     >
       <Image 
         source={{ uri: image }} 
@@ -125,21 +139,28 @@ export const LanguageCard = ({ name, nativeName, id }: { name: string, nativeNam
         contentFit="cover"
       />
       <LinearGradient
-        colors={['rgba(0,0,0,0.7)', 'rgba(0,0,0,0.2)']}
+        colors={['rgba(0,0,0,0.75)', 'rgba(0,0,0,0.2)']}
         start={{ x: 0, y: 0.5 }}
         end={{ x: 1, y: 0.5 }}
         style={StyleSheet.absoluteFillObject}
       />
+      {/* 1px Inner-Light Rim */}
+      <View style={[styles.rimLightBorder, { borderColor: theme.colors.rimLight }]} pointerEvents="none" />
+
       <View style={styles.languageTextContainer}>
-        <Text style={styles.languageNativeName}>{nativeName}</Text>
-        <Text style={styles.languageName}>{name}</Text>
+        <Text style={[styles.languageNativeName, { fontFamily: theme.typography.fontFamily.bodyBold }]}>
+          {nativeName}
+        </Text>
+        <Text style={[styles.languageName, { fontFamily: theme.typography.fontFamily.body }]}>
+          {name}
+        </Text>
       </View>
-      {hasGenresSelected && isSelected && (
-        <View style={[styles.checkBadge, { backgroundColor: theme.colors.primary }]}>
-          <Ionicons name="checkmark" size={12} color="#FFF" />
+      {isSelected && (
+        <View style={[styles.checkBadge, { backgroundColor: theme.colors.accent }]}>
+          <Ionicons name="checkmark" size={12} color="#000" />
         </View>
       )}
-    </TouchableOpacity>
+    </AnimatedButton>
   );
 };
 
@@ -154,10 +175,13 @@ export const GenreSectionCard = ({ name, id }: { name: string, id: number }) => 
   }, [id]);
 
   return (
-    <TouchableOpacity 
-      activeOpacity={0.8} 
-      style={[styles.genreSectionCard, isSelected && { borderColor: theme.colors.primary }]}
+    <AnimatedButton 
+      style={[
+        styles.genreSectionCard, 
+        { borderColor: isSelected ? theme.colors.accent : theme.colors.border },
+      ]}
       onPress={() => toggleGenre(id)}
+      accessibilityLabel={`Select genre ${name}`}
     >
       <Image 
         source={image ? { uri: image } : null} 
@@ -168,20 +192,25 @@ export const GenreSectionCard = ({ name, id }: { name: string, id: number }) => 
         colors={['transparent', 'rgba(0,0,0,0.85)']}
         style={StyleSheet.absoluteFillObject}
       />
-      <Text style={styles.genreLabel}>{name}</Text>
+      {/* 1px Inner-Light Rim */}
+      <View style={[styles.rimLightBorder, { borderColor: theme.colors.rimLight }]} pointerEvents="none" />
+
+      <Text style={[styles.genreLabel, { fontFamily: theme.typography.fontFamily.bodyBold }]}>
+        {name}
+      </Text>
       {isSelected && (
-        <View style={[styles.checkBadge, { backgroundColor: theme.colors.primary }]}>
-          <Ionicons name="checkmark" size={12} color="#FFF" />
+        <View style={[styles.checkBadge, { backgroundColor: theme.colors.accent }]}>
+          <Ionicons name="checkmark" size={12} color="#000" />
         </View>
       )}
-    </TouchableOpacity>
+    </AnimatedButton>
   );
 };
 
 export const CategorySections = () => {
   return (
     <View style={styles.container}>
-      <Section title="Studios & Platform">
+      <Section title="Studios & Platforms">
         <StudioCard id="netflix" />
         <StudioCard id="jiohotstar" />
         <StudioCard id="prime" />
@@ -226,8 +255,6 @@ const styles = StyleSheet.create({
   },
   sectionTitle: {
     fontSize: 18,
-    fontFamily: Theme.typography.fontFamily.bold,
-    color: '#FFF',
     marginLeft: 20,
     marginBottom: 12,
   },
@@ -238,8 +265,9 @@ const styles = StyleSheet.create({
   studioCard: {
     width: 120,
     height: 80,
-    borderRadius: 12,
+    borderRadius: 16,
     overflow: 'hidden',
+    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
     padding: 15,
@@ -247,16 +275,22 @@ const styles = StyleSheet.create({
   studioLogo: {
     width: '100%',
     height: '100%',
+    zIndex: 2,
+  },
+  rimLightBorder: {
+    ...StyleSheet.absoluteFillObject,
+    borderWidth: 1,
+    borderRadius: 15,
+    zIndex: 4,
   },
   languageCard: {
     width: 160,
     height: 90,
-    borderRadius: 12,
+    borderRadius: 16,
     overflow: 'hidden',
     justifyContent: 'center',
     padding: 15,
-    borderWidth: 2,
-    borderColor: 'transparent',
+    borderWidth: 1,
   },
   languageTextContainer: {
     zIndex: 2,
@@ -264,31 +298,25 @@ const styles = StyleSheet.create({
   languageNativeName: {
     color: '#FFF',
     fontSize: 18,
-    fontFamily: Theme.typography.fontFamily.bold,
   },
   languageName: {
     color: 'rgba(255,255,255,0.7)',
     fontSize: 12,
-    fontFamily: Theme.typography.fontFamily.regular,
   },
   genreSectionCard: {
     width: 150,
     height: 90,
-    borderRadius: 12,
+    borderRadius: 16,
     overflow: 'hidden',
     justifyContent: 'flex-end',
+    alignItems: 'flex-start',
     padding: 12,
-    borderWidth: 2,
-    borderColor: 'transparent',
+    borderWidth: 1,
   },
   genreLabel: {
     color: '#FFF',
     fontSize: 16,
-    fontFamily: Theme.typography.fontFamily.bold,
     zIndex: 2,
-  },
-  selectedCard: {
-    borderColor: Theme.colors.primary,
   },
   checkBadge: {
     position: 'absolute',
@@ -297,9 +325,8 @@ const styles = StyleSheet.create({
     width: 22,
     height: 22,
     borderRadius: 11,
-    backgroundColor: Theme.colors.primary,
     alignItems: 'center',
     justifyContent: 'center',
-    zIndex: 3,
+    zIndex: 5,
   },
 });

@@ -1,47 +1,79 @@
-import { Feather } from '@expo/vector-icons';
+import { Feather, Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Application from 'expo-application';
 import Constants from 'expo-constants';
 import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
 import * as Updates from 'expo-updates';
-import React, { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Image, Platform, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import Animated, { useAnimatedScrollHandler } from 'react-native-reanimated';
+import React, { useCallback, useEffect, useState, useRef } from 'react';
+import {
+  ActivityIndicator,
+  Image,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+  Dimensions,
+} from 'react-native';
+import Animated, {
+  useAnimatedScrollHandler,
+  useSharedValue,
+  useAnimatedProps,
+  useAnimatedStyle,
+  withTiming,
+  runOnJS,
+  FadeIn,
+  FadeOut,
+} from 'react-native-reanimated';
+import Svg, { Circle } from 'react-native-svg';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { getImageUrl } from '../../api/tmdb';
 import { useScrollContext } from '../../constants/ScrollContext';
-import { THEME_CONFIGS, ThemeID } from '../../constants/theme';
 import { useTheme } from '../../constants/ThemeContext';
+import { useThemeStore, ThemeType, getThemeTokens } from '../../themes';
 import { useAppStore } from '../../store/appStore';
 import { useDownloadStore } from '../../store/downloadStore';
 import { useHistoryStore } from '../../store/historyStore';
 import { useUpdateStore } from '../../store/updateStore';
+import { AnimatedButton } from '../../components/ui/AnimatedButton';
+import { AnimatedCard } from '../../components/ui/AnimatedCard';
 
-// Icon for each theme
-const THEME_ICONS: Record<ThemeID, string> = {
-  default:  'zap',
-  midnight: 'moon',
-  forest:   'feather',
-  sunset:   'sun',
-  cyber:    'cpu',
-  classic:  'disc',
+const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
+const SCREEN_DIAGONAL = Math.sqrt(SCREEN_WIDTH * SCREEN_WIDTH + SCREEN_HEIGHT * SCREEN_HEIGHT);
+const AnimatedCircle = Animated.createAnimatedComponent(Circle);
+
+const THEME_NAMES: Record<ThemeType, string> = {
+  light: 'Immersive Light',
+  midnight: 'Midnight Gold',
+  emerald: 'Midnight Emerald',
+  nordic: 'Nordic Blue',
+  purple: 'Cyber Purple',
+};
+
+const THEME_ICONS: Record<ThemeType, string> = {
+  light: 'sun',
+  midnight: 'zap',
+  emerald: 'leaf',
+  nordic: 'compass',
+  purple: 'aperture',
 };
 
 export default function MySpaceScreen() {
   const router = useRouter();
-  const isDarkMode = useAppStore(state => state.isDarkMode);
-  const themeId = useAppStore(state => state.themeId);
-  const setTheme = useAppStore(state => state.setTheme);
   const theme = useTheme();
+  const currentThemeId = useThemeStore(state => state.theme);
+  const setThemeStore = useThemeStore(state => state.setTheme);
+
   const rawHistory = useHistoryStore(state => state.history);
   const history = React.useMemo(() => [...rawHistory].sort((a, b) => (b.lastWatchedAt || 0) - (a.lastWatchedAt || 0)), [rawHistory]);
   const removeFromHistory = useHistoryStore(state => state.removeFromHistory);
   const downloads = useDownloadStore(state => state.downloads);
+
   const {
     isChecking,
     isDownloading,
-    downloadProgress,
     updateReadyToInstall,
     message,
     checkAndDownloadUpdates,
@@ -59,50 +91,51 @@ export default function MySpaceScreen() {
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
+  // Radial Reveal Transition States
+  const [transitionVisible, setTransitionVisible] = useState(false);
+  const [transitionTheme, setTransitionTheme] = useState<ThemeType>('purple');
+  const [transitionCoords, setTransitionCoords] = useState({ x: SCREEN_WIDTH / 2, y: SCREEN_HEIGHT / 2 });
+  
+  const circleRadius = useSharedValue(0);
+  const transitionOpacity = useSharedValue(1);
+  const triggerRefs = useRef<Record<string, View | null>>({});
+
   useEffect(() => {
     AsyncStorage.getItem('auth_device_id').then(id => {
       setDeviceId(id || 'Unknown');
     }).catch(() => setDeviceId('Unknown'));
   }, []);
 
-  const themeColors = {
-    bg: theme.colors.background,
-    surface: theme.colors.surface,
-    text: theme.colors.text,
-    subtext: theme.colors.textSecondary,
-    border: theme.colors.border,
-    primary: theme.colors.primary
-  };
-
   const appVersion = Constants?.expoConfig?.version || Application.nativeApplicationVersion || '1.1.0';
   const buildNumber = Constants?.expoConfig?.ios?.buildNumber || Constants?.expoConfig?.android?.versionCode || '1.1.0';
 
   const handleResume = (item: any) => {
     router.push({
-      pathname: `/media/${item.id}` as any,
+      pathname: '/media/[id]',
       params: {
+        id: String(item.id),
         type: item.type,
-        initialSeason: item.seasonNumber,
-        initialEpisode: item.episodeNumber
+        initialSeason: item.seasonNumber ? String(item.seasonNumber) : undefined,
+        initialEpisode: item.episodeNumber ? String(item.episodeNumber) : undefined,
       }
     });
   };
 
   const handleLongPress = useCallback((id: string) => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
     setSelectionMode(true);
     setSelectedIds(new Set([id]));
   }, []);
 
   const handleCardPress = useCallback((item: any) => {
     if (selectionMode) {
+      Haptics.selectionAsync().catch(() => {});
       setSelectedIds(prev => {
         const next = new Set(prev);
         if (next.has(item.id)) {
           next.delete(item.id);
         } else {
           next.add(item.id);
-          Haptics.selectionAsync();
         }
         if (next.size === 0) setSelectionMode(false);
         return next;
@@ -118,14 +151,63 @@ export default function MySpaceScreen() {
   }, []);
 
   const deleteSelected = useCallback(() => {
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     selectedIds.forEach(id => removeFromHistory(id));
     setSelectionMode(false);
     setSelectedIds(new Set());
   }, [selectedIds, removeFromHistory]);
 
+  const handleThemeSwitch = (targetTheme: ThemeType, themeKey: string) => {
+    if (targetTheme === currentThemeId) return;
+
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+
+    // Capture coords of the theme item tapped
+    triggerRefs.current[themeKey]?.measure((x, y, width, height, pageX, pageY) => {
+      const px = pageX + width / 2;
+      const py = pageY + height / 2;
+      setTransitionCoords({ x: px || SCREEN_WIDTH / 2, y: py || SCREEN_HEIGHT / 2 });
+      
+      setTransitionTheme(targetTheme);
+      setTransitionVisible(true);
+      transitionOpacity.value = 1;
+
+      if (Platform.OS === 'ios') {
+        // iOS: Circle expansion radial reveal
+        circleRadius.value = 0;
+        circleRadius.value = withTiming(SCREEN_DIAGONAL, { duration: 450 }, (finished) => {
+          if (finished) {
+            runOnJS(setThemeStore)(targetTheme);
+            transitionOpacity.value = withTiming(0, { duration: 300 }, (f) => {
+              if (f) runOnJS(setTransitionVisible)(false);
+            });
+          }
+        });
+      } else {
+        // Android fallback: smooth 350ms opacity crossfade
+        circleRadius.value = SCREEN_DIAGONAL; // skip circle expansion to prevent lag
+        runOnJS(setThemeStore)(targetTheme);
+        transitionOpacity.value = withTiming(0, { duration: 350 }, (f) => {
+          if (f) runOnJS(setTransitionVisible)(false);
+        });
+      }
+    });
+  };
+
+  const animatedCircleProps = useAnimatedProps(() => ({
+    cx: transitionCoords.x,
+    cy: transitionCoords.y,
+    r: circleRadius.value,
+  }));
+
+  const transitionOverlayStyle = useAnimatedStyle(() => ({
+    opacity: transitionOpacity.value,
+  }));
+
+  const nextThemeTokens = getThemeTokens(transitionTheme);
+
   return (
-    <SafeAreaView style={[styles.container, { backgroundColor: themeColors.bg }]} edges={['top']}>
+    <SafeAreaView style={[styles.container, { backgroundColor: theme.colors.bg }]} edges={['top']}>
       <View style={styles.root}>
         <Animated.ScrollView
           showsVerticalScrollIndicator={false}
@@ -134,25 +216,29 @@ export default function MySpaceScreen() {
           scrollEventThrottle={16}
         >
           <View style={styles.contentContainer}>
-            <Text style={[styles.header, { color: themeColors.text }]}>My Space</Text>
+            <Text style={[styles.header, { color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.hero }]}>
+              My Space
+            </Text>
 
             {/* ── Watch History Section ── */}
             <View style={styles.sectionHeader}>
-              <Text style={[styles.sectionTitle, { color: themeColors.subtext }]}>CONTINUE WATCHING</Text>
+              <Text style={[styles.sectionTitle, { color: theme.colors.textSecondary, fontFamily: theme.typography.fontFamily.bodyBold }]}>
+                CONTINUE WATCHING
+              </Text>
               {selectionMode ? (
                 <View style={styles.selectionActions}>
                   <TouchableOpacity onPress={cancelSelection} style={styles.selectionBtn}>
-                    <Text style={[styles.clearText, { color: themeColors.subtext }]}>Cancel</Text>
+                    <Text style={[styles.clearText, { color: theme.colors.textSecondary, fontFamily: theme.typography.fontFamily.bodyBold }]}>Cancel</Text>
                   </TouchableOpacity>
                   <TouchableOpacity onPress={deleteSelected} style={[styles.selectionBtn, styles.deleteBtn]}>
                     <Feather name="trash-2" size={13} color="#FFF" style={{ marginRight: 4 }} />
-                    <Text style={[styles.clearText, { color: '#FFF' }]}>Delete ({selectedIds.size})</Text>
+                    <Text style={[styles.clearText, { color: '#FFF', fontFamily: theme.typography.fontFamily.bodyBold }]}>Delete ({selectedIds.size})</Text>
                   </TouchableOpacity>
                 </View>
               ) : (
                 history.length > 0 && (
                   <TouchableOpacity onPress={() => useHistoryStore.getState().clearHistory()}>
-                    <Text style={[styles.clearText, { color: themeColors.primary }]}>Clear All</Text>
+                    <Text style={[styles.clearText, { color: theme.colors.accent, fontFamily: theme.typography.fontFamily.bodyBold }]}>Clear All</Text>
                   </TouchableOpacity>
                 )
               )}
@@ -168,26 +254,22 @@ export default function MySpaceScreen() {
                   const progress = item.duration > 0 ? (item.progress / item.duration) : 0;
                   const isSelected = selectedIds.has(String(item.id));
                   return (
-                    <TouchableOpacity
+                    <View
                       key={item.id}
                       style={[styles.historyCard, isSelected && styles.historyCardSelected]}
-                      onPress={() => handleCardPress(item)}
-                      onLongPress={() => handleLongPress(item.id)}
-                      delayLongPress={350}
-                      activeOpacity={0.8}
                     >
-                      <View style={[
-                        styles.posterContainer,
-                        isSelected && { opacity: 0.65 }
-                      ]}>
-                        <Image
-                          source={{ uri: item.thumbnail ? getImageUrl(item.thumbnail, 'w500') || '' : '' }}
-                          style={styles.poster}
-                        />
+                      <AnimatedCard
+                        width={140}
+                        height={200}
+                        imageUrl={item.thumbnail ? getImageUrl(item.thumbnail, 'w500') || undefined : undefined}
+                        style={isSelected ? { opacity: 0.65 } : undefined}
+                        onPress={() => handleCardPress(item)}
+                        onLongPress={() => handleLongPress(item.id)}
+                      >
                         {isSelected ? (
-                          <View style={[styles.playOverlay, { backgroundColor: themeColors.primary + '88' }]}>
-                            <View style={[styles.checkCircle, { backgroundColor: themeColors.primary }]}>
-                              <Feather name="check" size={18} color="#FFF" />
+                          <View style={[styles.playOverlay, { backgroundColor: `${theme.colors.accent}44` }]}>
+                            <View style={[styles.checkCircle, { backgroundColor: theme.colors.accent }]}>
+                              <Feather name="check" size={18} color="#000" />
                             </View>
                           </View>
                         ) : (
@@ -196,152 +278,168 @@ export default function MySpaceScreen() {
                           </View>
                         )}
                         {/* Progress Bar */}
-                        <View style={styles.progressBarBg}>
-                          <View style={[styles.progressBarFill, { width: `${Math.min(progress * 100, 100)}%`, backgroundColor: themeColors.primary }]} />
+                        <View style={[styles.progressBarBg, { backgroundColor: theme.colors.border }]}>
+                          <View style={[styles.progressBarFill, { width: `${Math.min(progress * 100, 100)}%`, backgroundColor: theme.colors.accent }]} />
                         </View>
-                      </View>
-                      <Text style={[styles.historyTitle, { color: themeColors.text }]} numberOfLines={1}>
-                        {item.title}
-                      </Text>
-                      {item.type === 'tv' && (
-                        <Text style={[styles.historySubtitle, { color: themeColors.subtext }]}>
-                          S{item.seasonNumber} E{item.episodeNumber}
+                      </AnimatedCard>
+
+                      <TouchableOpacity onPress={() => handleCardPress(item)} activeOpacity={0.8}>
+                        <Text style={[styles.historyTitle, { color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.bodyBold }]} numberOfLines={1}>
+                          {item.title}
                         </Text>
-                      )}
-                    </TouchableOpacity>
+                        {item.type === 'tv' && (
+                          <Text style={[styles.historySubtitle, { color: theme.colors.textSecondary, fontFamily: theme.typography.fontFamily.body }]} numberOfLines={1}>
+                            S{item.seasonNumber} E{item.episodeNumber}
+                          </Text>
+                        )}
+                      </TouchableOpacity>
+                    </View>
                   );
                 })}
               </ScrollView>
             ) : (
-              <View style={[styles.emptyHistory, { backgroundColor: themeColors.surface, borderColor: themeColors.border }]}>
-                <Feather name="clock" size={40} color={themeColors.subtext} style={{ marginBottom: 12, opacity: 0.5 }} />
-                <Text style={[styles.emptyText, { color: themeColors.subtext }]}>Your watch history will appear here.</Text>
+              <View style={[styles.emptyHistory, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+                <Feather name="clock" size={36} color={theme.colors.textSecondary} style={{ marginBottom: 12, opacity: 0.5 }} />
+                <Text style={[styles.emptyText, { color: theme.colors.textSecondary, fontFamily: theme.typography.fontFamily.body }]}>
+                  Your watch history will appear here.
+                </Text>
               </View>
             )}
 
-            <Text style={[styles.sectionTitle, { color: themeColors.subtext, marginTop: 40 }]}>APP THEME</Text>
+            {/* ── App Theme Section ── */}
+            <Text style={[styles.sectionTitle, { color: theme.colors.textSecondary, marginTop: 40, fontFamily: theme.typography.fontFamily.bodyBold }]}>
+              APP THEME
+            </Text>
             <ScrollView
               horizontal
               showsHorizontalScrollIndicator={false}
               contentContainerStyle={styles.themeScroll}
             >
-            {(Object.keys(THEME_CONFIGS) as ThemeID[]).map((id) => {
-                const config = THEME_CONFIGS[id];
-                const active = themeId === id;
+              {(['purple', 'midnight', 'emerald', 'nordic'] as ThemeType[]).map((id) => {
+                const active = currentThemeId === id;
+                const configTokens = getThemeTokens(id);
                 return (
-                  <TouchableOpacity
+                  <View
                     key={id}
-                    onPress={() => {
-                      Haptics.selectionAsync();
-                      setTheme(id);
-                    }}
-                    activeOpacity={0.82}
-                    style={[
-                      styles.themeCard,
-                      {
-                        backgroundColor: active ? config.primary + '18' : themeColors.surface,
-                        borderColor: active ? config.primary : themeColors.border,
-                        shadowColor: active ? config.primary : 'transparent',
-                        shadowOpacity: active ? 0.45 : 0,
-                        shadowRadius: 10,
-                        shadowOffset: { width: 0, height: 4 },
-                        elevation: active ? 8 : 0,
-                      }
-                    ]}
+                    ref={ref => { triggerRefs.current[id] = ref; }}
+                    collapsable={false}
                   >
-                    {/* Split colour swatch strip */}
-                    <View style={styles.themeSwatch}>
-                      <View style={[styles.themeSwatchLeft,  { backgroundColor: config.primary }]} />
-                      <View style={[styles.themeSwatchRight, { backgroundColor: config.accent  }]} />
-                    </View>
-
-                    {/* Active checkmark badge overlaying the swatch */}
-                    {active && (
-                      <View style={[styles.themeCheckBadge, { backgroundColor: config.primary, borderColor: active ? config.primary + '40' : '#FFF' }]}>
-                        <Feather name="check" size={9} color="#FFF" />
+                    <TouchableOpacity
+                      onPress={() => handleThemeSwitch(id, id)}
+                      activeOpacity={0.82}
+                      style={[
+                        styles.themeCard,
+                        {
+                          backgroundColor: active ? `${configTokens.colors.accent}14` : theme.colors.surface,
+                          borderColor: active ? configTokens.colors.accent : theme.colors.border,
+                        }
+                      ]}
+                    >
+                      {/* Split color swatch */}
+                      <View style={styles.themeSwatch}>
+                        <View style={[styles.themeSwatchLeft, { backgroundColor: configTokens.colors.bg }]} />
+                        <View style={[styles.themeSwatchRight, { backgroundColor: configTokens.colors.accent }]} />
                       </View>
-                    )}
 
-                    {/* Theme icon */}
-                    <View style={[styles.themeIconBg, { backgroundColor: config.primary + '1A' }]}>
-                      <Feather name={THEME_ICONS[id] as any} size={17} color={config.primary} />
-                    </View>
+                      {/* Name */}
+                      <Text style={[styles.themeName, { color: active ? configTokens.colors.accent : theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.bodyBold }]}>
+                        {THEME_NAMES[id]}
+                      </Text>
 
-                    {/* Name */}
-                    <Text style={[styles.themeName, { color: active ? config.primary : themeColors.text }]}>
-                      {config.name}
-                    </Text>
-                  </TouchableOpacity>
+                      {active && (
+                        <View style={[styles.themeCheckBadge, { backgroundColor: configTokens.colors.accent }]}>
+                          <Feather name="check" size={10} color="#000" />
+                        </View>
+                      )}
+                    </TouchableOpacity>
+                  </View>
                 );
               })}
             </ScrollView>
 
-            <Text style={[styles.sectionTitle, { color: themeColors.subtext, marginTop: 40 }]}>APP INFO</Text>
-            <View style={[styles.card, { backgroundColor: themeColors.surface, borderColor: themeColors.border }]}>
+            {/* ── App Info Section ── */}
+            <Text style={[styles.sectionTitle, { color: theme.colors.textSecondary, marginTop: 40, fontFamily: theme.typography.fontFamily.bodyBold }]}>
+              APP INFO
+            </Text>
+            <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
               <View style={styles.row}>
-                <Text style={[styles.label, { color: themeColors.subtext }]}>Device ID</Text>
-                <Text style={[styles.value, { color: themeColors.text }]} selectable>{deviceId}</Text>
+                <Text style={[styles.label, { color: theme.colors.textSecondary, fontFamily: theme.typography.fontFamily.body }]}>Device ID</Text>
+                <Text style={[styles.value, { color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.bodyMedium }]} selectable>{deviceId}</Text>
               </View>
-              <View style={styles.divider} />
+              <View style={[styles.divider, { backgroundColor: theme.colors.border }]} />
               <View style={styles.row}>
-                <Text style={[styles.label, { color: themeColors.subtext }]}>App Version</Text>
-                <Text style={[styles.value, { color: themeColors.text }]}>{appVersion}</Text>
+                <Text style={[styles.label, { color: theme.colors.textSecondary, fontFamily: theme.typography.fontFamily.body }]}>App Version</Text>
+                <Text style={[styles.value, { color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.bodyMedium }]}>{appVersion}</Text>
               </View>
-              <View style={styles.divider} />
+              <View style={[styles.divider, { backgroundColor: theme.colors.border }]} />
               <View style={styles.row}>
-                <Text style={[styles.label, { color: themeColors.subtext }]}>OS Build</Text>
-                <Text style={[styles.value, { color: themeColors.text }]}>{Platform.OS.toUpperCase()} {buildNumber}</Text>
-              </View>
-              <View style={styles.divider} />
-              <View style={styles.row}>
-                <Text style={[styles.label, { color: themeColors.subtext }]}>Runtime</Text>
-                <Text style={[styles.value, { color: themeColors.text }]}>{Updates.runtimeVersion || 'None'}</Text>
+                <Text style={[styles.label, { color: theme.colors.textSecondary, fontFamily: theme.typography.fontFamily.body }]}>OS Build</Text>
+                <Text style={[styles.value, { color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.bodyMedium }]}>{Platform.OS.toUpperCase()} {buildNumber}</Text>
               </View>
             </View>
 
             {/* ── System Updates Section ── */}
-            <Text style={[styles.sectionTitle, { color: themeColors.subtext, marginTop: 40 }]}>SYSTEM UPDATES</Text>
-            <View style={[styles.card, { backgroundColor: themeColors.surface, borderColor: themeColors.border, padding: 20 }]}>
-              <Text style={[styles.infoText, { color: themeColors.text }]}>
+            <Text style={[styles.sectionTitle, { color: theme.colors.textSecondary, marginTop: 40, fontFamily: theme.typography.fontFamily.bodyBold }]}>
+              SYSTEM UPDATES
+            </Text>
+            <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border, padding: 20 }]}>
+              <Text style={[styles.infoText, { color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.body, lineHeight: 20 }]}>
                 Small UI changes and bug fixes download and install automatically in the background.
               </Text>
 
               {message ? (
-                <Text style={[styles.messageText, { color: themeColors.primary }]}>{message}</Text>
+                <Text style={[styles.messageText, { color: theme.colors.accent, fontFamily: theme.typography.fontFamily.bodyBold }]}>{message}</Text>
               ) : null}
 
               {updateReadyToInstall ? (
-                <TouchableOpacity
-                  style={[styles.installButton, { backgroundColor: themeColors.primary }]}
+                <AnimatedButton
+                  style={[styles.installButton, { backgroundColor: theme.colors.accent }]}
                   onPress={promptInstall}
+                  accessibilityLabel="Install downloaded updates"
                 >
-                  <Text style={styles.buttonText}>Install Update Now</Text>
-                </TouchableOpacity>
+                  <Text style={[styles.buttonText, { color: '#000', fontFamily: theme.typography.fontFamily.bodyBold }]}>Install Update Now</Text>
+                </AnimatedButton>
               ) : (
-                <TouchableOpacity
-                  style={[styles.updateButton, (isChecking || isDownloading) && styles.disabledButton, { backgroundColor: themeColors.primary }]}
-                  onPress={() => checkAndDownloadUpdates(true)}
+                <AnimatedButton
+                  style={[styles.updateButton, { backgroundColor: theme.colors.accent }]}
                   disabled={isChecking || isDownloading}
+                  onPress={() => checkAndDownloadUpdates(true)}
+                  accessibilityLabel="Check for software updates"
                 >
                   {isChecking || isDownloading ? (
-                    <ActivityIndicator color="#FFF" size="small" />
+                    <ActivityIndicator color="#000" size="small" />
                   ) : (
                     <View style={styles.buttonContent}>
-                      <Feather name="refresh-cw" size={18} color="#FFF" style={{ marginRight: 8 }} />
-                      <Text style={styles.buttonText}>Check for Updates</Text>
+                      <Feather name="refresh-cw" size={16} color="#000" style={{ marginRight: 8 }} />
+                      <Text style={[styles.buttonText, { color: '#000', fontFamily: theme.typography.fontFamily.bodyBold }]}>Check for Updates</Text>
                     </View>
                   )}
-                </TouchableOpacity>
+                </AnimatedButton>
               )}
             </View>
 
-            <Text style={[styles.developerText, { color: themeColors.subtext }]}>
+            <Text style={[styles.developerText, { color: theme.colors.textSecondary, fontFamily: theme.typography.fontFamily.body }]}>
               Developed By Rakshak Rao
             </Text>
             <View style={{ height: 100 }} />
           </View>
         </Animated.ScrollView>
       </View>
+
+      {/* Radial Reveal Svg Overlay */}
+      {transitionVisible && (
+        <Animated.View
+          style={[StyleSheet.absoluteFill, styles.transitionOverlay, transitionOverlayStyle]}
+          pointerEvents="none"
+        >
+          <Svg style={StyleSheet.absoluteFill}>
+            <AnimatedCircle
+              fill={nextThemeTokens.colors.bg}
+              animatedProps={animatedCircleProps}
+            />
+          </Svg>
+        </Animated.View>
+      )}
     </SafeAreaView>
   );
 }
@@ -363,7 +461,6 @@ const styles = StyleSheet.create({
   },
   header: {
     fontSize: 32,
-    fontFamily: 'Inter-Bold',
     marginTop: 24,
     marginBottom: 32,
     marginLeft: 8,
@@ -376,23 +473,23 @@ const styles = StyleSheet.create({
   },
   sectionTitle: {
     fontSize: 13,
-    fontFamily: 'Inter-Bold',
     letterSpacing: 1.2,
     marginLeft: 8,
     marginBottom: 8,
   },
   clearText: {
     fontSize: 12,
-    fontFamily: 'Inter-Bold',
     marginRight: 8,
   },
   historyScroll: {
     paddingLeft: 0,
     paddingRight: 0,
     gap: 12,
+    paddingBottom: 8,
   },
   historyCard: {
     width: 140,
+    marginRight: 12,
   },
   historyCardSelected: {
     transform: [{ scale: 0.95 }],
@@ -419,20 +516,9 @@ const styles = StyleSheet.create({
     height: 32,
     borderRadius: 16,
     borderWidth: 2,
-    borderColor: '#FFF',
+    borderColor: '#000',
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  posterContainer: {
-    width: 140,
-    height: 200,
-    borderRadius: 16,
-    overflow: 'hidden',
-    backgroundColor: '#1C1C1E',
-  },
-  poster: {
-    width: '100%',
-    height: '100%',
   },
   playOverlay: {
     ...StyleSheet.absoluteFillObject,
@@ -445,21 +531,17 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     height: 4,
-    backgroundColor: 'rgba(255,255,255,0.2)',
   },
   progressBarFill: {
     height: '100%',
-    backgroundColor: '#8B5CF6',
   },
   historyTitle: {
     marginTop: 10,
     fontSize: 14,
-    fontFamily: 'Inter-Bold',
     marginLeft: 4,
   },
   historySubtitle: {
     fontSize: 12,
-    fontFamily: 'Inter-Medium',
     marginLeft: 4,
     marginTop: 2,
   },
@@ -474,7 +556,6 @@ const styles = StyleSheet.create({
   },
   emptyText: {
     fontSize: 13,
-    fontFamily: 'Inter-Medium',
     opacity: 0.6,
   },
   card: {
@@ -491,28 +572,22 @@ const styles = StyleSheet.create({
   },
   divider: {
     height: 1,
-    backgroundColor: 'rgba(150, 150, 150, 0.1)',
     marginLeft: 16,
   },
   label: {
     fontSize: 14,
-    fontFamily: 'Inter-Regular',
   },
   value: {
     fontSize: 14,
-    fontFamily: 'Inter-Medium',
   },
   infoText: {
     fontSize: 14,
-    fontFamily: 'Inter-Regular',
-    lineHeight: 20,
     opacity: 0.8,
     marginBottom: 20,
     textAlign: 'center',
   },
   messageText: {
     fontSize: 14,
-    fontFamily: 'Inter-Medium',
     marginBottom: 16,
     textAlign: 'center',
   },
@@ -534,61 +609,24 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   buttonText: {
-    color: '#FFF',
     fontSize: 16,
-    fontFamily: 'Inter-Bold',
-  },
-  disabledButton: {
-    opacity: 0.6,
   },
   developerText: {
     marginTop: 40,
     textAlign: 'center',
     fontSize: 12,
-    fontFamily: 'Inter-Medium',
     opacity: 0.5,
     letterSpacing: 0.5,
   },
-
-  // My Downloads card
-  downloadsCard: {
-    borderRadius: 16,
-    borderWidth: 1,
-    marginHorizontal: 4,
-    marginBottom: 8,
-    overflow: 'hidden',
-  },
-  downloadsCardInner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 14,
-    padding: 16,
-  },
-  downloadsIcon: {
-    width: 48,
-    height: 48,
-    borderRadius: 14,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  downloadsTitle: {
-    fontSize: 15,
-    fontFamily: 'Inter-Bold',
-    marginBottom: 2,
-  },
-  downloadsSub: {
-    fontSize: 12,
-    fontFamily: 'Inter-Regular',
-    opacity: 0.7,
-  },
   themeScroll: {
+    flexDirection: 'row',
     paddingLeft: 4,
     paddingRight: 16,
-    gap: 10,
+    gap: 12,
     paddingBottom: 8,
   },
   themeCard: {
-    width: 92,
+    width: 106,
     borderRadius: 18,
     borderWidth: 2,
     overflow: 'hidden',
@@ -598,7 +636,7 @@ const styles = StyleSheet.create({
   themeSwatch: {
     flexDirection: 'row',
     width: '100%',
-    height: 42,
+    height: 48,
     marginBottom: 10,
   },
   themeSwatchLeft: {
@@ -609,28 +647,20 @@ const styles = StyleSheet.create({
   },
   themeCheckBadge: {
     position: 'absolute',
-    top: 28,
-    right: 7,
+    bottom: 8,
+    right: 8,
     width: 18,
     height: 18,
     borderRadius: 9,
     alignItems: 'center',
     justifyContent: 'center',
-    borderWidth: 2,
-    borderColor: '#FFF',
     zIndex: 5,
-  },
-  themeIconBg: {
-    width: 38,
-    height: 38,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 8,
   },
   themeName: {
     fontSize: 11,
-    fontFamily: 'Inter-Bold',
     letterSpacing: 0.4,
+  },
+  transitionOverlay: {
+    zIndex: 999999,
   },
 });

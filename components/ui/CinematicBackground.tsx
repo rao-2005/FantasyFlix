@@ -11,43 +11,35 @@ interface CinematicBackgroundProps {
 
 export const CinematicBackground: React.FC<CinematicBackgroundProps> = ({ children, style }) => {
   const theme = useTheme();
-  const isDark = theme.colors.isDark;
+  const activeColors: [string, string, string] = [theme.colors.bg, theme.colors.surface, theme.colors.elevated];
 
-  // Track current and previous dark mode state for derived transitions
-  const [currentIsDark, setCurrentIsDark] = useState(isDark);
-  const [prevIsDark, setPrevIsDark] = useState<boolean | null>(null);
+  // Track current and previous theme colors for transitions
+  const [currentColors, setCurrentColors] = useState<[string, string, string]>(activeColors);
+  const [prevColors, setPrevColors] = useState<[string, string, string] | null>(null);
   const overlayOpacity = useSharedValue(0);
 
-  // Derived State Pattern: Instantly capture theme toggle during render phase
-  if (isDark !== currentIsDark) {
-    setPrevIsDark(currentIsDark);
-    setCurrentIsDark(isDark);
+  if (activeColors[0] !== currentColors[0] || activeColors[1] !== currentColors[1]) {
+    setPrevColors(currentColors);
+    setCurrentColors(activeColors);
     overlayOpacity.value = 1; // Snap transition overlay to opaque instantly
   }
 
-  // Smoothly fade out the previous theme overlay once captured
   useEffect(() => {
-    if (prevIsDark !== null) {
+    if (prevColors !== null) {
       overlayOpacity.value = withTiming(0, { duration: 400 });
     }
-  }, [prevIsDark]);
+  }, [prevColors]);
 
   const overlayStyle = useAnimatedStyle(() => ({
     opacity: overlayOpacity.value,
   }));
-
-  const darkColors: [string, string, string] = ['#1F2335', '#1A1B26', '#24283B'];
-  const lightColors: [string, string, string] = ['#F0F1F5', '#F2F2F7', '#FFFFFF'];
-
-  const activeColors = isDark ? darkColors : lightColors;
-  const prevColors = prevIsDark ? darkColors : lightColors;
 
   return (
     <View style={[styles.container, style]}>
       {/* Active Theme Background Layer */}
       <View style={StyleSheet.absoluteFill}>
         <LinearGradient
-          colors={activeColors}
+          colors={currentColors}
           style={styles.absoluteGradient}
           start={{ x: 0, y: 0 }}
           end={{ x: 1, y: 1 }}
@@ -56,8 +48,8 @@ export const CinematicBackground: React.FC<CinematicBackgroundProps> = ({ childr
 
       {children}
 
-      {/* Smooth Transition Overlay to eliminate high-contrast flashes and raw visual snaps */}
-      {prevIsDark !== null && (
+      {/* Smooth Transition Overlay to eliminate high-contrast flashes */}
+      {prevColors !== null && (
         <Animated.View
           pointerEvents="none"
           style={[
@@ -86,4 +78,5 @@ const styles = StyleSheet.create({
     ...StyleSheet.absoluteFillObject,
   },
 });
+
 

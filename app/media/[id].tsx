@@ -92,7 +92,7 @@ export default function MediaDetailsScreen() {
   const router        = useRouter();
   const insets        = useSafeAreaInsets();
   const theme         = useTheme();
-  const isDark        = theme.colors.isDark;
+  const isDark        = theme.id !== 'light';
 
   const [movie, setMovie]     = useState<any>(null);
   const [loading, setLoading] = useState(true);
@@ -195,9 +195,9 @@ export default function MediaDetailsScreen() {
   // ─── Loading skeleton ────────────────────────────────────────────────────
   if (loading || !movie) {
     return (
-      <View style={[styles.container, { paddingTop: insets.top }]}>
+      <View style={[styles.container, { paddingTop: insets.top, backgroundColor: theme.colors.bg }]}>
         <StatusBar style={isDark ? 'light' : 'dark'} />
-        <View style={[StyleSheet.absoluteFillObject, { backgroundColor: isDark ? '#1A1B26' : '#F2F2F7' }]} />
+        <View style={[StyleSheet.absoluteFillObject, { backgroundColor: theme.colors.bg }]} />
         {/* Nav bar for back button even during loading */}
         <View style={[styles.navBar, { top: insets.top + 8, position: 'absolute', zIndex: 100 }]}>
           <TouchableOpacity style={styles.iconButton} onPress={() => router.back()}>
@@ -207,16 +207,16 @@ export default function MediaDetailsScreen() {
         </View>
 
         {error ? (
-          <View style={[styles.container, { alignItems: 'center', justifyContent: 'center', padding: 40 }]}>
+          <View style={[styles.container, { alignItems: 'center', justifyContent: 'center', padding: 40, backgroundColor: theme.colors.bg }]}>
             <Ionicons name="cloud-offline-outline" size={64} color={theme.colors.textMuted} />
-            <Text style={[styles.title, { color: theme.colors.text, textAlign: 'center', marginTop: 20, fontSize: 20 }]}>
+            <Text style={[styles.title, { color: theme.colors.textPrimary, textAlign: 'center', marginTop: 20, fontSize: 20, fontFamily: theme.typography.fontFamily.bodyBold }]}>
               {error}
             </Text>
             <TouchableOpacity 
               onPress={load} 
-              style={{ marginTop: 30, backgroundColor: theme.colors.primary, paddingHorizontal: 30, paddingVertical: 12, borderRadius: 25 }}
+              style={{ marginTop: 30, backgroundColor: theme.colors.accent, paddingHorizontal: 30, paddingVertical: 12, borderRadius: 25 }}
             >
-              <Text style={{ color: '#FFF', fontFamily: Theme.typography.fontFamily.bold }}>Retry</Text>
+              <Text style={{ color: '#000', fontFamily: theme.typography.fontFamily.bodyBold }}>Retry</Text>
             </TouchableOpacity>
           </View>
         ) : (
@@ -239,7 +239,7 @@ export default function MediaDetailsScreen() {
 
   // ─── Main render ─────────────────────────────────────────────────────────
   return (
-    <View style={styles.container}>
+    <View style={[styles.container, { backgroundColor: theme.colors.bg }]}>
       <StatusBar style="light" />
 
       {/* Atmospheric blurred background */}
@@ -277,7 +277,7 @@ export default function MediaDetailsScreen() {
             <Ionicons
               name={isFavorite ? 'heart' : 'heart-outline'}
               size={24}
-              color={isFavorite ? Theme.colors.primary : '#FFF'}
+              color={isFavorite ? theme.colors.accent : '#FFF'}
             />
           </Animated.View>
         </TouchableOpacity>
@@ -305,7 +305,7 @@ export default function MediaDetailsScreen() {
             isAnime={isAnime}
             seasons={movie.seasons}
             isDark={isDark}
-            accentColor={theme.colors.primary}
+            accentColor={theme.colors.accent}
             title={movie.title || movie.name || 'Untitled'}
             posterPath={movie.poster_path}
             initialSeason={season}
@@ -328,7 +328,7 @@ export default function MediaDetailsScreen() {
                 {
                   backgroundColor: isDark
                     ? 'rgba(255,255,255,0.10)'
-                    : isAnime ? '#FF9500' : (type === 'tv' ? '#007AFF' : theme.colors.primary),
+                    : isAnime ? '#FF9500' : (type === 'tv' ? '#007AFF' : theme.colors.accent),
                   borderColor: isDark ? 'rgba(255,255,255,0.18)' : 'transparent',
                   borderWidth: 1,
                 },
@@ -337,12 +337,15 @@ export default function MediaDetailsScreen() {
               <Ionicons
                 name={isAnime ? 'sparkles-outline' : (type === 'tv' ? 'tv-outline' : 'film-outline')}
                 size={13}
-                color={isDark ? (isAnime ? '#FF9500' : (type === 'tv' ? '#60b4ff' : theme.colors.primary)) : '#FFF'}
+                color={isDark ? (isAnime ? '#FF9500' : (type === 'tv' ? '#60b4ff' : theme.colors.accent)) : '#FFF'}
               />
               <Text
                 style={[
                   styles.typeBadgeText,
-                  { color: isDark ? (isAnime ? '#FF9500' : (type === 'tv' ? '#60b4ff' : theme.colors.primary)) : '#FFF' },
+                  { 
+                    color: isDark ? (isAnime ? '#FF9500' : (type === 'tv' ? '#60b4ff' : theme.colors.accent)) : '#FFF',
+                    fontFamily: theme.typography.fontFamily.bodyBold
+                  },
                 ]}
               >
                 {isAnime ? 'ANIME' : (type === 'tv' ? 'SERIES' : 'MOVIE')}
@@ -350,7 +353,7 @@ export default function MediaDetailsScreen() {
             </View>
 
             {/* Title */}
-            <Text style={[styles.title, { color: theme.colors.text }]}>
+            <Text style={[styles.title, { color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.hero }]}>
               {movie.title || movie.name}
             </Text>
 
@@ -359,22 +362,22 @@ export default function MediaDetailsScreen() {
               <View
                 style={[
                   styles.ratingBadge,
-                  { backgroundColor: isDark ? 'rgba(139,92,246,0.15)' : theme.colors.primary },
+                  { backgroundColor: isDark ? `${theme.colors.accent}2A` : theme.colors.accent },
                 ]}
               >
                 <Ionicons
                   name="star"
                   size={13}
-                  color={isDark ? Theme.colors.primary : '#FFF'}
+                  color={isDark ? theme.colors.accent : '#FFF'}
                 />
-                <Text style={[styles.ratingText, { color: isDark ? theme.colors.primary : '#FFF' }]}>
+                <Text style={[styles.ratingText, { color: isDark ? theme.colors.accent : '#FFF', fontFamily: theme.typography.fontFamily.bodyBold }]}>
                   {movie.vote_average?.toFixed(1)}
                 </Text>
               </View>
-              <Text style={[styles.metaText, { color: theme.colors.textSecondary }]}>
+              <Text style={[styles.metaText, { color: theme.colors.textSecondary, fontFamily: theme.typography.fontFamily.bodyMedium }]}>
                 {(movie.release_date || movie.first_air_date)?.split('-')[0]}
               </Text>
-              <Text style={[styles.metaText, { color: theme.colors.textSecondary }]}>
+              <Text style={[styles.metaText, { color: theme.colors.textSecondary, fontFamily: theme.typography.fontFamily.bodyMedium }]}>
                 {type === 'tv'
                   ? `${movie.number_of_seasons || 1} Season${movie.number_of_seasons !== 1 ? 's' : ''}`
                   : `${movie.runtime || '?'} min`}
@@ -385,27 +388,27 @@ export default function MediaDetailsScreen() {
             <View style={styles.genresRow}>
               {movie.genres?.map((g: any) => (
                 <View key={g.id} style={[styles.genreChip, { borderColor: theme.colors.border }]}>
-                  <Text style={[styles.genreText, { color: theme.colors.text }]}>{g.name}</Text>
+                  <Text style={[styles.genreText, { color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.bodyMedium }]}>{g.name}</Text>
                 </View>
               ))}
             </View>
 
             {/* Tagline */}
             {!!movie.tagline && (
-              <Text style={[styles.tagline, { color: theme.colors.textSecondary }]}>
+              <Text style={[styles.tagline, { color: theme.colors.textSecondary, fontFamily: theme.typography.fontFamily.bodyMedium, fontStyle: 'italic' }]}>
                 "{movie.tagline}"
               </Text>
             )}
 
             {/* Overview */}
-            <Text style={[styles.overview, { color: theme.colors.text }]}>
+            <Text style={[styles.overview, { color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.body, fontSize: theme.typography.sizes.body, lineHeight: 26 }]}>
               {movie.overview}
             </Text>
 
             {/* ── Cast & Crew ── */}
             {movie.credits?.cast?.length > 0 && (
               <View style={styles.castSection}>
-                <Text style={[styles.sectionTitle, { color: theme.colors.text }]}>
+                <Text style={[styles.sectionTitle, { color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.bodyBold }]}>
                   Cast &amp; Crew
                 </Text>
                 <ScrollView
@@ -438,13 +441,13 @@ export default function MediaDetailsScreen() {
                         )}
                       </View>
                       <Text
-                        style={[styles.castName, { color: theme.colors.text }]}
+                        style={[styles.castName, { color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.bodyMedium }]}
                         numberOfLines={1}
                       >
                         {person.name}
                       </Text>
                       <Text
-                        style={[styles.castRole, { color: theme.colors.textSecondary }]}
+                        style={[styles.castRole, { color: theme.colors.textSecondary, fontFamily: theme.typography.fontFamily.body }]}
                         numberOfLines={1}
                       >
                         {person.character}

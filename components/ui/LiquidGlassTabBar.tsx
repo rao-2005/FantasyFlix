@@ -26,7 +26,7 @@ const BAR_PADDING = 12;
 export default function LiquidGlassTabBar({ state, navigation }: BottomTabBarProps) {
   const insets = useSafeAreaInsets();
   const theme = useTheme();
-  const isDark = theme.colors.isDark;
+  const isDark = theme.id !== 'light';
   
   const activeIndex = state.index;
   const numTabs = state.routes.length;

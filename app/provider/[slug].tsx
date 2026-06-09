@@ -29,7 +29,7 @@ import { CinematicBackground } from '../../components/ui/CinematicBackground';
 import { MovieCard } from '../../components/movies/MovieCard';
 import { Skeleton } from '../../components/ui/Skeleton';
 import { fetchByProvider, ProviderFetchConfig, Movie } from '../../api/tmdb';
-import { useAppStore } from '../../store/appStore';
+import { useTheme } from '../../constants/ThemeContext';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 const CARD_WIDTH = (SCREEN_WIDTH - 48) / 3;
@@ -151,7 +151,8 @@ export default function ProviderScreen() {
   const { slug } = useLocalSearchParams<{ slug: string }>();
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const isDarkMode = useAppStore(state => state.isDarkMode);
+  const theme = useTheme();
+  const isDarkMode = theme.id !== 'light';
 
   const provider = getProvider(slug);
 
@@ -220,12 +221,13 @@ export default function ProviderScreen() {
   }, [loadingMore, hasMore, loading, loadPage]);
 
   const renderItem = useCallback(({ item, index }: { item: Movie; index: number }) => (
-    <Animated.View entering={FadeInDown.delay((index % 9) * 40).duration(300)}>
+    <Animated.View entering={index < 12 ? FadeInDown.delay((index % 9) * 40).duration(300) : undefined}>
       <MovieCard 
         movie={item} 
         width={CARD_WIDTH} 
         height={CARD_HEIGHT} 
         containerStyle={{ marginRight: 0 }}
+        index={index}
       />
     </Animated.View>
   ), []);
@@ -245,8 +247,8 @@ export default function ProviderScreen() {
     );
   }
 
-  const bgColor = isDarkMode ? '#0A0A0F' : '#F2F2F7';
-  const textColor = isDarkMode ? '#FFF' : '#0A0A0F';
+  const bgColor = theme.colors.bg;
+  const textColor = theme.colors.textPrimary;
 
   return (
     <View style={[styles.root, { backgroundColor: bgColor }]}>
@@ -263,12 +265,12 @@ export default function ProviderScreen() {
       <View style={[styles.topBar, { paddingTop: insets.top + 8 }]}>
         <TouchableOpacity
           onPress={() => router.back()}
-          style={[styles.backBtn, { backgroundColor: isDarkMode ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.07)' }]}
+          style={[styles.backBtn, { backgroundColor: theme.colors.border }]}
           hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
         >
           <Ionicons name="chevron-back" size={22} color={textColor} />
         </TouchableOpacity>
-        <Animated.Text style={[styles.topBarTitle, { color: textColor }, titleAnimStyle]} numberOfLines={1}>
+        <Animated.Text style={[styles.topBarTitle, { color: textColor, fontFamily: theme.typography.fontFamily.bodyBold }, titleAnimStyle]} numberOfLines={1}>
           {provider.label}
         </Animated.Text>
         <View style={{ width: 40 }} />
@@ -304,10 +306,10 @@ export default function ProviderScreen() {
               ) : (
                 <Text style={styles.heroEmoji}>{provider.emoji}</Text>
               )}
-              <Text style={[styles.heroTitle, { color: provider.accentColor }]}>
+              <Text style={[styles.heroTitle, { color: provider.accentColor, fontFamily: theme.typography.fontFamily.hero }]}>
                 {provider.label}
               </Text>
-              <Text style={[styles.heroSub, { color: isDarkMode ? 'rgba(255,255,255,0.5)' : 'rgba(0,0,0,0.4)' }]}>
+              <Text style={[styles.heroSub, { color: theme.colors.textSecondary, fontFamily: theme.typography.fontFamily.body }]}>
                 Top movies & series
               </Text>
               <View style={[styles.heroDivider, { backgroundColor: provider.accentColor + '55' }]} />
@@ -319,7 +321,7 @@ export default function ProviderScreen() {
             <GridSkeleton />
           ) : (
             <View style={styles.center}>
-              <Text style={{ color: isDarkMode ? 'rgba(255,255,255,0.4)' : 'rgba(0,0,0,0.3)', fontSize: 14 }}>
+              <Text style={{ color: theme.colors.textSecondary, fontFamily: theme.typography.fontFamily.bodyMedium, fontSize: 14 }}>
                 No titles found
               </Text>
             </View>

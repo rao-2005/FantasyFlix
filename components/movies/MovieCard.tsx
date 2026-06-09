@@ -1,6 +1,5 @@
-import React from 'react';
-import { StyleSheet, View, Text, TouchableOpacity, Pressable, Platform } from 'react-native';
-import { Image } from 'expo-image';
+import React, { useEffect } from 'react';
+import { StyleSheet, View, Text, TouchableOpacity, Platform } from 'react-native';
 import Animated, {
   useSharedValue,
   useAnimatedStyle,
@@ -8,14 +7,14 @@ import Animated, {
   withSequence,
   withTiming,
 } from 'react-native-reanimated';
-import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import { Movie, getImageUrl } from '../../api/tmdb';
-import { Theme } from '../../constants/theme';
-import { Skeleton } from '../ui/Skeleton';
+import { AnimatedCard } from '../ui/AnimatedCard';
+import { SvgHeartBurst } from '../ui/SvgHeartBurst';
 import { useAppStore } from '../../store/appStore';
 import { useTheme } from '../../constants/ThemeContext';
+import { SPRING_PRESETS } from '../../utils/animations';
 
 interface MovieCardProps {
   movie: Movie;
@@ -26,9 +25,8 @@ interface MovieCardProps {
   isSelectionMode?: boolean;
   isSelected?: boolean;
   onSelectionToggle?: (id: number) => void;
+  index?: number; // index for stagger animation delay
 }
-
-const blurhash = 'L009jI^|00?b~q_39F?b~q_39F?b';
 
 export const MovieCard: React.FC<MovieCardProps> = React.memo(({
   movie,
@@ -39,149 +37,134 @@ export const MovieCard: React.FC<MovieCardProps> = React.memo(({
   isSelectionMode = false,
   isSelected = false,
   onSelectionToggle,
+  index = 0,
 }) => {
   const router = useRouter();
   const theme = useTheme();
-  const scale = useSharedValue(1);
-  const heartScale = useSharedValue(1);
-  const heartTranslateX = useSharedValue(0);
   const isFavorite = useAppStore(state => state.isFavorite(movie.id));
   const toggleFavorite = useAppStore(state => state.toggleFavorite);
 
-  const animatedStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: scale.value }],
-  }));
-
-  const heartStyle = useAnimatedStyle(() => ({
-    transform: [
-      { scale: heartScale.value },
-      { translateX: heartTranslateX.value }
-    ],
-  }));
-
-  const posterSource = React.useMemo(() => {
-    const uri = getImageUrl(movie.poster_path, 'w500');
-    return uri ? { uri } : null;
-  }, [movie.poster_path]);
-
   const handleFavoritePress = () => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid);
-    heartTranslateX.value = withSequence(
-      withTiming(-1, { duration: 60 }),
-      withTiming(1, { duration: 60 }),
-      withTiming(-1, { duration: 60 }),
-      withTiming(1, { duration: 60 }),
-      withTiming(0, { duration: 60 })
-    );
-    
-    setTimeout(() => {
-      toggleFavorite(movie);
-    }, 250);
+    if (isFavorite) {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    } else {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    }
+    toggleFavorite(movie);
   };
 
   const handlePress = () => {
     if (isSelectionMode) {
-      Haptics.selectionAsync();
+      Haptics.selectionAsync().catch(() => {});
       onSelectionToggle?.(movie.id);
     } else {
-      router.push({ pathname: '/media/[id]', params: { id: movie.id, type: movie.media_type || 'movie' } } as any);
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+      router.push({
+        pathname: '/media/[id]',
+        params: { id: movie.id, type: movie.media_type || 'movie' },
+      } as any);
     }
   };
 
   const handleLongPress = () => {
     if (!isSelectionMode) {
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
       onSelectionToggle?.(movie.id);
     }
   };
 
-  if (!movie) return <Skeleton width={width} height={height} borderRadius={12} />;
+  if (!movie) {
+    return (
+      <View style={[styles.skeleton, { width, height, borderRadius: theme.borderRadius.card }]} />
+    );
+  }
+
+  const imageUrl = getImageUrl(movie.poster_path, 'w500');
 
   return (
-    <Animated.View style={[styles.container, { width }, containerStyle, animatedStyle]}>
-      <Pressable
-        onPressIn={() => { scale.value = withSpring(0.95, Theme.animation.spring); }}
-        onPressOut={() => { scale.value = withSpring(1, Theme.animation.spring); }}
+    <View style={[styles.container, containerStyle, { width }]}>
+      <AnimatedCard
+        width={width}
+        height={height}
+        imageUrl={imageUrl || undefined}
+        index={index}
         onPress={handlePress}
         onLongPress={handleLongPress}
-        delayLongPress={400}
+        sharedTransitionTag={`poster-${movie.id}`}
+        style={
+          isSelectionMode && isSelected
+            ? { borderColor: theme.colors.accent, borderWidth: 1.5 }
+            : undefined
+        }
       >
-        <View style={[
-          styles.imageContainer, 
-          { 
-            height, 
-            backgroundColor: theme.colors.surfaceHighlight,
-            borderWidth: Platform.OS === 'android' ? 2 : (isSelectionMode && isSelected ? 2 : 0),
-            borderColor: isSelectionMode && isSelected ? theme.colors.primary : 'transparent'
-          }
-        ]}>
-          <Image
-            source={posterSource}
-            placeholder={blurhash}
-            style={styles.image}
-            contentFit="cover"
-            transition={300}
-          />
-          {isFavorite && !isSelectionMode && (
-            <TouchableOpacity 
-              style={styles.favoriteBadge} 
-              onPress={(e) => {
-                e.stopPropagation(); // don't trigger the card navigation
-                handleFavoritePress();
-              }}
+        {/* Selected Overlay in Selection Mode */}
+        {isSelectionMode && (
+          <View
+            style={[
+              styles.selectionOverlay,
+              isSelected && { backgroundColor: `${theme.colors.accent}1F` },
+            ]}
+          >
+            <View
+              style={[
+                styles.checkbox,
+                isSelected
+                  ? { backgroundColor: theme.colors.accent }
+                  : { backgroundColor: 'rgba(0,0,0,0.4)', borderColor: 'rgba(255,255,255,0.6)', borderWidth: 1 },
+              ]}
             >
-              <Animated.View style={heartStyle}>
-                <Ionicons name="heart" size={16} color={theme.colors.primary} />
-              </Animated.View>
-            </TouchableOpacity>
-          )}
-
-          {isSelectionMode && (
-            <View style={[
-              styles.selectionOverlay, 
-              isSelected && { backgroundColor: `${theme.colors.primary}22` }
-            ]}>
-              <View style={[
-                styles.checkbox, 
-                isSelected ? { backgroundColor: theme.colors.primary } : { backgroundColor: 'rgba(0,0,0,0.3)', borderColor: 'rgba(255,255,255,0.5)', borderWidth: 1 }
-              ]}>
-                {isSelected && <Ionicons name="checkmark" size={14} color="white" />}
-              </View>
+              {isSelected && <Ionicons name="checkmark" size={14} color="#000" />}
             </View>
-          )}
-        </View>
-        {showTitle && (
-          <Text style={[styles.title, { color: theme.colors.text }]} numberOfLines={1}>
-            {movie.title || movie.name}
-          </Text>
+          </View>
         )}
-      </Pressable>
-    </Animated.View>
+
+        {/* Floating Heart Favorite Badge (only outside selection mode) */}
+        {isFavorite && !isSelectionMode && (
+          <TouchableOpacity
+            style={styles.favoriteBadge}
+            activeOpacity={0.8}
+            onPress={(e) => {
+              e.stopPropagation();
+              handleFavoritePress();
+            }}
+            accessibilityLabel="Remove from favorites"
+          >
+            <SvgHeartBurst active={true} size={16} activeColor={theme.colors.accent} />
+          </TouchableOpacity>
+        )}
+      </AnimatedCard>
+
+      {showTitle && (
+        <Text
+          style={[
+            styles.title,
+            {
+              color: theme.colors.textPrimary,
+              fontFamily: theme.typography.fontFamily.bodyMedium,
+            },
+          ]}
+          numberOfLines={1}
+        >
+          {movie.title || movie.name}
+        </Text>
+      )}
+    </View>
   );
 });
+
+// Import Ionicons inside the file context for compile safety
+import { Ionicons } from '@expo/vector-icons';
 
 const styles = StyleSheet.create({
   container: {
     marginRight: 16,
   },
-  imageContainer: {
-    width: '100%',
-    borderRadius: 16,
-    overflow: 'hidden',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.5,
-    shadowRadius: 10,
-    elevation: 8,
-  },
-  image: {
-    flex: 1,
-    width: '100%',
+  skeleton: {
+    backgroundColor: 'rgba(255, 255, 255, 0.08)',
   },
   title: {
     marginTop: 8,
-    fontSize: Theme.typography.sizes.small,
-    fontFamily: Theme.typography.fontFamily.medium,
+    fontSize: 12,
   },
   favoriteBadge: {
     position: 'absolute',
@@ -190,13 +173,14 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(0,0,0,0.5)',
     borderRadius: 12,
     padding: 6,
+    zIndex: 10,
   },
   selectionOverlay: {
     ...StyleSheet.absoluteFillObject,
     justifyContent: 'flex-start',
     alignItems: 'flex-end',
     padding: 10,
-    borderRadius: 16,
+    zIndex: 9,
   },
   checkbox: {
     width: 24,
@@ -204,10 +188,7 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     justifyContent: 'center',
     alignItems: 'center',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.3,
-    shadowRadius: 4,
-    elevation: 5,
   },
 });
+
+MovieCard.displayName = 'MovieCard';

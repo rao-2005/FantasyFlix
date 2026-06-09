@@ -55,9 +55,9 @@ export function WatchPartyModal({ visible, onClose }: WatchPartyModalProps) {
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
-      <BlurView intensity={90} tint={theme.colors.isDark ? "dark" : "light"} style={StyleSheet.absoluteFill}>
+      <BlurView intensity={90} tint={theme.id !== 'light' ? "dark" : "light"} style={StyleSheet.absoluteFill}>
         <View style={styles.overlay}>
-          <View style={[styles.content, { backgroundColor: theme.colors.isDark ? 'rgba(20,21,32,0.95)' : '#FFF' }]}>
+          <View style={[styles.content, { backgroundColor: theme.id !== 'light' ? 'rgba(20,21,32,0.95)' : '#FFF' }]}>
             <View style={styles.header}>
               <Text style={[styles.title, { color: theme.colors.text }]}>Join Watch Party</Text>
               <TouchableOpacity onPress={onClose} style={styles.closeBtn}>

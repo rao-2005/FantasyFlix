@@ -22,7 +22,7 @@ const AnimatedPath = Animated.createAnimatedComponent(Path);
 export default function CurvedTabBar({ state, descriptors, navigation }: BottomTabBarProps) {
   const insets = useSafeAreaInsets();
   const theme = useTheme();
-  const isDark = theme.colors.isDark;
+  const isDark = theme.id !== 'light';
   const [dimensions, setDimensions] = useState({ width: 0, height: 64 });
 
   // Adjusted mathematically for perfect concentric shoulders

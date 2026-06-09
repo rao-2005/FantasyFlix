@@ -10,6 +10,7 @@ import { Skeleton } from '../ui/Skeleton';
 import { discoverMovies, Movie } from '../../api/tmdb';
 import { Theme } from '../../constants/theme';
 import { useAppStore } from '../../store/appStore';
+import { useTheme } from '../../constants/ThemeContext';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 const CARD_WIDTH = (SCREEN_WIDTH - 48) / 3;
@@ -26,7 +27,8 @@ const LANGUAGES: Record<string, { label: string; native: string }> = {
 
 export const LanguageSubPage = ({ langId, onClose }: { langId: string, onClose: () => void }) => {
   const insets = useSafeAreaInsets();
-  const isDarkMode = useAppStore(state => state.isDarkMode);
+  const theme = useTheme();
+  const isDarkMode = theme.id !== 'light';
   const selectedGenreIds = useAppStore(state => state.selectedGenreIds);
   
   const language = LANGUAGES[langId] || { label: 'Unknown', native: 'Unknown' };
@@ -74,16 +76,16 @@ export const LanguageSubPage = ({ langId, onClose }: { langId: string, onClose: 
   }));
 
   return (
-    <Animated.View entering={FadeInDown} style={[styles.root, { backgroundColor: isDarkMode ? '#0A0A0F' : '#F2F2F7' }]}>
+    <Animated.View entering={FadeInDown} style={[styles.root, { backgroundColor: theme.colors.bg }]}>
       <Animated.View style={[styles.headerBlur, { height: insets.top + 56 }, headerAnimStyle]}>
         <BlurView intensity={isDarkMode ? 80 : 60} tint={isDarkMode ? 'dark' : 'light'} style={StyleSheet.absoluteFill} />
       </Animated.View>
 
       <View style={[styles.topBar, { paddingTop: insets.top + 8 }]}>
-        <TouchableOpacity onPress={onClose} style={[styles.backBtn, { backgroundColor: isDarkMode ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.05)' }]}>
-          <Ionicons name="chevron-back" size={24} color={isDarkMode ? '#FFF' : '#000'} />
+        <TouchableOpacity onPress={onClose} style={[styles.backBtn, { backgroundColor: theme.colors.border }]}>
+          <Ionicons name="chevron-back" size={24} color={theme.colors.textPrimary} />
         </TouchableOpacity>
-        <Text style={[styles.topBarTitle, { color: isDarkMode ? '#FFF' : '#000' }]}>{language.native} ({language.label})</Text>
+        <Text style={[styles.topBarTitle, { color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.bodyBold }]}>{language.native} ({language.label})</Text>
         <View style={{ width: 44 }} />
       </View>
 
@@ -98,14 +100,14 @@ export const LanguageSubPage = ({ langId, onClose }: { langId: string, onClose: 
         onEndReachedThreshold={0.5}
         ListHeaderComponent={() => (
            <View style={styles.heroHeader}>
-             <Text style={[styles.heroTitle, { color: Theme.colors.primary }]}>{language.native}</Text>
-             <Text style={[styles.heroSubtitle, { color: isDarkMode ? 'rgba(255,255,255,0.6)' : 'rgba(0,0,0,0.6)' }]}>
+             <Text style={[styles.heroTitle, { color: theme.colors.primary, fontFamily: theme.typography.fontFamily.hero }]}>{language.native}</Text>
+             <Text style={[styles.heroSubtitle, { color: theme.colors.textSecondary, fontFamily: theme.typography.fontFamily.body }]}>
                Top movies & series in {language.label}
              </Text>
            </View>
         )}
-        renderItem={({ item }) => (
-          <MovieCard movie={item} width={CARD_WIDTH} height={CARD_HEIGHT} containerStyle={{ marginBottom: 16 }} />
+        renderItem={({ item, index }) => (
+          <MovieCard movie={item} width={CARD_WIDTH} height={CARD_HEIGHT} index={index} containerStyle={{ marginBottom: 16 }} />
         )}
         ListEmptyComponent={() => (
           loading ? (
@@ -116,7 +118,7 @@ export const LanguageSubPage = ({ langId, onClose }: { langId: string, onClose: 
             </View>
           ) : (
             <View style={styles.empty}>
-              <Text style={{ color: isDarkMode ? '#FFF' : '#000' }}>No movies found</Text>
+              <Text style={{ color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.bodyMedium }}>No movies found</Text>
             </View>
           )
         )}

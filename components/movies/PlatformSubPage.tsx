@@ -13,6 +13,7 @@ import { fetchByProvider, Movie, discoverMovies } from '../../api/tmdb';
 import { PROVIDERS, getProvider } from '../../app/provider/[slug]';
 import { Theme } from '../../constants/theme';
 import { useAppStore } from '../../store/appStore';
+import { useTheme } from '../../constants/ThemeContext';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 const CARD_WIDTH = (SCREEN_WIDTH - 48) / 3;
@@ -20,7 +21,8 @@ const CARD_HEIGHT = CARD_WIDTH * 1.5;
 
 export const PlatformSubPage = ({ slug, onClose }: { slug: string, onClose: () => void }) => {
   const insets = useSafeAreaInsets();
-  const isDarkMode = useAppStore(state => state.isDarkMode);
+  const theme = useTheme();
+  const isDarkMode = theme.id !== 'light';
   const selectedLanguageIds = useAppStore(state => state.selectedLanguageIds);
   const provider = getProvider(slug);
   const [movies, setMovies] = useState<Movie[]>([]);
@@ -71,17 +73,17 @@ export const PlatformSubPage = ({ slug, onClose }: { slug: string, onClose: () =
   if (!provider) return null;
 
   return (
-    <Animated.View entering={FadeInDown} style={[styles.root, { backgroundColor: isDarkMode ? '#0A0A0F' : '#F2F2F7' }]}>
+    <Animated.View entering={FadeInDown} style={[styles.root, { backgroundColor: theme.colors.bg }]}>
       {/* Mini Header */}
       <Animated.View style={[styles.headerBlur, { height: insets.top + 56 }, headerAnimStyle]}>
         <BlurView intensity={isDarkMode ? 80 : 60} tint={isDarkMode ? 'dark' : 'light'} style={StyleSheet.absoluteFill} />
       </Animated.View>
 
       <View style={[styles.topBar, { paddingTop: insets.top + 8 }]}>
-        <TouchableOpacity onPress={onClose} style={[styles.backBtn, { backgroundColor: isDarkMode ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.05)' }]}>
-          <Ionicons name="chevron-back" size={24} color={isDarkMode ? '#FFF' : '#000'} />
+        <TouchableOpacity onPress={onClose} style={[styles.backBtn, { backgroundColor: theme.colors.border }]}>
+          <Ionicons name="chevron-back" size={24} color={theme.colors.textPrimary} />
         </TouchableOpacity>
-        <Text style={[styles.topBarTitle, { color: isDarkMode ? '#FFF' : '#000' }]}>{provider.label}</Text>
+        <Text style={[styles.topBarTitle, { color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.bodyBold }]}>{provider.label}</Text>
         <View style={{ width: 44 }} />
       </View>
 
@@ -105,12 +107,12 @@ export const PlatformSubPage = ({ slug, onClose }: { slug: string, onClose: () =
                ) : (
                  <Text style={styles.heroEmoji}>{provider.emoji}</Text>
                )}
-               <Text style={[styles.heroTitle, { color: provider.accentColor }]}>{provider.label}</Text>
+               <Text style={[styles.heroTitle, { color: provider.accentColor, fontFamily: theme.typography.fontFamily.hero }]}>{provider.label}</Text>
              </LinearGradient>
            </View>
         )}
-        renderItem={({ item }) => (
-          <MovieCard movie={item} width={CARD_WIDTH} height={CARD_HEIGHT} containerStyle={{ marginBottom: 16 }} />
+        renderItem={({ item, index }) => (
+          <MovieCard movie={item} width={CARD_WIDTH} height={CARD_HEIGHT} index={index} containerStyle={{ marginBottom: 16 }} />
         )}
         ListEmptyComponent={() => (
           loading ? (
@@ -121,7 +123,7 @@ export const PlatformSubPage = ({ slug, onClose }: { slug: string, onClose: () =
             </View>
           ) : (
             <View style={styles.empty}>
-              <Text style={{ color: isDarkMode ? '#FFF' : '#000' }}>No movies found</Text>
+              <Text style={{ color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.bodyMedium }}>No movies found</Text>
             </View>
           )
         )}
