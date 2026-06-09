@@ -35,6 +35,7 @@ import { useTheme } from '../../constants/ThemeContext';
 import { useAppStore } from '../../store/appStore';
 
 const { width } = Dimensions.get('window');
+const AnimatedExpoImage = Animated.createAnimatedComponent(Image);
 
 // ─── Theme-transition overlay (derived state pattern) ──────────────────────
 
@@ -83,7 +84,8 @@ export default function MediaDetailsScreen() {
     id, 
     type, 
     initialSeason, 
-    initialEpisode 
+    initialEpisode,
+    autoPlay,
   } = useLocalSearchParams();
   
   const [season, setSeason] = useState(initialSeason ? parseInt(initialSeason as string) : 1);
@@ -91,12 +93,28 @@ export default function MediaDetailsScreen() {
   
   const router        = useRouter();
   const insets        = useSafeAreaInsets();
+
+  // Back button has 3 states:
+  // 1. Player is open  → collapse player back to description view
+  // 2. History exists  → go back to previous screen normally
+  // 3. Deep link entry → no history, so go to home screen
+  const handleBack = () => {
+    if (isPlaying) {
+      setIsPlaying(false);
+    } else if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace('/(main)/');
+    }
+  };
   const theme         = useTheme();
   const isDark        = theme.id !== 'light';
 
   const [movie, setMovie]     = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [isPlaying, setIsPlaying] = useState(autoPlay === 'true');
+  const [isOverviewExpanded, setIsOverviewExpanded] = useState(false);
 
   const isFavorite     = useAppStore(state => state.isFavorite(Number(id)));
   const toggleFavorite = useAppStore(state => state.toggleFavorite);
@@ -200,7 +218,7 @@ export default function MediaDetailsScreen() {
         <View style={[StyleSheet.absoluteFillObject, { backgroundColor: theme.colors.bg }]} />
         {/* Nav bar for back button even during loading */}
         <View style={[styles.navBar, { top: insets.top + 8, position: 'absolute', zIndex: 100 }]}>
-          <TouchableOpacity style={styles.iconButton} onPress={() => router.back()}>
+          <TouchableOpacity style={styles.iconButton} onPress={handleBack}>
             <BlurView intensity={50} tint="dark" style={StyleSheet.absoluteFill} />
             <Ionicons name="chevron-back" size={24} color="#FFF" />
           </TouchableOpacity>
@@ -244,21 +262,48 @@ export default function MediaDetailsScreen() {
 
       {/* Atmospheric blurred background */}
       {backdropSource && (
-        <Image
-          source={backdropSource}
-          style={StyleSheet.absoluteFillObject}
-          blurRadius={55}
-          contentFit="cover"
-          transition={300}
-        />
+        <>
+          <Image
+            source={backdropSource}
+            style={StyleSheet.absoluteFillObject}
+            blurRadius={65}
+            contentFit="cover"
+            transition={300}
+          />
+          {/* Overlay for text contrast */}
+          <View 
+            style={[
+              StyleSheet.absoluteFillObject, 
+              { backgroundColor: isDark ? 'rgba(0,0,0,0.65)' : 'rgba(255,255,255,0.75)' }
+            ]} 
+          />
+        </>
       )}
 
       {/* ── Floating nav bar ── */}
       <Animated.View
         entering={FadeInUp.delay(100)}
-        style={[styles.navBar, { top: insets.top + 8 }]}
+        style={{
+          position: 'absolute',
+          top: 0,
+          left: 0,
+          right: 0,
+          paddingTop: insets.top + 8,
+          paddingBottom: 12,
+          paddingHorizontal: 20,
+          flexDirection: 'row',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          zIndex: 100,
+        }}
       >
-        <TouchableOpacity style={styles.iconButton} onPress={() => router.back()}>
+        <BlurView
+          intensity={80}
+          tint={isDark ? 'dark' : 'light'}
+          style={StyleSheet.absoluteFill}
+        />
+        
+        <TouchableOpacity style={styles.iconButton} onPress={handleBack}>
           <BlurView
             intensity={Platform.OS === 'ios' ? 50 : 120}
             tint="dark"
@@ -289,121 +334,127 @@ export default function MediaDetailsScreen() {
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{ paddingBottom: 120 }}
       >
-        {/* 
-          Spacer so the video player starts just below the nav bar.
-          Nav bar sits at (insets.top + 8) and is 44px tall → 
-          insets.top + 8 + 44 + 4 (gap) = insets.top + 56 
-        */}
-        <View style={{ height: insets.top + 56 }} />
+        {/* Spacer so the content starts below nav bar */}
+        <View style={{ height: isPlaying ? insets.top + 64 : insets.top + 80 }} />
 
-        {/* ── Embedded video player ── */}
-        <Animated.View entering={FadeInDown.delay(80)}>
-          <VideoPlayer 
-            tmdbId={movie.id} 
-            imdbId={movie.imdb_id || movie.external_ids?.imdb_id}
-            mediaType={type as 'movie' | 'tv'}
-            isAnime={isAnime}
-            seasons={movie.seasons}
-            isDark={isDark}
-            accentColor={theme.colors.accent}
-            title={movie.title || movie.name || 'Untitled'}
-            posterPath={movie.poster_path}
-            initialSeason={season}
-            initialEpisode={episode}
-          />
-        </Animated.View>
-
-        {/* ── Info card ── */}
-        <BlurView
-          intensity={80}
-          tint={isDark ? 'dark' : 'light'}
-          style={styles.content}
-        >
-          <Animated.View entering={FadeInDown.delay(200).springify()}>
-
-            {/* Type badge */}
-            <View
-              style={[
-                styles.typeBadge,
-                {
-                  backgroundColor: isDark
-                    ? 'rgba(255,255,255,0.10)'
-                    : isAnime ? '#FF9500' : (type === 'tv' ? '#007AFF' : theme.colors.accent),
-                  borderColor: isDark ? 'rgba(255,255,255,0.18)' : 'transparent',
-                  borderWidth: 1,
-                },
-              ]}
-            >
-              <Ionicons
-                name={isAnime ? 'sparkles-outline' : (type === 'tv' ? 'tv-outline' : 'film-outline')}
-                size={13}
-                color={isDark ? (isAnime ? '#FF9500' : (type === 'tv' ? '#60b4ff' : theme.colors.accent)) : '#FFF'}
+        {/* ── Main Media Area (Poster or Player) ── */}
+        {isPlaying ? (
+          <Animated.View entering={FadeInDown.delay(80)}>
+            <VideoPlayer 
+              tmdbId={movie.id} 
+              imdbId={movie.imdb_id || movie.external_ids?.imdb_id}
+              mediaType={type as 'movie' | 'tv'}
+              isAnime={isAnime}
+              seasons={movie.seasons}
+              isDark={isDark}
+              accentColor={theme.colors.accent}
+              title={movie.title || movie.name || 'Untitled'}
+              posterPath={movie.poster_path}
+              initialSeason={season}
+              initialEpisode={episode}
+            />
+          </Animated.View>
+        ) : (
+          <Animated.View entering={FadeInDown.delay(80)}>
+            <View style={{ alignItems: 'center', marginTop: 0, marginBottom: 0, paddingHorizontal: 40 }}>
+              <AnimatedExpoImage
+                source={{ uri: getImageUrl(movie.poster_path, 'w500') ?? undefined }}
+                style={{ width: width * 0.55, height: width * 0.8, borderRadius: 20 }}
+                contentFit="cover"
+                sharedTransitionTag={`poster-${id}`}
               />
+              <Text style={{ color: theme.colors.textPrimary, fontSize: 28, fontWeight: '900', fontFamily: theme.typography.fontFamily.heavy, textAlign: 'center', marginTop: 24, letterSpacing: 0.5 }}>
+                {movie.title || movie.name}
+              </Text>
+            </View>
+          </Animated.View>
+        )}
+
+        {/* ── Info Content ── */}
+        <View style={[styles.content, { backgroundColor: 'transparent' }]}>
+          <Animated.View entering={FadeInDown.delay(200).springify()}>
+            
+            {/* Title — shown below providers when player is active */}
+            {isPlaying && (
               <Text
-                style={[
-                  styles.typeBadgeText,
-                  { 
-                    color: isDark ? (isAnime ? '#FF9500' : (type === 'tv' ? '#60b4ff' : theme.colors.accent)) : '#FFF',
-                    fontFamily: theme.typography.fontFamily.bodyBold
-                  },
-                ]}
+                numberOfLines={2}
+                style={{
+                  color: theme.colors.textPrimary,
+                  fontSize: 22,
+                  fontFamily: theme.typography.fontFamily.bodyBold,
+                  paddingHorizontal: 20,
+                  paddingTop: 16,
+                  paddingBottom: 4,
+                  textAlign: 'center',
+                }}
               >
-                {isAnime ? 'ANIME' : (type === 'tv' ? 'SERIES' : 'MOVIE')}
-              </Text>
-            </View>
-
-            {/* Title */}
-            <Text style={[styles.title, { color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.hero }]}>
-              {movie.title || movie.name}
-            </Text>
-
-            {/* Rating / year / runtime row */}
-            <View style={styles.metaRow}>
-              <View
-                style={[
-                  styles.ratingBadge,
-                  { backgroundColor: isDark ? `${theme.colors.accent}2A` : theme.colors.accent },
-                ]}
-              >
-                <Ionicons
-                  name="star"
-                  size={13}
-                  color={isDark ? theme.colors.accent : '#FFF'}
-                />
-                <Text style={[styles.ratingText, { color: isDark ? theme.colors.accent : '#FFF', fontFamily: theme.typography.fontFamily.bodyBold }]}>
-                  {movie.vote_average?.toFixed(1)}
-                </Text>
-              </View>
-              <Text style={[styles.metaText, { color: theme.colors.textSecondary, fontFamily: theme.typography.fontFamily.bodyMedium }]}>
-                {(movie.release_date || movie.first_air_date)?.split('-')[0]}
-              </Text>
-              <Text style={[styles.metaText, { color: theme.colors.textSecondary, fontFamily: theme.typography.fontFamily.bodyMedium }]}>
-                {type === 'tv'
-                  ? `${movie.number_of_seasons || 1} Season${movie.number_of_seasons !== 1 ? 's' : ''}`
-                  : `${movie.runtime || '?'} min`}
-              </Text>
-            </View>
-
-            {/* Genres */}
-            <View style={styles.genresRow}>
-              {movie.genres?.map((g: any) => (
-                <View key={g.id} style={[styles.genreChip, { borderColor: theme.colors.border }]}>
-                  <Text style={[styles.genreText, { color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.bodyMedium }]}>{g.name}</Text>
-                </View>
-              ))}
-            </View>
-
-            {/* Tagline */}
-            {!!movie.tagline && (
-              <Text style={[styles.tagline, { color: theme.colors.textSecondary, fontFamily: theme.typography.fontFamily.bodyMedium, fontStyle: 'italic' }]}>
-                "{movie.tagline}"
+                {movie.title || movie.name}
               </Text>
             )}
 
-            {/* Overview */}
-            <Text style={[styles.overview, { color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.body, fontSize: theme.typography.sizes.body, lineHeight: 26 }]}>
-              {movie.overview}
-            </Text>
+            {/* Metadata & Rating Row */}
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 24, marginTop: isPlaying ? 8 : 0 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                <Ionicons name="calendar-outline" size={13} color={theme.colors.textPrimary} />
+                <Text style={{ color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.bodyMedium, fontSize: 12 }}>
+                  {(movie.release_date || movie.first_air_date)?.split('-')[0] || 'N/A'}
+                </Text>
+              </View>
+              <Text style={{ color: theme.colors.textPrimary, fontSize: 12, opacity: 0.5 }}>|</Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                <Ionicons name="time-outline" size={13} color={theme.colors.textPrimary} />
+                <Text style={{ color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.bodyMedium, fontSize: 12 }}>
+                  {type === 'tv' ? `${movie.number_of_seasons || 1} Seasons` : `${movie.runtime || '?'} min`}
+                </Text>
+              </View>
+              <Text style={{ color: theme.colors.textPrimary, fontSize: 12, opacity: 0.5 }}>|</Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                <Ionicons name="film-outline" size={13} color={theme.colors.textPrimary} />
+                <Text style={{ color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.bodyMedium, fontSize: 12 }}>
+                  {movie.genres?.[0]?.name || 'Action'}
+                </Text>
+              </View>
+              <Text style={{ color: theme.colors.textPrimary, fontSize: 12, opacity: 0.5 }}>|</Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                <Ionicons name="star" size={13} color="#FF9500" />
+                <Text style={{ color: '#FF9500', fontFamily: theme.typography.fontFamily.bodyBold, fontSize: 12 }}>
+                  {movie.vote_average?.toFixed(1) || '0.0'}
+                </Text>
+              </View>
+            </View>
+
+            {/* Action Buttons */}
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 16, marginBottom: 36 }}>
+              {!isPlaying && (
+                <TouchableOpacity 
+                  onPress={() => setIsPlaying(true)}
+                  style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: theme.colors.accent, paddingHorizontal: 36, paddingVertical: 14, borderRadius: 30, gap: 8 }}
+                >
+                  <Ionicons name="play" size={20} color="#FFF" />
+                  <Text style={{ color: '#FFF', fontFamily: theme.typography.fontFamily.bodyBold, fontSize: 16 }}>Play</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+
+            {/* Story Line */}
+            <View style={{ marginBottom: 28 }}>
+              <Text style={{ color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.bodyBold, fontSize: 18, marginBottom: 12 }}>
+                Story Line
+              </Text>
+              <Text 
+                style={{ color: theme.colors.textSecondary, fontFamily: theme.typography.fontFamily.body, fontSize: 14, lineHeight: 22 }}
+                numberOfLines={isOverviewExpanded ? undefined : 4}
+              >
+                {movie.overview}
+              </Text>
+              {movie.overview && movie.overview.length > 150 && (
+                <TouchableOpacity onPress={() => setIsOverviewExpanded(!isOverviewExpanded)} style={{ marginTop: 4 }}>
+                  <Text style={{ color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.bodyBold, fontSize: 14 }}>
+                    {isOverviewExpanded ? 'Less' : 'More'}
+                  </Text>
+                </TouchableOpacity>
+              )}
+            </View>
 
             {/* ── Cast & Crew ── */}
             {movie.credits?.cast?.length > 0 && (
@@ -458,7 +509,7 @@ export default function MediaDetailsScreen() {
               </View>
             )}
           </Animated.View>
-        </BlurView>
+        </View>
       </Animated.ScrollView>
       <ThemeTransitionOverlay isDark={isDark} />
     </View>
@@ -501,9 +552,7 @@ const styles = StyleSheet.create({
   content: {
     paddingHorizontal: 20,
     paddingTop: 28,
-    paddingBottom: 1000,
-    marginBottom: -970,
-    overflow: 'hidden',
+    paddingBottom: 40,
   },
   typeBadge: {
     flexDirection: 'row',

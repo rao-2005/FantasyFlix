@@ -518,7 +518,7 @@ export function VideoPlayer({
   }, [selectProvider, bump, isWPActive, wpStore]);
 
   // ─── Style tokens ──────────────────────────────────────────────────────────
-  const bg = isDark ? 'rgba(20,21,32,0.97)' : 'rgba(242,242,247,0.97)';
+  const bg = 'transparent';
   const textColor = isDark ? '#FFFFFF' : '#0A0A0F';
   const subColor = isDark ? '#A9B1D6' : '#5A5A62';
   const borderColor = isDark ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.07)';
@@ -748,9 +748,9 @@ export function VideoPlayer({
               await wpStore.createRoom({
                 tmdbId, mediaType, season, episode, server: selectedId, timestamp: resumeAt
               });
-            }} style={[styles.wpBtn, { backgroundColor: accentColor + '20' }]}>
-              <Ionicons name="people" size={14} color={accentColor} />
-              <Text style={[styles.wpBtnText, { color: accentColor }]}>Create Room</Text>
+            }} style={[styles.wpBtn, { backgroundColor: isDark ? accentColor + '20' : accentColor }]}>
+              <Ionicons name="people" size={14} color={isDark ? accentColor : '#FFF'} />
+              <Text style={[styles.wpBtnText, { color: isDark ? accentColor : '#FFF' }]}>Create Room</Text>
             </TouchableOpacity>
           )}
         </View>

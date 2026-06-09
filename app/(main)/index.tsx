@@ -37,6 +37,7 @@ import { WatchPartyModal } from '../../components/WatchPartyModal';
 import { Theme } from '../../constants/theme';
 import { useThemeStore } from '../../themes';
 import { useAppStore } from '../../store/appStore';
+import { useThemeTransitionStore } from '../../store/themeTransitionStore';
 import { PROVIDERS } from '../provider/[slug]';
 import { HeroCarousel } from '../../components/ui/HeroCarousel';
 
@@ -84,7 +85,7 @@ const HorizontalScrollItem = React.memo(({
 });
 
 const HorizontalAnimatedList = React.memo(({
-  title, movies, loading = false, itemWidth = 140, itemHeight = 210, autoScroll = false
+  title, movies, loading = false, itemWidth = 176, itemHeight = 264, autoScroll = false
 }: {
   title: string, movies: Movie[], loading?: boolean, itemWidth?: number, itemHeight?: number, autoScroll?: boolean
 }) => {
@@ -314,6 +315,7 @@ const RefreshingIndicator = () => {
 
 const ThemeToggleButton = ({ isDark, toggle }: { isDark: boolean, toggle: () => void }) => {
   const theme = useTheme();
+  const startTransition = useThemeTransitionStore(s => s.startTransition);
   const transition = useSharedValue(isDark ? 1 : 0);
 
   useEffect(() => {
@@ -372,7 +374,9 @@ const ThemeToggleButton = ({ isDark, toggle }: { isDark: boolean, toggle: () => 
     <TouchableOpacity
       onPress={() => {
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-        toggle();
+        // Capture current bg BEFORE the change so the overlay matches what's on screen.
+        // _layout.tsx will: fade in overlay → call toggle() → fade out overlay.
+        startTransition(toggle, theme.colors.bg);
       }}
       activeOpacity={0.8}
     >
@@ -859,8 +863,8 @@ export default function HomeScreen() {
     const items: any[] = [
       { id: 'header', type: 'header' },
       { id: 'hero', type: 'hero' },
-      { id: 'rec', type: 'row', title: selectedGenreIds.length > 0 ? "Recommended For You" : "Recommended", movies: recommended, w: 110, h: 165, rowLoading: recommendedLoading },
-      { id: 'trend', type: 'row', title: "Trending Now", movies: trending.slice(0, 15), w: 110, h: 165, rowLoading: trendingLoading },
+      { id: 'rec', type: 'row', title: selectedGenreIds.length > 0 ? "Recommended For You" : "Recommended", movies: recommended, w: 140, h: 210, rowLoading: recommendedLoading },
+      { id: 'trend', type: 'row', title: "Trending Now", movies: trending.slice(0, 15), w: 140, h: 210, rowLoading: trendingLoading },
       { id: 'providers', type: 'providers' },
     ];
 
@@ -874,8 +878,8 @@ export default function HomeScreen() {
           type: 'row',
           title: `${activeRow.genre.name} Originals`,
           movies: activeRow.movies,
-          w: 110,
-          h: 165,
+          w: 140,
+          h: 210,
           rowLoading: false
         });
       } else {
@@ -886,8 +890,8 @@ export default function HomeScreen() {
           type: 'row',
           title: `${fallbackTitle} Originals`,
           movies: [], // Empty movies flag automatically transforms to Skeleton locally
-          w: 110,
-          h: 165,
+          w: 140,
+          h: 210,
           rowLoading: true
         });
       }
@@ -902,6 +906,7 @@ export default function HomeScreen() {
         <View key={item.id} style={[styles.header, { marginTop: 20, justifyContent: 'space-between' }]}>
           <Text style={[styles.greeting, { color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.hero }]}>Explore</Text>
           <View style={[styles.headerActions, { flexDirection: 'row', gap: 12, alignItems: 'center' }]}>
+            <WatchPartyButton onPress={() => setWatchPartyVisible(true)} />
             <ThemeToggleButton isDark={isDarkMode} toggle={toggleDarkMode} />
             <TouchableOpacity onPress={() => router.push('/onboarding')} style={[styles.categoryAction, { backgroundColor: theme.colors.surface, borderRadius: 20 }]}>
               <Ionicons name="options-outline" size={20} color={theme.colors.textPrimary} />

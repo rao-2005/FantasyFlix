@@ -1,7 +1,7 @@
 import { Stack } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect } from 'react';
 
 import {
   Inter_400Regular,
@@ -21,6 +21,7 @@ import { ScrollProvider } from '../constants/ScrollContext';
 import { ThemeProvider, useTheme } from '../constants/ThemeContext';
 import { useAppStore } from '../store/appStore';
 import { useUpdateStore } from '../store/updateStore';
+import { useThemeTransitionStore } from '../store/themeTransitionStore';
 
 // Keep the splash screen visible while we fetch resources
 SplashScreen.preventAutoHideAsync();
@@ -61,30 +62,34 @@ function InnerRootLayout() {
   const theme = useTheme();
   const isAndroidButtonNav = Platform.OS === 'android' && insets.bottom > 24;
 
-  // Global flicker-free transition crossfade
-  const prevBgRef = useRef(theme.colors.bg);
-  const [overlayBg, setOverlayBg] = useState<string | null>(null);
-  const overlayOpacity = useSharedValue(0);
-
-  if (theme.colors.bg !== prevBgRef.current) {
-    setOverlayBg(prevBgRef.current);
-    prevBgRef.current = theme.colors.bg;
-    overlayOpacity.value = 1;
-  }
+  // ── Smooth theme transition overlay ──────────────────────────────────────
+  // Strategy: "cover → change → uncover"
+  //  1. When ThemeToggleButton is pressed it calls startTransition(action, currentBg)
+  //  2. We detect pendingAction here, fade the overlay IN (opacity 0→1, ~120ms)
+  //  3. While fully opaque (user sees nothing), we execute the theme toggle
+  //  4. We call clearTransition() and fade the overlay OUT (opacity 1→0, ~280ms)
+  // This guarantees that no intermediate state (old bg + new text colors) is ever visible.
+  const pendingAction   = useThemeTransitionStore(s => s.pendingAction);
+  const overlayColor    = useThemeTransitionStore(s => s.overlayColor);
+  const clearTransition = useThemeTransitionStore(s => s.clearTransition);
+  const overlayOpacity  = useSharedValue(0);
 
   useEffect(() => {
-    if (overlayBg !== null) {
-      overlayOpacity.value = withTiming(0, { duration: 400 }, (finished) => {
-        if (finished) {
-          runOnJS(setOverlayBg)(null);
-        }
-      });
-    }
-  }, [overlayBg]);
+    if (!pendingAction) return;
+    // Phase 1: Fade overlay IN
+    overlayOpacity.value = withTiming(1, { duration: 120 }, (finished) => {
+      if (!finished) return;
+      // Phase 2: Execute theme change while hidden
+      runOnJS(pendingAction)();
+      runOnJS(clearTransition)();
+      // Phase 3: Fade overlay OUT
+      overlayOpacity.value = withTiming(0, { duration: 280 });
+    });
+  }, [pendingAction]);
 
   const overlayStyle = useAnimatedStyle(() => ({
     opacity: overlayOpacity.value,
-    backgroundColor: overlayBg || 'transparent',
+    backgroundColor: overlayColor,
   }));
 
   useEffect(() => {
@@ -124,17 +129,15 @@ function InnerRootLayout() {
               </Stack>
               <UpdateModal />
 
-              {/* Global Theme Transition Crossfade Overlay */}
-              {overlayBg !== null && (
-                <Animated.View
-                  pointerEvents="none"
-                  style={[
-                    StyleSheet.absoluteFill,
-                    { zIndex: 999999 },
-                    overlayStyle,
-                  ]}
-                />
-              )}
+              {/* Global Smooth Theme Transition Overlay */}
+              <Animated.View
+                pointerEvents="none"
+                style={[
+                  StyleSheet.absoluteFill,
+                  { zIndex: 999999 },
+                  overlayStyle,
+                ]}
+              />
             </View>
           </DeviceGuard>
         </ScrollProvider>

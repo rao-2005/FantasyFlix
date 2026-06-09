@@ -44,7 +44,7 @@ export function WatchPartyModal({ visible, onClose }: WatchPartyModalProps) {
         if (state.tmdbId && state.mediaType) {
           router.push({
             pathname: '/media/[id]',
-            params: { id: state.tmdbId, type: state.mediaType, initialSeason: state.season, initialEpisode: state.episode },
+            params: { id: state.tmdbId, type: state.mediaType, initialSeason: state.season, initialEpisode: state.episode, autoPlay: 'true' },
           });
         }
       }, 500);

@@ -262,14 +262,14 @@ export default function MySpaceScreen() {
                         width={140}
                         height={200}
                         imageUrl={item.thumbnail ? getImageUrl(item.thumbnail, 'w500') || undefined : undefined}
-                        style={isSelected ? { opacity: 0.65 } : undefined}
+                        style={isSelected ? { borderWidth: 3, borderColor: theme.colors.accent, borderRadius: 12 } : undefined}
                         onPress={() => handleCardPress(item)}
                         onLongPress={() => handleLongPress(item.id)}
                       >
                         {isSelected ? (
-                          <View style={[styles.playOverlay, { backgroundColor: `${theme.colors.accent}44` }]}>
+                          <View style={[styles.playOverlay, { backgroundColor: 'rgba(0,0,0,0.6)' }]}>
                             <View style={[styles.checkCircle, { backgroundColor: theme.colors.accent }]}>
-                              <Feather name="check" size={18} color="#000" />
+                              <Feather name="check" size={20} color="#000" />
                             </View>
                           </View>
                         ) : (
@@ -421,7 +421,7 @@ export default function MySpaceScreen() {
             <Text style={[styles.developerText, { color: theme.colors.textSecondary, fontFamily: theme.typography.fontFamily.body }]}>
               Developed By Rakshak Rao
             </Text>
-            <View style={{ height: 100 }} />
+            <View style={{ height: Platform.OS === 'android' ? 160 : 120 }} />
           </View>
         </Animated.ScrollView>
       </View>
@@ -512,9 +512,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
   },
   checkCircle: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
+    width: 38,
+    height: 38,
+    borderRadius: 19,
     borderWidth: 2,
     borderColor: '#000',
     alignItems: 'center',

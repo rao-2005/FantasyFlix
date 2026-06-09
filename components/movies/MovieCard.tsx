@@ -93,7 +93,7 @@ export const MovieCard: React.FC<MovieCardProps> = React.memo(({
         sharedTransitionTag={`poster-${movie.id}`}
         style={
           isSelectionMode && isSelected
-            ? { borderColor: theme.colors.accent, borderWidth: 1.5 }
+            ? { borderColor: theme.colors.accent, borderWidth: 3, borderRadius: theme.borderRadius.card }
             : undefined
         }
       >
