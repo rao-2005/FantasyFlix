@@ -92,7 +92,19 @@ export default function DeviceGuard({ children }: { children: React.ReactNode })
         log('Step3: REST getDoc(device)...');
         const docResult = await getDocument('devices', dId);
         if (!mounted) return;
-        log(`Step3: exists=${docResult.exists}, status=${docResult.data?.status}`);
+        log(`Step3: exists=${docResult.exists}, status=${docResult.data?.status}, networkError=${docResult.networkError}`);
+
+        // ── Network error guard ───────────────────────────────────────────────
+        // If Firestore was unreachable (timeout, 5xx, no network), we CANNOT
+        // know whether the doc exists. Bail out and trust the AsyncStorage cache
+        // instead of risking overwriting an existing 'allowed' doc with 'blocked'.
+        if (docResult.networkError) {
+          log('Step3: network error — trusting cache, skipping Firestore write');
+          const safeStatus = cachedStatus || 'blocked';
+          setDeviceData((prev: any) => prev ?? { status: safeStatus });
+          // isReady was already set to true after Step 1, nothing more to do.
+          return;
+        }
 
         // Gather current device info once — used for fingerprint matching, doc creation,
         // and metadata updates. Version fields are always kept up-to-date in Firestore
@@ -231,6 +243,10 @@ export default function DeviceGuard({ children }: { children: React.ReactNode })
       try {
         // 1. Poll device status
         const docResult = await getDocument('devices', deviceId);
+        if (docResult.networkError) {
+          // Network unreachable — skip silently, keep current in-memory status.
+          return;
+        }
         if (docResult.exists && docResult.data) {
           const newStatus = docResult.data.status || 'allowed';
           setDeviceData((prev: any) => {

@@ -86,6 +86,7 @@ export default function MediaDetailsScreen() {
     initialSeason, 
     initialEpisode,
     autoPlay,
+    resumeProgress,
   } = useLocalSearchParams();
   
   const [season, setSeason] = useState(initialSeason ? parseInt(initialSeason as string) : 1);
@@ -352,6 +353,7 @@ export default function MediaDetailsScreen() {
               posterPath={movie.poster_path}
               initialSeason={season}
               initialEpisode={episode}
+              resumeProgress={resumeProgress ? parseInt(resumeProgress as string) : undefined}
             />
           </Animated.View>
         ) : (

@@ -40,6 +40,8 @@ import { useHistoryStore } from '../../store/historyStore';
 import { useUpdateStore } from '../../store/updateStore';
 import { AnimatedButton } from '../../components/ui/AnimatedButton';
 import { AnimatedCard } from '../../components/ui/AnimatedCard';
+import { LinkDevicesSheet } from '../../components/ui/LinkDevicesSheet';
+import { useContinuityStore } from '../../store/continuityStore';
 
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
 const SCREEN_DIAGONAL = Math.sqrt(SCREEN_WIDTH * SCREEN_WIDTH + SCREEN_HEIGHT * SCREEN_HEIGHT);
@@ -91,6 +93,11 @@ export default function MySpaceScreen() {
   const [deviceId, setDeviceId] = useState('Loading...');
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [linkDevicesVisible, setLinkDevicesVisible] = useState(false);
+
+  const isContinuityLinked = useContinuityStore(s => s.isLinked);
+  const continuityDeviceName = useContinuityStore(s => s.deviceName);
+  const isLanMode = useContinuityStore(s => s.isLanMode);
 
   // Radial Reveal Transition States
   const [transitionVisible, setTransitionVisible] = useState(false);
@@ -365,6 +372,37 @@ export default function MySpaceScreen() {
               })}
             </ScrollView>
 
+            {/* ── Link Devices Section ── */}
+            <Text style={[styles.sectionTitle, { color: theme.colors.textSecondary, marginTop: 40, fontFamily: theme.typography.fontFamily.bodyBold }]}>
+              LINK DEVICES
+            </Text>
+            <TouchableOpacity
+              onPress={() => setLinkDevicesVisible(true)}
+              activeOpacity={0.7}
+              style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }]}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                <View style={[styles.linkDevicesIcon, { backgroundColor: isContinuityLinked ? 'rgba(52,199,89,0.15)' : theme.colors.primary + '20' }]}>
+                  <Ionicons
+                    name={isContinuityLinked ? 'checkmark-circle' : 'link-outline'}
+                    size={20}
+                    color={isContinuityLinked ? '#34C759' : theme.colors.primary}
+                  />
+                </View>
+                <View>
+                  <Text style={[styles.label, { color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.bodyBold, fontSize: 15 }]}>
+                    {isContinuityLinked ? 'Devices Linked' : 'Link Devices'}
+                  </Text>
+                  <Text style={[styles.value, { color: theme.colors.textSecondary, fontFamily: theme.typography.fontFamily.body, fontSize: 12 }]}>
+                    {isContinuityLinked
+                      ? `${continuityDeviceName}${isLanMode ? ' · LAN' : ''}`
+                      : 'Continue watching across your devices'}
+                  </Text>
+                </View>
+              </View>
+              <Ionicons name="chevron-forward" size={18} color={theme.colors.textMuted} />
+            </TouchableOpacity>
+
             {/* ── App Info Section ── */}
             <Text style={[styles.sectionTitle, { color: theme.colors.textSecondary, marginTop: 40, fontFamily: theme.typography.fontFamily.bodyBold }]}>
               APP INFO
@@ -448,6 +486,7 @@ export default function MySpaceScreen() {
           </Svg>
         </Animated.View>
       )}
+      <LinkDevicesSheet visible={linkDevicesVisible} onClose={() => setLinkDevicesVisible(false)} />
     </SafeAreaView>
   );
 }
@@ -579,8 +618,15 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   divider: {
-    height: 1,
-    marginLeft: 16,
+    height: 0.5,
+    marginHorizontal: 16,
+  },
+  linkDevicesIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   label: {
     fontSize: 14,

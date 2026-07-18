@@ -29,6 +29,7 @@ import { Theme } from '../../constants/theme';
 import { useHistoryStore } from '../../store/historyStore';
 import { loadProgress, saveProgress, useProviderStore } from '../../store/providerStore';
 import { useWatchPartyStore } from '../../store/watchPartyStore';
+import { useContinuityStore } from '../../store/continuityStore';
 import { AppDialog } from '../ui/AppDialog';
 import { AnimatedBottomSheet } from '../ui/AnimatedBottomSheet';
 import { useTheme } from '../../constants/ThemeContext';
@@ -121,6 +122,8 @@ interface VideoPlayerProps {
   posterPath: string;
   initialSeason?: number;
   initialEpisode?: number;
+  /** Progress (seconds) from another device via continuity transfer */
+  resumeProgress?: number;
 }
 
 export function VideoPlayer({
@@ -135,6 +138,7 @@ export function VideoPlayer({
   posterPath,
   initialSeason,
   initialEpisode,
+  resumeProgress: resumeProgressProp,
 }: VideoPlayerProps) {
   const providers = useProviderStore(s => s.providers);
   const selectedId = useProviderStore(s => s.selectedProviderId);
@@ -142,6 +146,12 @@ export function VideoPlayer({
   const initProviders = useProviderStore(s => s.init);
   const addToHistory = useHistoryStore(s => s.addToHistory);
   const getHistoryItem = useHistoryStore(s => s.getHistoryItem);
+
+  // Continuity — cross-device "continue watching here"
+  const continuityLinked = useContinuityStore(s => s.isLinked);
+  const startBroadcasting = useContinuityStore(s => s.startBroadcasting);
+  const updateBroadcast = useContinuityStore(s => s.updateBroadcast);
+  const stopBroadcasting = useContinuityStore(s => s.stopBroadcasting);
 
   const router = useRouter();
 
@@ -238,6 +248,12 @@ export function VideoPlayer({
       localProgressRef.current = wpStore.timestamp;
       prevRemoteTimestampRef.current = wpStore.timestamp;
       prevRemoteUpdatedAtRef.current = wpStore.lastUpdatedAt;
+    } else if (resumeProgressProp && resumeProgressProp > 0) {
+      // Cross-device transfer: use the progress from the remote device
+      setResumeAt(resumeProgressProp);
+      localProgressRef.current = resumeProgressProp;
+      // Also save it locally so it persists
+      saveProgress(tmdbId, season, episode, resumeProgressProp);
     } else {
       loadProgress(tmdbId, season, episode).then((val) => {
         setResumeAt(val);
@@ -435,6 +451,44 @@ export function VideoPlayer({
       saveCurrentProgress(); // Save on unmount / navigate away
     };
   }, [saveCurrentProgress]);
+
+  // ─── Continuity heartbeat ─────────────────────────────────────────────
+  // Broadcast playback state so other linked devices see what we're watching.
+  // Starts when provider URL is ready, updates with progress, stops on unmount.
+  useEffect(() => {
+    if (!continuityLinked || !embedUrl) return;
+
+    const provIndex = providers.findIndex(p => p.id === selectedId);
+    const provName = providers[provIndex]?.name || '';
+
+    startBroadcasting({
+      tmdbId,
+      mediaType,
+      title,
+      thumbnail: posterPath,
+      season: mediaType === 'tv' ? season : undefined,
+      episode: mediaType === 'tv' ? episode : undefined,
+      provider: provName,
+      providerIndex: provIndex !== -1 ? provIndex : undefined,
+      progress: localProgressRef.current,
+      duration: durationRef.current || 0,
+    });
+
+    // Update continuity with progress every 10s (offset from the 5s save interval)
+    const continuityInterval = setInterval(() => {
+      updateBroadcast({
+        progress: localProgressRef.current,
+        duration: durationRef.current || 0,
+        season: mediaType === 'tv' ? season : undefined,
+        episode: mediaType === 'tv' ? episode : undefined,
+      });
+    }, 10_000);
+
+    return () => {
+      clearInterval(continuityInterval);
+      stopBroadcasting();
+    };
+  }, [continuityLinked, embedUrl, tmdbId, mediaType, season, episode, selectedId]);
 
   // ─── Handlers ──────────────────────────────────────────────────────────────
   const handleMessage = useCallback((event: any) => {
