@@ -2,6 +2,7 @@ import { app, BrowserWindow, session, ipcMain } from 'electron'
 import { join } from 'path'
 import { createServer, IncomingMessage, ServerResponse } from 'http'
 import { autoUpdater } from 'electron-updater'
+import log from 'electron-log'
 import { ElectronBlocker } from '@ghostery/adblocker-electron'
 import fetch from 'cross-fetch'
 
@@ -14,19 +15,16 @@ app.commandLine.appendSwitch('enable-hardware-overlays', 'single-fullscreen,sing
 app.commandLine.appendSwitch('enable-features', [
   'D3D11VideoDecoder',           // Windows hardware video decode via D3D11
   'D3D11NV12VideoSampling',      // NV12 format support (H.264/H.265)
-  'CanvasOopRasterization',      // GPU canvas rasterization off main thread
-  'AcceleratedVideoDecodeLinuxGL', // fallback for older drivers
   'UseSkiaRenderer',             // Skia GPU renderer instead of software
 ].join(','))
 app.commandLine.appendSwitch('ignore-gpu-blocklist')        // override blocklist
 app.commandLine.appendSwitch('enable-accelerated-video-decode')  // explicit hardware decode
-app.commandLine.appendSwitch('enable-accelerated-2d-canvas')     // GPU 2D canvas
-app.commandLine.appendSwitch('enable-native-gpu-memory-buffers') // zero-copy GPU textures
-app.commandLine.appendSwitch('num-raster-threads', '4')          // parallel rasterization
-// Prevent Chromium from throttling iframes / background tabs (fixes video stutter)
-app.commandLine.appendSwitch('disable-renderer-backgrounding')
-app.commandLine.appendSwitch('disable-backgrounding-occluded-windows')
-app.commandLine.appendSwitch('disable-frame-rate-limit')         // don't cap to 60fps artificially
+// NOTE: deliberately NOT disabling the frame-rate limit or renderer
+// backgrounding here. Uncapping the compositor makes the UI render at
+// 300–1000fps, which cooks the CPU/GPU, causes fan spin / heat, and starves
+// the video decoder on Windows (dropped frames). VSync-capped 60fps is
+// correct for a video app. Per-window backgroundThrottling:false below keeps
+// timers/continuity alive when the window is hidden without global cost.
 
 const isDev = !!process.env.VITE_DEV_SERVER_URL
 
@@ -49,6 +47,8 @@ function createWindow() {
   win = new BrowserWindow({
     width: 1200,
     height: 800,
+    minWidth: 900,
+    minHeight: 560,
     title: 'FantasyFlix',
     titleBarStyle: 'hidden',
     // On Windows: restore native close/min/max buttons with dark theme colors
@@ -111,9 +111,14 @@ function createWindow() {
       console.error('Failed to initialize adblocker', err)
     })
 
-    // Auto updater (only in production)
+    // Auto updater: silently check on every launch (production only).
+    // Updates download in the background and install the NEXT time the
+    // user quits + reopens the app (no forced restarts).
     if (!isDev) {
-      autoUpdater.checkForUpdatesAndNotify()
+      setupAutoUpdater()
+      autoUpdater.checkForUpdates().catch((err) => {
+        log.warn('[Updater] Startup check failed:', err?.message)
+      })
     }
   }, 2000)
 }
@@ -216,6 +221,89 @@ ipcMain.on('continuity:set-active', (_event, data: { active: boolean, deviceId?:
     stopLanServer()
   }
 })
+
+// ─── Auto-Updater IPC Bridge ──────────────────────────────────────────────
+// Sends a `updater:status` event to the renderer with a typed payload so the
+// Settings page can display real-time update progress without polling.
+
+type UpdaterStatus =
+  | { state: 'idle' }
+  | { state: 'checking' }
+  | { state: 'available';    version: string; releaseNotes?: string }
+  | { state: 'not-available'; version: string }
+  | { state: 'downloading'; percent: number; bytesPerSecond: number; transferred: number; total: number }
+  | { state: 'downloaded';   version: string }
+  | { state: 'error';        message: string }
+
+function sendUpdaterStatus(status: UpdaterStatus) {
+  if (win && !win.isDestroyed()) {
+    win.webContents.send('updater:status', status)
+  }
+}
+
+function setupAutoUpdater() {
+  autoUpdater.logger = log
+  // Download silently in background; apply on next quit+reopen
+  autoUpdater.autoDownload = true
+  autoUpdater.autoInstallOnAppQuit = true
+
+  autoUpdater.on('checking-for-update', () => {
+    sendUpdaterStatus({ state: 'checking' })
+  })
+
+  autoUpdater.on('update-available', (info) => {
+    sendUpdaterStatus({
+      state: 'available',
+      version: info.version,
+      releaseNotes: typeof info.releaseNotes === 'string'
+        ? info.releaseNotes
+        : undefined,
+    })
+  })
+
+  autoUpdater.on('update-not-available', (info) => {
+    sendUpdaterStatus({ state: 'not-available', version: info.version })
+  })
+
+  autoUpdater.on('download-progress', (progressObj) => {
+    sendUpdaterStatus({
+      state: 'downloading',
+      percent: Math.round(progressObj.percent),
+      bytesPerSecond: progressObj.bytesPerSecond,
+      transferred: progressObj.transferred,
+      total: progressObj.total,
+    })
+  })
+
+  autoUpdater.on('update-downloaded', (info) => {
+    sendUpdaterStatus({ state: 'downloaded', version: info.version })
+  })
+
+  autoUpdater.on('error', (err) => {
+    sendUpdaterStatus({ state: 'error', message: err?.message ?? 'Unknown error' })
+    log.error('[Updater] Error:', err)
+  })
+}
+
+// Renderer can trigger a manual check from the Settings page
+ipcMain.on('updater:check', () => {
+  if (!isDev) {
+    autoUpdater.checkForUpdates().catch((err) => {
+      sendUpdaterStatus({ state: 'error', message: err?.message ?? 'Check failed' })
+    })
+  } else {
+    // In dev, simulate the "up to date" response so the UI can be tested
+    setTimeout(() => sendUpdaterStatus({ state: 'not-available', version: app.getVersion() }), 1200)
+  }
+})
+
+// Renderer can trigger immediate install (restarts app now instead of on next quit)
+ipcMain.on('updater:install', () => {
+  autoUpdater.quitAndInstall(false, true)
+})
+
+// Renderer can ask for current app version
+ipcMain.handle('updater:get-version', () => app.getVersion())
 
 // ─── App lifecycle ────────────────────────────────────────────────────────
 

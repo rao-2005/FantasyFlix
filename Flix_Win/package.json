@@ -14,6 +14,7 @@
     "@ghostery/adblocker-electron": "^2.18.1",
     "axios": "^1.6.0",
     "cross-fetch": "^4.1.0",
+    "electron-log": "^5.4.4",
     "electron-updater": "^6.1.7",
     "framer-motion": "^10.16.4",
     "lucide-react": "^0.292.0",
@@ -55,7 +56,8 @@
       "node_modules/js-yaml/**",
       "node_modules/argparse/**",
       "node_modules/lodash.isequal/**",
-      "node_modules/tiny-typed-emitter/**"
+      "node_modules/tiny-typed-emitter/**",
+      "node_modules/electron-log/**"
     ],
     "asarUnpack": [
       "node_modules/@ghostery/adblocker-electron/prebuilt/**"
@@ -84,8 +86,8 @@
     "publish": [
       {
         "provider": "github",
-        "owner": "your-github-username",
-        "repo": "your-repo-name"
+        "owner": "rao-2005",
+        "repo": "fantasyflix"
       }
     ]
   }

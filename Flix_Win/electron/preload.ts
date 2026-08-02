@@ -12,6 +12,29 @@ import { ipcRenderer } from 'electron'
   },
 }
 
+// ─── Updater Bridge ──────────────────────────────────────────────────────────
+// Exposes auto-updater controls to the renderer (Settings page).
+;(window as any).updaterBridge = {
+  /** Ask main to check for updates right now. */
+  checkForUpdates: () => ipcRenderer.send('updater:check'),
+
+  /** Quit and install the already-downloaded update immediately. */
+  installNow: () => ipcRenderer.send('updater:install'),
+
+  /** Get the current installed app version string. */
+  getVersion: (): Promise<string> => ipcRenderer.invoke('updater:get-version'),
+
+  /**
+   * Subscribe to update status events pushed from the main process.
+   * Returns an unsubscribe function.
+   */
+  onStatus: (callback: (status: any) => void) => {
+    const handler = (_: any, status: any) => callback(status)
+    ipcRenderer.on('updater:status', handler)
+    return () => ipcRenderer.removeListener('updater:status', handler)
+  },
+}
+
 window.addEventListener('DOMContentLoaded', () => {
   const replaceText = (selector: string, text: string) => {
     const element = document.getElementById(selector)
