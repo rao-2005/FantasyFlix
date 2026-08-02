@@ -40,6 +40,7 @@ import { useAppStore } from '../../store/appStore';
 import { useThemeTransitionStore } from '../../store/themeTransitionStore';
 import { PROVIDERS } from '../provider/[slug]';
 import { HeroCarousel } from '../../components/ui/HeroCarousel';
+import { LinkDevicesSheet } from '../../components/ui/LinkDevicesSheet';
 
 
 
@@ -512,6 +513,7 @@ export default function HomeScreen() {
   const [discoverLoading, setDiscoverLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [watchPartyVisible, setWatchPartyVisible] = useState(false);
+  const [linkDevicesVisible, setLinkDevicesVisible] = useState(false);
   const [hasHydrated, setHasHydrated] = useState(() => useAppStore.persist.hasHydrated());
 
   const selectedGenreIds = useAppStore(state => state.selectedGenreIds);
@@ -981,6 +983,7 @@ export default function HomeScreen() {
         />
       )}
       <WatchPartyModal visible={watchPartyVisible} onClose={() => setWatchPartyVisible(false)} />
+      <LinkDevicesSheet visible={linkDevicesVisible} onClose={() => setLinkDevicesVisible(false)} />
     </CinematicBackground>
   );
 }

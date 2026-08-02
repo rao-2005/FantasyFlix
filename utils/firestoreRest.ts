@@ -73,6 +73,10 @@ interface DocResult {
   exists: boolean;
   id: string;
   data: Record<string, any> | null;
+  /** True when the failure was a network/server error (not a genuine 404).
+   *  Callers must NOT treat this as "doc doesn't exist" — the doc may well
+   *  exist in Firestore but was unreachable. */
+  networkError?: boolean;
 }
 
 /**
@@ -92,23 +96,26 @@ export async function getDocument(collection: string, docId: string): Promise<Do
     const elapsed = Date.now() - t0;
 
     if (res.status === 404) {
+      // Genuine "document does not exist" — safe to treat as missing.
       debugLog(`REST: GET ${collection}/${docId} NOT_FOUND ${elapsed}ms`);
-      return { exists: false, id: docId, data: null };
+      return { exists: false, id: docId, data: null, networkError: false };
     }
 
     if (!res.ok) {
+      // HTTP error (5xx, 403, etc.) — we cannot confirm the doc is absent.
       debugLog(`REST: GET ${collection}/${docId} FAIL ${res.status} ${elapsed}ms`);
-      return { exists: false, id: docId, data: null };
+      return { exists: false, id: docId, data: null, networkError: true };
     }
 
     const json = await res.json();
     const data = fromFirestoreFields(json.fields || {});
     debugLog(`REST: GET ${collection}/${docId} OK ${elapsed}ms`);
-    return { exists: true, id: docId, data };
+    return { exists: true, id: docId, data, networkError: false };
   } catch (err: any) {
     const elapsed = Date.now() - t0;
+    // Timeout, abort, or no network — doc may exist but was unreachable.
     debugLog(`REST: GET ${collection}/${docId} ERR ${elapsed}ms ${err?.message?.slice(0, 40)}`);
-    return { exists: false, id: docId, data: null };
+    return { exists: false, id: docId, data: null, networkError: true };
   }
 }
 

@@ -22,6 +22,7 @@ import { ThemeProvider, useTheme } from '../constants/ThemeContext';
 import { useAppStore } from '../store/appStore';
 import { useUpdateStore } from '../store/updateStore';
 import { useThemeTransitionStore } from '../store/themeTransitionStore';
+import { ContinuityBanner } from '../components/ui/ContinuityBanner';
 
 // Keep the splash screen visible while we fetch resources
 SplashScreen.preventAutoHideAsync();
@@ -128,6 +129,7 @@ function InnerRootLayout() {
                 <Stack.Screen name="downloads" options={{ animation: 'slide_from_right', headerShown: false }} />
               </Stack>
               <UpdateModal />
+              <ContinuityBanner />
 
               {/* Global Smooth Theme Transition Overlay */}
               <Animated.View

@@ -41,3 +41,13 @@ app-example
 # generated native folders
 /ios
 /android
+
+# Electron (Flix_Win) build artifacts — node_modules/ and dist/ already ignored above
+Flix_Win/dist-electron/
+Flix_Win/release/
+
+# Distributable binaries
+*.exe
+
+# Screenshots (dropped in repo root / Flix_Win for reference)
+Screenshot *.png
