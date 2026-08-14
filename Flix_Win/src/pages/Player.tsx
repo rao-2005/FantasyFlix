@@ -1,11 +1,13 @@
 import { AnimatePresence, motion } from 'framer-motion';
-import { ArrowLeft, ChevronDown, Server, Tv2 } from 'lucide-react';
+import { ArrowLeft, ChevronDown, Server, SkipForward, Tv2, Users, LogOut } from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { fetchMovieDetails } from '../api/tmdb';
 import { buildEmbedUrl } from '../constants/providers';
 import { useProviderStore } from '../store/providerStore';
 import { useContinuityStore } from '../store/continuityStore';
+import { useWatchPartyStore } from '../store/watchPartyStore';
+import { useHistoryStore } from '../store/historyStore';
 
 const PILL: React.CSSProperties = {
   display: 'flex', alignItems: 'center', gap: 8,
@@ -75,6 +77,97 @@ export function Player() {
     durationRef.current = 0;
   }, [id, mediaType, season, episode]);
 
+  // ─── Watch Party sync ──────────────────────────────────────────────────
+  const wpStore = useWatchPartyStore();
+  const isWPActive = wpStore.roomId !== null && wpStore.tmdbId === Number(id);
+  // Refs so intervals/handlers read fresh values without re-subscribing
+  const wpActiveRef = useRef(isWPActive);
+  const wpStoreRef = useRef(wpStore);
+  wpActiveRef.current = isWPActive;
+  wpStoreRef.current = wpStore;
+  // Guest seek-detection state (mirrors mobile VideoPlayer logic)
+  const prevRemoteTimestampRef = useRef(0);
+  const prevRemoteUpdatedAtRef = useRef(0);
+  const lastBumpRef = useRef(0);
+
+  // Guest: seed sync state on mount so the first poll isn't mistaken for a
+  // host seek (prev refs start at 0 → any timestamp looks like a huge jump)
+  useEffect(() => {
+    if (isWPActive && !wpStoreRef.current.isHost) {
+      prevRemoteTimestampRef.current = wpStoreRef.current.timestamp;
+      prevRemoteUpdatedAtRef.current = wpStoreRef.current.lastUpdatedAt;
+      lastBumpRef.current = Date.now();
+    }
+  }, [id, season, episode, isWPActive]);
+
+  // Host: push playback state to the room every 5s
+  useEffect(() => {
+    if (!isWPActive || !wpStore.isHost) return;
+
+    // Announce current media immediately (guests navigate off this)
+    wpStore.updateRoomState({
+      tmdbId: Number(id),
+      mediaType,
+      season,
+      episode,
+      timestamp: progressRef.current,
+      isPlaying: true,
+    });
+
+    const interval = setInterval(() => {
+      wpStoreRef.current.updateRoomState({
+        timestamp: progressRef.current,
+        isPlaying: true,
+      });
+    }, 5_000);
+
+    return () => clearInterval(interval);
+  }, [isWPActive, wpStore.isHost, id, mediaType, season, episode]);
+
+  // Guest: follow host's season/episode changes and seeks
+  useEffect(() => {
+    if (!isWPActive || wpStore.isHost) return;
+
+    // Season/episode change → navigate (remounts iframe at host position)
+    if (mediaType === 'tv' && (wpStore.season !== season || wpStore.episode !== episode)) {
+      const t = Math.floor(wpStore.timestamp);
+      lastBumpRef.current = Date.now();
+      navigate(`/play/tv/${id}?season=${wpStore.season}&episode=${wpStore.episode}${t > 0 ? `&progress=${t}` : ''}`, { replace: true });
+      return;
+    }
+
+    if (wpStore.server && wpStore.server !== selectedProviderId) {
+      selectProvider(wpStore.server);
+    }
+
+    // Seek detection: remote timestamp jumped much more than wall-clock elapsed
+    const prevTs = prevRemoteTimestampRef.current;
+    const prevAt = prevRemoteUpdatedAtRef.current;
+    const remoteJump = Math.abs(wpStore.timestamp - prevTs);
+    const wallClockElapsed = prevAt > 0 ? (wpStore.lastUpdatedAt - prevAt) / 1000 : 999;
+    prevRemoteTimestampRef.current = wpStore.timestamp;
+    prevRemoteUpdatedAtRef.current = wpStore.lastUpdatedAt;
+
+    const isHostSeek = remoteJump > 8 && remoteJump > wallClockElapsed * 2;
+
+    // 15s cooldown after each reload so the player has time to load
+    if (lastBumpRef.current > 0 && Date.now() - lastBumpRef.current < 15_000) {
+      progressRef.current = wpStore.timestamp;
+      return;
+    }
+
+    if (isHostSeek && wpStore.timestamp > 0) {
+      const t = Math.floor(wpStore.timestamp);
+      lastBumpRef.current = Date.now();
+      const params = new URLSearchParams();
+      if (mediaType === 'tv') { params.set('season', String(season)); params.set('episode', String(episode)); }
+      params.set('progress', String(t));
+      navigate(`/play/${mediaType}/${id}?${params.toString()}`, { replace: true });
+    } else {
+      progressRef.current = wpStore.timestamp;
+    }
+  }, [wpStore.season, wpStore.episode, wpStore.timestamp, wpStore.lastUpdatedAt, isWPActive, wpStore.isHost]);
+
   // ─── Capture progress events from the embedded player iframe ──────────
   // Providers postMessage progress updates to the top window (same events
   // the mobile app relays through its WebView bridge).
@@ -88,11 +181,35 @@ export function Player() {
         if (data?.type === 'PLAYER_EVENT') {
           const { player_status, player_progress, event: ev, currentTime, duration } = data.data ?? {};
           if (duration) durationRef.current = duration;
-          if (player_status === 'playing' && player_progress !== undefined) {
-            progressRef.current = player_progress;
+          
+          if (player_status === 'playing') {
+            if (player_progress !== undefined) progressRef.current = player_progress;
+            const wp = wpStoreRef.current;
+            if (wpActiveRef.current && wp.isHost) {
+              if (!wp.isPlaying || Math.abs(wp.timestamp - (player_progress ?? 0)) > 5) {
+                wp.updateRoomState({ timestamp: player_progress ?? progressRef.current, isPlaying: true });
+              }
+            }
+          } else if (player_status === 'paused' || player_status === 'idle') {
+            const wp = wpStoreRef.current;
+            if (wpActiveRef.current && wp.isHost && wp.isPlaying) {
+              wp.updateRoomState({ timestamp: player_progress || progressRef.current, isPlaying: false });
+            }
           }
-          if (ev === 'timeupdate' && currentTime !== undefined) {
-            progressRef.current = currentTime;
+
+          if (ev === 'timeupdate') {
+            if (currentTime !== undefined) progressRef.current = currentTime;
+            const wp = wpStoreRef.current;
+            if (wpActiveRef.current && wp.isHost) {
+              if (!wp.isPlaying || Math.abs(wp.timestamp - (currentTime ?? 0)) > 5) {
+                wp.updateRoomState({ timestamp: currentTime ?? progressRef.current, isPlaying: true });
+              }
+            }
+          } else if (ev === 'pause') {
+            const wp = wpStoreRef.current;
+            if (wpActiveRef.current && wp.isHost && wp.isPlaying) {
+              wp.updateRoomState({ timestamp: currentTime || progressRef.current, isPlaying: false });
+            }
           }
         }
 
@@ -137,6 +254,63 @@ export function Player() {
   }, [id, mediaType]);
 
   const provider = providers.find(p => p.id === selectedProviderId) || providers[0];
+
+  // ─── Watch history (localStorage only) ─────────────────────────────────
+  // Save progress + selected server every 5s and on unmount so the History
+  // tab can resume exactly where playback stopped.
+  const addToHistory = useHistoryStore(s => s.addToHistory);
+  useEffect(() => {
+    if (!id || !movieTitle) return;
+
+    const save = () => {
+      addToHistory({
+        id: String(id),
+        type: mediaType,
+        title: movieTitle,
+        thumbnail: posterPath,
+        progress: Math.floor(progressRef.current),
+        duration: Math.floor(durationRef.current),
+        seasonNumber: mediaType === 'tv' ? season : undefined,
+        episodeNumber: mediaType === 'tv' ? episode : undefined,
+        selectedProvider: provider?.name,
+        selectedProviderIndex: providers.findIndex(p => p.id === selectedProviderId),
+      });
+    };
+
+    save(); // record immediately (so even instant exits appear in history)
+    const interval = setInterval(save, 5_000);
+    return () => {
+      clearInterval(interval);
+      save(); // final position on unmount / episode change
+    };
+  }, [id, mediaType, season, episode, movieTitle, posterPath, selectedProviderId]);
+
+  // ─── "Next Episode" overlay (TV only) ──────────────────────────────────
+  // Appears during the last minute of an episode. Provider-agnostic: driven
+  // by the captured progress/duration postMessage events, not any specific
+  // player API. Hidden if the provider never reports a duration.
+  const [showNextEp, setShowNextEp] = useState(false);
+  const hasNextEpisode = mediaType === 'tv' && (episode < episodeCount || season < totalSeasons);
+  useEffect(() => {
+    if (mediaType !== 'tv') return;
+    setShowNextEp(false);
+    const check = setInterval(() => {
+      const dur = durationRef.current;
+      const prog = progressRef.current;
+      // Need a sane duration (>2min guards against bogus/placeholder values)
+      const inLastMinute = dur > 120 && prog > 0 && dur - prog <= 60 && dur - prog > 0;
+      setShowNextEp(inLastMinute);
+    }, 1_000);
+    return () => clearInterval(check);
+  }, [id, mediaType, season, episode]);
+
+  const gotoNextEpisode = () => {
+    if (episode < episodeCount) {
+      navigate(`/play/tv/${id}?season=${season}&episode=${episode + 1}`, { replace: true });
+    } else if (season < totalSeasons) {
+      navigate(`/play/tv/${id}?season=${season + 1}&episode=1`, { replace: true });
+    }
+  };
 
   useEffect(() => {
     if (!continuityLinked || !movieTitle || !provider) return;
@@ -287,6 +461,29 @@ export function Player() {
             </div>
           )}
 
+          {/* Watch Party Button */}
+          <div style={{ position: 'relative' }}>
+            {isWPActive ? (
+              <button 
+                style={{ ...PILL, backgroundColor: 'rgba(255,59,48,0.15)', color: '#FF3B30', borderColor: 'transparent' }} 
+                onClick={() => wpStore.leaveRoom()}
+              >
+                <LogOut size={16} /> Leave {wpStore.roomId}
+              </button>
+            ) : (
+              <button 
+                style={{ ...PILL, backgroundColor: 'var(--accent)', color: 'white', borderColor: 'transparent' }}
+                onClick={async () => {
+                  await wpStore.createRoom({
+                    tmdbId: Number(id), mediaType, season, episode, server: selectedProviderId, timestamp: progressRef.current
+                  });
+                }}
+              >
+                <Users size={16} /> Create Room
+              </button>
+            )}
+          </div>
+
           {/* Server switcher */}
           <div style={{ position: 'relative' }}>
             <button style={PILL} onClick={() => { setShowProviders(v => !v); setShowSeasons(false); setShowEpisodes(false); }}>
@@ -305,7 +502,13 @@ export function Player() {
                     <button
                       key={p.id}
                       style={ITEM(p.id === selectedProviderId)}
-                      onClick={() => { selectProvider(p.id); setShowProviders(false); }}
+                      onClick={() => {
+                        selectProvider(p.id);
+                        setShowProviders(false);
+                        if (isWPActive && wpStore.isHost) {
+                          wpStore.updateRoomState({ server: p.id });
+                        }
+                      }}
                     >
                       {p.icon ? `${p.icon} ` : ''}{p.name}
                     </button>
@@ -323,6 +526,46 @@ export function Player() {
         style={{ width: '100%', height: '100%', border: 'none' }}
         allowFullScreen
       />
+
+      {/* ── "Next Episode" overlay — last minute of a TV episode ── */}
+      <AnimatePresence>
+        {showNextEp && hasNextEpisode && (
+          <motion.button
+            initial={{ opacity: 0, y: 20, scale: 0.95 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 20, scale: 0.95 }}
+            transition={{ type: 'spring', damping: 20, stiffness: 200 }}
+            whileHover={{ scale: 1.05 }}
+            whileTap={{ scale: 0.95 }}
+            onClick={e => { e.stopPropagation(); gotoNextEpisode(); }}
+            style={{
+              position: 'absolute',
+              bottom: 96,
+              right: 32,
+              zIndex: 20,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              padding: '12px 22px',
+              borderRadius: 24,
+              border: '1px solid rgba(255,255,255,0.25)',
+              background: 'rgba(15, 15, 25, 0.92)',
+              color: 'white',
+              fontSize: 15,
+              fontWeight: 700,
+              cursor: 'pointer',
+              boxShadow: '0 8px 28px rgba(0,0,0,0.6)',
+              WebkitAppRegion: 'no-drag',
+            } as any}
+          >
+            <SkipForward size={18} fill="white" />
+            Next Episode
+            <span style={{ fontWeight: 500, color: 'rgba(255,255,255,0.6)', fontSize: 13 }}>
+              {episode < episodeCount ? `S${season}:E${episode + 1}` : `S${season + 1}:E1`}
+            </span>
+          </motion.button>
+        )}
+      </AnimatePresence>
     </motion.div>
   );
 }

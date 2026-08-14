@@ -55,6 +55,25 @@ const INJECTED_JS = `
     window.addEventListener('message', relay);
     document.addEventListener('message', relay);
 
+    // Add SYNC_COMMAND listener for Watch Party sync
+    window.addEventListener('message', function(e) {
+      try {
+        const data = typeof e.data === 'string' ? JSON.parse(e.data) : e.data;
+        if (data && data.type === 'SYNC_COMMAND') {
+          const vids = document.querySelectorAll('video');
+          vids.forEach(v => {
+            if (data.action === 'seek' && typeof data.time === 'number') {
+              if (Math.abs(v.currentTime - data.time) > 2) v.currentTime = data.time;
+            } else if (data.action === 'play') {
+              v.play();
+            } else if (data.action === 'pause') {
+              v.pause();
+            }
+          });
+        }
+      } catch(_) {}
+    });
+
     // 2. Aggressive Ad/Popup Blocking
     window.open = function() { console.log('Blocked window.open'); return null; };
     window.alert = function() { return true; };
@@ -99,6 +118,25 @@ const INJECTED_JS_MINIMAL = `
     }
     window.addEventListener('message', relay);
     document.addEventListener('message', relay);
+
+    // Add SYNC_COMMAND listener for Watch Party sync
+    window.addEventListener('message', function(e) {
+      try {
+        const data = typeof e.data === 'string' ? JSON.parse(e.data) : e.data;
+        if (data && data.type === 'SYNC_COMMAND') {
+          const vids = document.querySelectorAll('video');
+          vids.forEach(v => {
+            if (data.action === 'seek' && typeof data.time === 'number') {
+              if (Math.abs(v.currentTime - data.time) > 2) v.currentTime = data.time;
+            } else if (data.action === 'play') {
+              v.play();
+            } else if (data.action === 'pause') {
+              v.pause();
+            }
+          });
+        }
+      } catch(_) {}
+    });
   })();
   true;
 `;
@@ -345,17 +383,43 @@ export function VideoPlayer({
       }
 
       if (isHostSeek && wpStore.timestamp > 0) {
-        // Host seeked! Reload player at new position
+        // Host seeked! Inject JS to seek dynamically
+        webViewRef.current?.injectJavaScript(`
+          try {
+            const msg = JSON.stringify({ type: 'SYNC_COMMAND', action: 'seek', time: ${wpStore.timestamp} });
+            window.postMessage(msg, '*');
+            const frames = document.querySelectorAll('iframe');
+            for(let i=0; i<frames.length; i++) {
+              frames[i].contentWindow.postMessage(msg, '*');
+            }
+          } catch(e){}
+          true;
+        `);
         setResumeAt(wpStore.timestamp);
         localProgressRef.current = wpStore.timestamp;
-        lastBumpRef.current = Date.now();
-        bump();
       } else {
         // Normal playback — just track silently, both players stay in sync naturally
         localProgressRef.current = wpStore.timestamp;
       }
     }
   }, [wpStore.season, wpStore.episode, wpStore.server, wpStore.timestamp, wpStore.isPlaying, wpStore.lastUpdatedAt, isWPActive, wpStore.isHost]);
+
+  // Sync Guest play/pause state
+  useEffect(() => {
+    if (isWPActive && !wpStore.isHost) {
+      webViewRef.current?.injectJavaScript(`
+        try {
+          const msg = JSON.stringify({ type: 'SYNC_COMMAND', action: '${wpStore.isPlaying ? 'play' : 'pause'}' });
+          window.postMessage(msg, '*');
+          const frames = document.querySelectorAll('iframe');
+          for(let i=0; i<frames.length; i++) {
+            frames[i].contentWindow.postMessage(msg, '*');
+          }
+        } catch(e){}
+        true;
+      `);
+    }
+  }, [wpStore.isPlaying, isWPActive, wpStore.isHost]);
 
   // When this is anime, fetch whichever ID types the enabled providers need.
   // We inspect ALL enabled providers so switching providers mid-session is instant.
@@ -600,6 +664,25 @@ export function VideoPlayer({
       window.addEventListener('message', relay);
       document.addEventListener('message', relay);
 
+      // Add SYNC_COMMAND listener for Watch Party sync
+      window.addEventListener('message', function(e) {
+        try {
+          const data = typeof e.data === 'string' ? JSON.parse(e.data) : e.data;
+          if (data && data.type === 'SYNC_COMMAND') {
+            const vids = document.querySelectorAll('video');
+            vids.forEach(v => {
+              if (data.action === 'seek' && typeof data.time === 'number') {
+                if (Math.abs(v.currentTime - data.time) > 2) v.currentTime = data.time;
+              } else if (data.action === 'play') {
+                v.play();
+              } else if (data.action === 'pause') {
+                v.pause();
+              }
+            });
+          }
+        } catch(_) {}
+      });
+
       // 2. Aggressive Ad Blocking
       window.open = function() { console.log('Blocked window.open'); return null; };
       window.alert = function() { return true; };
@@ -686,6 +769,7 @@ export function VideoPlayer({
             allowsInlineMediaPlayback
             mediaPlaybackRequiresUserAction={false}
             scrollEnabled={false}
+            injectedJavaScriptForMainFrameOnly={false}
             javaScriptCanOpenWindowsAutomatically={!isAdBlockEnabled}
             setSupportMultipleWindows={false}
             onOpenWindow={(event) => {

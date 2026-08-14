@@ -196,6 +196,20 @@ const firstOtherDeviceName = (devices: LinkedDevice[], myId: string): string | n
   return other ? other.name : null;
 };
 
+/** Skip store writes when nothing the UI shows has changed — the LAN poll
+ *  runs every 2s and a fresh object identity each time would re-render the
+ *  banner continuously. */
+const sameRemote = (a: RemotePlayback | null, b: RemotePlayback): boolean => {
+  if (!a) return false;
+  return (
+    a.deviceId === b.deviceId &&
+    a.tmdbId === b.tmdbId &&
+    a.season === b.season &&
+    a.episode === b.episode &&
+    a.updatedAt === b.updatedAt
+  );
+};
+
 // ─── LAN helpers ────────────────────────────────────────────────────────────
 
 /**
@@ -570,24 +584,24 @@ export const useContinuityStore = create<ContinuityState>()(
             const lanData = await fetchLanStatus(state.lanServerUrl);
             if (lanData && lanData.isPlaying && lanData.activeDeviceId && lanData.activeDeviceId !== state.deviceId) {
               if (isFresh(lanData.updatedAt || 0)) {
-                set({
-                  remotePlaying: {
-                    deviceName: lanData.activeDeviceName || 'Device',
-                    deviceId: lanData.activeDeviceId,
-                    tmdbId: lanData.tmdbId,
-                    mediaType: lanData.mediaType,
-                    title: lanData.title,
-                    thumbnail: lanData.thumbnail,
-                    season: lanData.season,
-                    episode: lanData.episode,
-                    provider: lanData.provider,
-                    providerIndex: lanData.providerIndex,
-                    progress: lanData.progress,
-                    duration: lanData.duration,
-                    updatedAt: lanData.updatedAt,
-                  },
-                  isLanMode: true,
-                });
+                const next: RemotePlayback = {
+                  deviceName: lanData.activeDeviceName || 'Device',
+                  deviceId: lanData.activeDeviceId,
+                  tmdbId: lanData.tmdbId,
+                  mediaType: lanData.mediaType,
+                  title: lanData.title,
+                  thumbnail: lanData.thumbnail,
+                  season: lanData.season,
+                  episode: lanData.episode,
+                  provider: lanData.provider,
+                  providerIndex: lanData.providerIndex,
+                  progress: lanData.progress,
+                  duration: lanData.duration,
+                  updatedAt: lanData.updatedAt,
+                };
+                if (!sameRemote(state.remotePlaying, next)) {
+                  set({ remotePlaying: next, isLanMode: true });
+                }
                 return;
               }
             }
@@ -653,23 +667,24 @@ export const useContinuityStore = create<ContinuityState>()(
 
             if (data.isPlaying && data.activeDeviceId && data.activeDeviceId !== state.deviceId) {
               if (isFresh(data.updatedAt as number || 0)) {
-                set({
-                  remotePlaying: {
-                    deviceName: data.activeDeviceName as string || 'Unknown device',
-                    deviceId: data.activeDeviceId as string,
-                    tmdbId: data.tmdbId as number,
-                    mediaType: data.mediaType as 'movie' | 'tv',
-                    title: data.title as string || '',
-                    thumbnail: data.thumbnail as string || '',
-                    season: data.season as number | undefined,
-                    episode: data.episode as number | undefined,
-                    provider: data.provider as string || '',
-                    providerIndex: data.providerIndex as number | undefined,
-                    progress: data.progress as number || 0,
-                    duration: data.duration as number || 0,
-                    updatedAt: data.updatedAt as number,
-                  },
-                });
+                const next: RemotePlayback = {
+                  deviceName: data.activeDeviceName as string || 'Unknown device',
+                  deviceId: data.activeDeviceId as string,
+                  tmdbId: data.tmdbId as number,
+                  mediaType: data.mediaType as 'movie' | 'tv',
+                  title: data.title as string || '',
+                  thumbnail: data.thumbnail as string || '',
+                  season: data.season as number | undefined,
+                  episode: data.episode as number | undefined,
+                  provider: data.provider as string || '',
+                  providerIndex: data.providerIndex as number | undefined,
+                  progress: data.progress as number || 0,
+                  duration: data.duration as number || 0,
+                  updatedAt: data.updatedAt as number,
+                };
+                if (!sameRemote(state.remotePlaying, next)) {
+                  set({ remotePlaying: next });
+                }
               } else {
                 if (state.remotePlaying) set({ remotePlaying: null });
               }

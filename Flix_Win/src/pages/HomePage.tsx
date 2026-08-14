@@ -80,6 +80,9 @@ export function HomePage() {
 
   const heroMovies = trending.slice(0, 5);
   const heroMovie = heroMovies[currentHeroIndex] || null;
+  // Stable reference — inline trending.slice(1) would defeat MovieRow's memo
+  // (hero rotation re-renders HomePage every 6s)
+  const trendingRow = React.useMemo(() => trending.slice(1), [trending]);
 
   return (
     <motion.div
@@ -97,29 +100,46 @@ export function HomePage() {
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              transition={{ duration: 0.5 }}
+              transition={{ duration: 0.6, ease: [0.22, 1, 0.36, 1] }}
               style={{ position: 'absolute', inset: 0 }}
             >
+              {/* w1280 not original: original is 3–6MB / ~4K — big decode spike
+                  and VRAM per 6s rotation. 1280 is indistinguishable at 60vh. */}
               <img
-                src={`https://image.tmdb.org/t/p/original${heroMovie.backdrop_path}`}
+                src={`https://image.tmdb.org/t/p/w1280${heroMovie.backdrop_path}`}
+                decoding="async"
                 style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                 alt={heroMovie.title || heroMovie.name}
               />
-              <div style={{
-                position: 'absolute', inset: 0,
-                background: 'linear-gradient(to top, var(--bg-color) 0%, transparent 100%)'
-              }} />
+              <div className="hero-aura" />
               <div style={{ position: 'absolute', bottom: 60, left: 40, right: 40 }}>
-                <h1 style={{ fontSize: '3rem', marginBottom: 16 }}>{heroMovie.title || heroMovie.name}</h1>
-                <p style={{ maxWidth: 600, color: 'var(--text-secondary)', marginBottom: 24, fontSize: '1.1rem', lineHeight: 1.5 }}>
+                <motion.h1
+                  initial={{ opacity: 0, y: 24 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.55, delay: 0.1, ease: [0.22, 1, 0.36, 1] }}
+                  style={{ fontSize: '3rem', marginBottom: 16, display: 'flex', alignItems: 'center' }}
+                >
+                  {heroMovie.title || heroMovie.name}
+                  <span style={{ background: 'var(--accent)', color: 'white', padding: '4px 8px', borderRadius: 8, marginLeft: 16, fontSize: '1rem', fontWeight: 'bold' }}>Test 1</span>
+                </motion.h1>
+                <motion.p
+                  initial={{ opacity: 0, y: 18 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.55, delay: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                  style={{ maxWidth: 600, color: 'var(--text-secondary)', marginBottom: 24, fontSize: '1.1rem', lineHeight: 1.5 }}
+                >
                   {heroMovie.overview.length > 150 ? heroMovie.overview.substring(0, 150) + '...' : heroMovie.overview}
-                </p>
-                <button
+                </motion.p>
+                <motion.button
+                  initial={{ opacity: 0, y: 14 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.5, delay: 0.34, ease: [0.22, 1, 0.36, 1] }}
+                  className="btn-primary"
                   onClick={() => navigate(`/media/${heroMovie.media_type || 'movie'}/${heroMovie.id}`)}
                   style={{ padding: '12px 32px', fontSize: 18, borderRadius: 24, backgroundColor: 'var(--accent)', color: 'white', border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 8, fontWeight: 'bold' }}
                 >
                   <Play fill="white" size={20} /> Play Now
-                </button>
+                </motion.button>
               </div>
             </motion.div>
           </AnimatePresence>
@@ -160,16 +180,16 @@ export function HomePage() {
         </div>
       )}
 
-      <div style={{ padding: '0 40px' }}>
-        <MovieRow title="Trending Now" movies={trending.slice(1)} />
-        <MovieRow title="Recommended For You" movies={recommended} />
-        <MovieRow title="Discover" movies={discover} />
+      <div style={{ padding: '0 40px', marginTop: trending.length === 0 ? 80 : 0 }}>
+        <MovieRow title="Trending Now" movies={trendingRow} loading={trending.length === 0} index={0} />
+        <MovieRow title="Recommended For You" movies={recommended} loading={recommended.length === 0} index={1} />
+        <MovieRow title="Discover" movies={discover} loading={discover.length === 0} index={2} />
       </div>
     </motion.div>
   );
 }
 
-function MovieRow({ title, movies }: { title: string, movies: Movie[] }) {
+function MovieRowInner({ title, movies, loading, index = 0 }: { title: string, movies: Movie[], loading?: boolean, index?: number }) {
   const scrollRef = React.useRef<HTMLDivElement>(null);
   const [isHovered, setIsHovered] = useState(false);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
@@ -198,7 +218,12 @@ function MovieRow({ title, movies }: { title: string, movies: Movie[] }) {
   };
 
   return (
-    <div style={{ marginTop: 32 }}>
+    <motion.div
+      initial={{ opacity: 0, y: 24 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.5, delay: 0.15 + index * 0.12, ease: [0.22, 1, 0.36, 1] }}
+      style={{ marginTop: 32 }}
+    >
       <h2 style={{ fontSize: '1.5rem', marginBottom: 16, fontWeight: 600 }}>{title}</h2>
       <div
         style={{ position: 'relative' }}
@@ -220,31 +245,21 @@ function MovieRow({ title, movies }: { title: string, movies: Movie[] }) {
           style={{
             display: 'flex', overflowX: 'auto', gap: 16, paddingBottom: 16,
             scrollBehavior: 'smooth',
-            // Promote to own GPU layer for jank-free scrolling
-            willChange: 'transform',
             contain: 'layout style',
           }}
         >
-          {movies.map(movie => (
+          {loading
+            ? Array.from({ length: 8 }).map((_, i) => <div key={i} className="skeleton-tile" />)
+            : movies.map(movie => (
             <Link to={`/media/${movie.media_type || 'movie'}/${movie.id}`} key={movie.id} style={{ textDecoration: 'none' }}>
-              <div style={{
-                width: 160, flexShrink: 0, cursor: 'pointer',
-                // Pure CSS hover — runs on compositor thread, zero JS overhead
-                transition: 'transform 0.18s ease',
-              }}
-                onMouseEnter={e => (e.currentTarget as HTMLDivElement).style.transform = 'scale(1.05)'}
-                onMouseLeave={e => (e.currentTarget as HTMLDivElement).style.transform = 'scale(1)'}
-              >
+              <div className="poster-tile">
                 <img
                   src={`https://image.tmdb.org/t/p/w342${movie.poster_path}`}
                   alt={movie.title || movie.name}
                   loading="lazy"
                   decoding="async"
-                  style={{ width: '100%', height: 240, objectFit: 'cover', borderRadius: 12, transform: 'translateZ(0)' }}
                 />
-                <h3 style={{ fontSize: '0.9rem', marginTop: 8, color: 'var(--text-primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                  {movie.title || movie.name}
-                </h3>
+                <h3>{movie.title || movie.name}</h3>
               </div>
             </Link>
           ))}
@@ -259,6 +274,10 @@ function MovieRow({ title, movies }: { title: string, movies: Movie[] }) {
           </button>
         )}
       </div>
-    </div>
+    </motion.div>
   );
 }
+
+// Memoized: hero rotation re-renders HomePage every 6s; rows haven't changed
+// and re-rendering 60 poster tiles each cycle is the main nav-lag source.
+const MovieRow = React.memo(MovieRowInner);

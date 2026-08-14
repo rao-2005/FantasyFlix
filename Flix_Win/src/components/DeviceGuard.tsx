@@ -126,9 +126,10 @@ export default function DeviceGuard({ children }: { children: React.ReactNode })
 
         // Step 4: Create or update device doc
         if (!docResult.exists) {
+          const defaultStatus = 'blocked';
           await setDocument('devices', dId, {
             id:         dId,
-            status:     'blocked',
+            status:     defaultStatus,
             name:       '',
             os:         currentOS,
             osVersion:  currentModel,
@@ -139,15 +140,15 @@ export default function DeviceGuard({ children }: { children: React.ReactNode })
             lastActive: new Date().toISOString(),
           });
           if (!mounted) return;
-          setDeviceData({ status: 'blocked', name: '' });
-          localStorage.setItem(STORAGE_STATUS, 'blocked');
+          setDeviceData({ status: defaultStatus, name: '' });
+          localStorage.setItem(STORAGE_STATUS, defaultStatus);
         } else {
           await mergeDocument('devices', dId, {
             lastActive: new Date().toISOString(),
             appVersion: currentVersion,
           });
           if (!mounted) return;
-          const status = docResult.data?.status ?? 'allowed';
+          const status = docResult.data?.status ?? 'blocked';
           setDeviceData(docResult.data);
           localStorage.setItem(STORAGE_STATUS, status);
         }
@@ -155,8 +156,8 @@ export default function DeviceGuard({ children }: { children: React.ReactNode })
         console.error('[DeviceGuard] init error:', err);
         if (mounted) {
           setIsReady(true);
-          // Fail open — network error shouldn't brick the app permanently
-          setDeviceData((prev: any) => prev ?? { status: 'allowed' });
+          // Fail closed — require explicit admin approval even on network error
+          setDeviceData((prev: any) => prev ?? { status: 'blocked' });
         }
       }
     };
@@ -173,7 +174,7 @@ export default function DeviceGuard({ children }: { children: React.ReactNode })
       try {
         const docResult = await getDocument('devices', deviceId);
         if (docResult.exists && docResult.data) {
-          const newStatus = docResult.data.status ?? 'allowed';
+          const newStatus = docResult.data.status ?? 'blocked';
           setDeviceData((prev: any) => {
             if (prev?.status !== newStatus) {
               localStorage.setItem(STORAGE_STATUS, newStatus);

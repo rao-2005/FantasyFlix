@@ -1,13 +1,20 @@
 {
   "name": "flix-win",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.0.18",
+  "description": "FantasyFlix Desktop",
+  "author": "rao-2005",
   "main": "dist-electron/main.js",
   "scripts": {
     "dev": "vite",
     "build": "vite build && electron-builder",
+    "build:web": "vite build",
     "build:win": "vite build && electron-builder --win --x64",
-    "preview": "vite preview"
+    "build:win:publish": "vite build && electron-builder --win --x64 --publish always && node scripts/fix-portable-update.js",
+    "build:mac": "vite build && electron-builder --mac",
+    "build:mac:publish": "vite build && electron-builder --mac --publish always",
+    "preview": "vite preview",
+    "fix-portable-update": "node scripts/fix-portable-update.js"
   },
   "dependencies": {
     "@cliqz/adblocker-electron": "^1.34.0",
@@ -15,7 +22,6 @@
     "axios": "^1.6.0",
     "cross-fetch": "^4.1.0",
     "electron-log": "^5.4.4",
-    "electron-updater": "^6.1.7",
     "framer-motion": "^10.16.4",
     "lucide-react": "^0.292.0",
     "react": "^18.2.0",
@@ -76,18 +82,24 @@
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "deleteAppDataOnUninstall": true,
-      "artifactName": "FantasyFlix Setup ${version}.exe"
+      "artifactName": "FantasyFlix Setup ${version}.exe",
+      "uninstallDisplayName": "FantasyFlix",
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "FantasyFlix"
     },
     "mac": {
       "target": [
-        "dmg"
+        "dmg",
+        "zip"
       ]
     },
     "publish": [
       {
         "provider": "github",
         "owner": "rao-2005",
-        "repo": "fantasyflix"
+        "repo": "fantasyflix",
+        "releaseType": "release"
       }
     ]
   }

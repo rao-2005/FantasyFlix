@@ -7,7 +7,7 @@
 
 import { AnimatePresence, motion } from 'framer-motion';
 import { MonitorSmartphone, Play, X } from 'lucide-react';
-import React, { useEffect, useCallback } from 'react';
+import { useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useContinuityStore } from '../store/continuityStore';
 
@@ -76,10 +76,10 @@ export function ContinuityBanner() {
     <AnimatePresence>
       {show && remotePlaying && (
         <motion.div
-          initial={{ y: 100, opacity: 0, scale: 0.95 }}
-          animate={{ y: 0, opacity: 1, scale: 1 }}
-          exit={{ y: 100, opacity: 0, scale: 0.95 }}
-          transition={{ type: 'spring', damping: 20, stiffness: 180 }}
+          initial={{ y: 100, opacity: 0 }}
+          animate={{ y: 0, opacity: 1 }}
+          exit={{ y: 100, opacity: 0 }}
+          transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
           style={{
             position: 'fixed',
             bottom: 24,
@@ -88,12 +88,14 @@ export function ContinuityBanner() {
             zIndex: 9999,
             maxWidth: 480,
             margin: '0 auto',
+            // Own compositor layer — transform-only animation, no repaint
+            willChange: 'transform, opacity',
           }}
         >
           <div style={{
-            background: 'rgba(15, 15, 25, 0.92)',
-            backdropFilter: 'blur(24px)',
-            WebkitBackdropFilter: 'blur(24px)',
+            // Solid surface: backdrop-filter on an animated fixed element
+            // forces a full-screen blur repaint every frame (major jank)
+            background: 'rgba(17, 15, 26, 0.98)',
             borderRadius: 16,
             border: '1px solid rgba(255,255,255,0.1)',
             overflow: 'hidden',
