@@ -31,11 +31,8 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const { request } = event;
 
-  // ── Player Proxy ──
-  // URLs like /proxy-player?url=<encodedEmbedUrl> are intercepted here.
-  // We fetch the provider's page, inject our ad-blocking script, and serve
-  // the result as same-origin HTML. This makes the iframe behave like the
-  // native app's WebView with injectedJavaScript.
+  // ── Proxy API ──
+  // Used to proxy API requests to bypass CORS if needed.
   const url = new URL(request.url);
   
   if (url.pathname === '/proxy-api') {

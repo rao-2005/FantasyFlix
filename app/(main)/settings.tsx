@@ -372,6 +372,31 @@ export default function MySpaceScreen() {
               })}
             </ScrollView>
 
+            {/* ── Downloads Section ── */}
+            <Text style={[styles.sectionTitle, { color: theme.colors.textSecondary, marginTop: 40, fontFamily: theme.typography.fontFamily.bodyBold }]}>
+              DOWNLOADS
+            </Text>
+            <TouchableOpacity
+              onPress={() => router.push('/downloads')}
+              activeOpacity={0.7}
+              style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }]}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                <View style={[styles.linkDevicesIcon, { backgroundColor: theme.colors.primary + '20' }]}>
+                  <Ionicons name="cloud-download-outline" size={20} color={theme.colors.primary} />
+                </View>
+                <View>
+                  <Text style={[styles.label, { color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.bodyBold, fontSize: 15 }]}>
+                    My Downloads
+                  </Text>
+                  <Text style={[styles.value, { color: theme.colors.textSecondary, fontFamily: theme.typography.fontFamily.body, fontSize: 12 }]}>
+                    Saved movies &amp; episodes for offline viewing
+                  </Text>
+                </View>
+              </View>
+              <Ionicons name="chevron-forward" size={20} color={theme.colors.textMuted} />
+            </TouchableOpacity>
+
             {/* ── Link Devices Section ── */}
             <Text style={[styles.sectionTitle, { color: theme.colors.textSecondary, marginTop: 40, fontFamily: theme.typography.fontFamily.bodyBold }]}>
               LINK DEVICES

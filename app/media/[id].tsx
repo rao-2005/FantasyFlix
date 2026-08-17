@@ -4,7 +4,7 @@ import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import React, { useEffect, useState, useRef } from 'react';
+import React, { useEffect, useState, useRef, useMemo } from 'react';
 import {
   Dimensions,
   Platform,
@@ -13,7 +13,9 @@ import {
   Text,
   TouchableOpacity,
   View,
+  Alert,
 } from 'react-native';
+import Svg, { Circle } from 'react-native-svg';
 import Animated, {
   FadeInDown,
   FadeInUp,
@@ -33,6 +35,8 @@ import { Skeleton } from '../../components/ui/Skeleton';
 import { Theme } from '../../constants/theme';
 import { useTheme } from '../../constants/ThemeContext';
 import { useAppStore } from '../../store/appStore';
+import { useDownloadStore, buildDownloadKey, DownloadItem } from '../../store/downloadStore';
+import { startDownload } from '../../store/downloadService';
 
 const { width } = Dimensions.get('window');
 const AnimatedExpoImage = Animated.createAnimatedComponent(Image);
@@ -105,7 +109,7 @@ export default function MediaDetailsScreen() {
     } else if (router.canGoBack()) {
       router.back();
     } else {
-      router.replace('/(main)/');
+      router.replace('/(main)/' as any);
     }
   };
   const theme         = useTheme();
@@ -119,6 +123,18 @@ export default function MediaDetailsScreen() {
 
   const isFavorite     = useAppStore(state => state.isFavorite(Number(id)));
   const toggleFavorite = useAppStore(state => state.toggleFavorite);
+
+  const hasDownload = useDownloadStore(state => state.hasDownload);
+  const downloads = useDownloadStore(state => state.downloads);
+
+  // Track download state for the current media
+  const downloadKey = useMemo(() => {
+    if (!movie) return '';
+    return buildDownloadKey({ tmdbId: movie.id, mediaType: type as 'movie' | 'tv', season, episode });
+  }, [movie?.id, type, season, episode]);
+  const currentDownload: DownloadItem | undefined = downloads.find(d => d.key === downloadKey);
+  const dlStatus = currentDownload?.status;
+  const dlProgress = currentDownload?.progress ?? 0;
 
   const heartScale      = useSharedValue(1);
   const heartTranslateX = useSharedValue(0);
@@ -209,6 +225,35 @@ export default function MediaDetailsScreen() {
       );
     }
     if (movie) toggleFavorite(movie);
+  };
+
+  const handleDownload = () => {
+    if (!movie) return;
+    const key = buildDownloadKey({ tmdbId: movie.id, mediaType: type as 'movie' | 'tv', season, episode });
+    // If already downloading or completed, don't start again
+    if (dlStatus === 'downloading') {
+      Alert.alert('Downloading', 'This is already being downloaded. Check progress on the icon.');
+      return;
+    }
+    if (dlStatus === 'completed' && currentDownload?.localUri) {
+      Alert.alert('Already Downloaded', 'This item has been downloaded. Check your downloads page.');
+      return;
+    }
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    // Fire-and-forget — the download runs in the background even if the user
+    // navigates away from this screen. Errors are silently handled by the store.
+    startDownload({
+      tmdbId: movie.id,
+      mediaType: type as 'movie' | 'tv',
+      title: movie.title || movie.name,
+      posterPath: movie.poster_path,
+      season: type === 'tv' ? season : undefined,
+      episode: type === 'tv' ? episode : undefined,
+      imdbId: movie.imdb_id || movie.external_ids?.imdb_id,
+    }).catch(() => {
+      // Error is already written to the store; no alert needed since user
+      // may have navigated away by now.
+    });
   };
 
   // ─── Loading skeleton ────────────────────────────────────────────────────
@@ -313,20 +358,57 @@ export default function MediaDetailsScreen() {
           <Ionicons name="chevron-back" size={24} color="#FFF" />
         </TouchableOpacity>
 
-        <TouchableOpacity style={styles.iconButton} onPress={handleFavorite}>
-          <BlurView
-            intensity={Platform.OS === 'ios' ? 50 : 120}
-            tint="dark"
-            style={StyleSheet.absoluteFill}
-          />
-          <Animated.View style={heartStyle}>
-            <Ionicons
-              name={isFavorite ? 'heart' : 'heart-outline'}
-              size={24}
-              color={isFavorite ? theme.colors.accent : '#FFF'}
+        <View style={{ flexDirection: 'row', gap: 12 }}>
+          <TouchableOpacity style={styles.iconButton} onPress={handleDownload}>
+            <BlurView
+              intensity={Platform.OS === 'ios' ? 50 : 120}
+              tint="dark"
+              style={StyleSheet.absoluteFill}
             />
-          </Animated.View>
-        </TouchableOpacity>
+            {/* Progress ring when downloading */}
+            {dlStatus === 'downloading' && (
+              <Svg width={40} height={40} style={{ position: 'absolute' }}>
+                <Circle
+                  cx={20} cy={20} r={16}
+                  stroke="rgba(255,255,255,0.2)"
+                  strokeWidth={2.5}
+                  fill="none"
+                />
+                <Circle
+                  cx={20} cy={20} r={16}
+                  stroke={theme.colors.accent}
+                  strokeWidth={2.5}
+                  fill="none"
+                  strokeDasharray={`${2 * Math.PI * 16}`}
+                  strokeDashoffset={`${2 * Math.PI * 16 * (1 - dlProgress)}`}
+                  strokeLinecap="round"
+                  rotation="-90"
+                  origin="20,20"
+                />
+              </Svg>
+            )}
+            <Ionicons
+              name={dlStatus === 'completed' ? 'checkmark-circle' : dlStatus === 'error' ? 'alert-circle' : 'cloud-download-outline'}
+              size={22}
+              color={dlStatus === 'completed' ? '#34C759' : dlStatus === 'error' ? '#FF3B30' : '#FFF'}
+            />
+          </TouchableOpacity>
+
+          <TouchableOpacity style={styles.iconButton} onPress={handleFavorite}>
+            <BlurView
+              intensity={Platform.OS === 'ios' ? 50 : 120}
+              tint="dark"
+              style={StyleSheet.absoluteFill}
+            />
+            <Animated.View style={heartStyle}>
+              <Ionicons
+                name={isFavorite ? 'heart' : 'heart-outline'}
+                size={24}
+                color={isFavorite ? theme.colors.accent : '#FFF'}
+              />
+            </Animated.View>
+          </TouchableOpacity>
+        </View>
       </Animated.View>
 
       {/* ── Scrollable content ── */}
@@ -363,9 +445,10 @@ export default function MediaDetailsScreen() {
                 source={{ uri: getImageUrl(movie.poster_path, 'w500') ?? undefined }}
                 style={{ width: width * 0.55, height: width * 0.8, borderRadius: 20 }}
                 contentFit="cover"
+                // @ts-ignore
                 sharedTransitionTag={`poster-${id}`}
               />
-              <Text style={{ color: theme.colors.textPrimary, fontSize: 28, fontWeight: '900', fontFamily: theme.typography.fontFamily.heavy, textAlign: 'center', marginTop: 24, letterSpacing: 0.5 }}>
+              <Text style={{ color: theme.colors.textPrimary, fontSize: 28, fontWeight: '900', fontFamily: theme.typography.fontFamily.bodyHeavy || theme.typography.fontFamily.hero, textAlign: 'center', marginTop: 24, letterSpacing: 0.5 }}>
                 {movie.title || movie.name}
               </Text>
             </View>

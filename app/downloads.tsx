@@ -32,11 +32,13 @@ export default function DownloadsScreen() {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     if (item.status === 'completed' && item.localUri) {
       router.push({
-        pathname: '/offlinePlayer',
-        params: { uri: item.localUri, title: item.title }
+        pathname: '/local-player',
+        params: { filePath: item.localUri, title: item.title }
       } as any);
     } else if (item.status === 'downloading') {
       Alert.alert('Downloading', 'Please wait for the download to finish.');
+    } else if (item.status === 'error') {
+      Alert.alert('Download Failed', 'This download failed. You can remove it and try again.');
     } else {
       router.push({
         pathname: `/media/${item.tmdbId}` as any,
@@ -53,11 +55,22 @@ export default function DownloadsScreen() {
 
   const handleDelete = useCallback((key: string) => {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
-    Alert.alert('Remove Download', 'Remove this item from your downloads list?', [
+    Alert.alert('Remove Download', 'Remove this item and delete the file from your device?', [
       { text: 'Cancel', style: 'cancel' },
-      { text: 'Remove', style: 'destructive', onPress: () => removeDownload(key) },
+      { text: 'Remove', style: 'destructive', onPress: async () => {
+        // Delete local file if it exists
+        const item = downloads.find(d => d.key === key);
+        if (item?.localUri) {
+          try {
+            const FileSystem = require('expo-file-system/legacy');
+            const info = await FileSystem.getInfoAsync(item.localUri);
+            if (info.exists) await FileSystem.deleteAsync(item.localUri, { idempotent: true });
+          } catch (e) { /* ignore cleanup errors */ }
+        }
+        removeDownload(key);
+      }},
     ]);
-  }, [removeDownload]);
+  }, [removeDownload, downloads]);
 
   const handleClearAll = useCallback(() => {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});

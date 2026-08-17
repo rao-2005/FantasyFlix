@@ -23,6 +23,7 @@ import { useAppStore } from '../store/appStore';
 import { useUpdateStore } from '../store/updateStore';
 import { useThemeTransitionStore } from '../store/themeTransitionStore';
 import { ContinuityBanner } from '../components/ui/ContinuityBanner';
+import StreamSnifferRoot from '../components/StreamSnifferRoot';
 
 // Keep the splash screen visible while we fetch resources
 SplashScreen.preventAutoHideAsync();
@@ -130,6 +131,7 @@ function InnerRootLayout() {
               </Stack>
               <UpdateModal />
               <ContinuityBanner />
+              <StreamSnifferRoot />
 
               {/* Global Smooth Theme Transition Overlay */}
               <Animated.View

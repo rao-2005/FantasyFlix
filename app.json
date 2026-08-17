@@ -55,7 +55,9 @@
           }
         }
       ],
-      "expo-updates"
+      "expo-updates",
+      "expo-video",
+      "react-native-vlc-media-player"
     ],
     "experiments": {
       "typedRoutes": true,

@@ -283,11 +283,7 @@ export function VideoPlayer({
   // Route through our Service Worker proxy — this fetches the provider's HTML,
   // injects ad-blocking JS (same as native app), and serves it same-origin.
   const embedUrl = useMemo(() => {
-    if (!rawEmbedUrl) return '';
-    if (navigator.serviceWorker?.controller) {
-      return `/proxy-player?url=${encodeURIComponent(rawEmbedUrl)}`;
-    }
-    return rawEmbedUrl;
+    return rawEmbedUrl || '';
   }, [rawEmbedUrl]);
 
   // Season / episode options
