@@ -7,7 +7,7 @@
  *    same-origin content so the iframe works like a native WebView.
  */
 
-const CACHE_NAME = 'fantasyflix-v3';
+const CACHE_NAME = 'fantasyflix-v4';
 const SHELL_ASSETS = ['/', '/index.html'];
 // ─── Install ─────────────────────────────────────────────────────────────────
 self.addEventListener('install', (event) => {
