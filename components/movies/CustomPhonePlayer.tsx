@@ -67,8 +67,8 @@ const PLAYER_HTML = `
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
-    html, body { width: 100%; height: 100%; background: #000; overflow: hidden; }
-    video { width: 100%; height: 100%; object-fit: contain; background: #000; }
+    html, body { width: 100%; height: 100%; margin: 0; padding: 0; background: #000; overflow: hidden; }
+    #video { width: 100%; height: 100%; object-fit: contain; background: #000; display: block; }
   </style>
   <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.15/dist/hls.min.js"></script>
 </head>
@@ -79,6 +79,7 @@ const PLAYER_HTML = `
       var video = document.getElementById('video');
       var hls = null;
       var activeUrl = '';
+      var netRetries = 0;
       var post = function(msg) {
         if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
           window.ReactNativeWebView.postMessage(JSON.stringify(msg));
@@ -86,9 +87,21 @@ const PLAYER_HTML = `
       };
 
       function initPlayer(url, startTime, autoPlay) {
+        if (activeUrl === url && hls) {
+          // Same stream already loaded, do not re-initialize
+          if (startTime && Math.abs(video.currentTime - startTime) > 2) {
+            video.currentTime = startTime;
+          }
+          if (autoPlay && video.paused) {
+            video.play().catch(function(){});
+          }
+          return;
+        }
+
         activeUrl = url;
+        netRetries = 0;
         if (hls) {
-          hls.destroy();
+          try { hls.destroy(); } catch(e){}
           hls = null;
         }
 
@@ -97,10 +110,10 @@ const PLAYER_HTML = `
             enableWorker: true,
             lowLatencyMode: false,
             backBufferLength: 60,
-            fragLoadingMaxRetry: 4,
-            manifestLoadingMaxRetry: 4,
-            levelLoadingMaxRetry: 4,
-            xhrSetup: function(xhr) {
+            fragLoadingMaxRetry: 5,
+            manifestLoadingMaxRetry: 5,
+            levelLoadingMaxRetry: 5,
+            xhrSetup: function(xhr, url) {
               xhr.withCredentials = false;
             }
           });
@@ -109,7 +122,8 @@ const PLAYER_HTML = `
           hls.attachMedia(video);
 
           hls.on(Hls.Events.MANIFEST_PARSED, function(event, data) {
-            var levels = data.levels.map(function(lvl, idx) {
+            netRetries = 0;
+            var levels = (data.levels || []).map(function(lvl, idx) {
               return { height: lvl.height, level: idx };
             });
             post({ type: 'MANIFEST_PARSED', levels: levels });
@@ -129,16 +143,24 @@ const PLAYER_HTML = `
           });
 
           hls.on(Hls.Events.ERROR, function(event, data) {
+            post({ type: 'HLS_EVENT', details: data.details, fatal: !!data.fatal, errType: data.type });
             if (data.fatal) {
               switch (data.type) {
                 case Hls.ErrorTypes.NETWORK_ERROR:
-                  post({ type: 'FATAL_NETWORK_ERROR' });
+                  if (netRetries < 2) {
+                    netRetries++;
+                    hls.startLoad();
+                  } else {
+                    netRetries = 0;
+                    try { hls.destroy(); } catch(e){}
+                    post({ type: 'FATAL_NETWORK_ERROR', details: data.details });
+                  }
                   break;
                 case Hls.ErrorTypes.MEDIA_ERROR:
                   hls.recoverMediaError();
                   break;
                 default:
-                  hls.destroy();
+                  try { hls.destroy(); } catch(e){}
                   post({ type: 'FATAL_ERROR', details: data.details });
                   break;
               }
@@ -157,7 +179,7 @@ const PLAYER_HTML = `
                 post({ type: 'PLAY_ERROR', message: e.message });
               });
             }
-          });
+          }, { once: true });
         }
       }
 
@@ -191,6 +213,17 @@ const PLAYER_HTML = `
           if (typeof time === 'number' && !isNaN(time)) {
             video.currentTime = time;
           }
+        },
+        destroy: function() {
+          if (hls) {
+            try { hls.destroy(); } catch(e){}
+            hls = null;
+          }
+          try {
+            video.pause();
+            video.removeAttribute('src');
+            video.load();
+          } catch(e){}
         },
         setRate: function(rate) { video.playbackRate = rate; },
         setLevel: function(level) {
@@ -242,6 +275,11 @@ export function CustomPhonePlayer({
   const activeStreamUrl = streamUrls[currentMirrorIndex] || streamUrls[0] || '';
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
+  const currentTimeRef = useRef(0);
+  useEffect(() => {
+    currentTimeRef.current = currentTime;
+  }, [currentTime]);
+
   const [duration, setDuration] = useState(0);
   const [buffered, setBuffered] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
@@ -265,26 +303,31 @@ export function CustomPhonePlayer({
   const [subtitleSearch, setSubtitleSearch] = useState('');
 
   // Drawers / Bottom Sheets
-  const [showSettingsSheet, setShowSettingsSheet] = useState(false);
   const [showSubtitlesSheet, setShowSubtitlesSheet] = useState(false);
-  const [activeSettingsTab, setActiveSettingsTab] = useState<'speed' | 'quality' | 'mirror'>('mirror');
+  const [showSettingsSheet, setShowSettingsSheet] = useState(false);
+  const [activeSettingsTab, setActiveSettingsTab] = useState<'speed' | 'quality' | 'mirror'>('speed');
 
-  // Mirror Stall & Auto-failover Timer
+  // Stalling detection timer
   const mirrorStallTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const resetControlsTimer = useCallback(() => {
-    if (controlsTimeoutRef.current) clearTimeout(controlsTimeoutRef.current);
-    setShowControls(true);
-    controlsTimeoutRef.current = setTimeout(() => {
-      setShowControls(false);
-    }, 3800);
-  }, []);
-
+  // Autohide controls after 4.2s of inactivity
   const clearControlsTimer = useCallback(() => {
     if (controlsTimeoutRef.current) clearTimeout(controlsTimeoutRef.current);
   }, []);
 
-  // Fullscreen orientation toggle
+  const resetControlsTimer = useCallback(() => {
+    clearControlsTimer();
+    controlsTimeoutRef.current = setTimeout(() => {
+      setShowControls(false);
+    }, 4200);
+  }, [clearControlsTimer]);
+
+  useEffect(() => {
+    resetControlsTimer();
+    return () => clearControlsTimer();
+  }, [resetControlsTimer, clearControlsTimer]);
+
+  // Handle Fullscreen toggle
   const toggleFullscreen = useCallback(async () => {
     const next = !isFullscreen;
     setIsFullscreen(next);
@@ -352,6 +395,10 @@ export function CustomPhonePlayer({
       onMirrorChange?.(next);
     } else {
       console.warn('[CustomPhonePlayer] All stream mirrors failed on VaPlayer');
+      webViewRef.current?.injectJavaScript(`
+        if (window.__player) window.__player.destroy();
+        true;
+      `);
       setIsLoading(false);
       setErrorMessage('All stream mirrors failed for this title.');
       onAllMirrorsFailed?.();
@@ -365,23 +412,37 @@ export function CustomPhonePlayer({
     setIsLoading(true);
     setErrorMessage(null);
 
-    // 9s stall guard for dead/hanging CDN links
+    // 14s stall guard for dead/hanging CDN links
     if (mirrorStallTimerRef.current) clearTimeout(mirrorStallTimerRef.current);
     mirrorStallTimerRef.current = setTimeout(() => {
-      console.warn('[CustomPhonePlayer] Stream load stall timeout (9s)');
+      console.warn('[CustomPhonePlayer] Stream load stall timeout (14s)');
       failoverToNextMirror();
-    }, 9000);
+    }, 14000);
 
-    const startT = currentTime > 0 ? currentTime : initialTime;
+    const startT = currentTimeRef.current > 0 ? currentTimeRef.current : initialTime;
     webViewRef.current?.injectJavaScript(`
       window.__player?.load('${activeStreamUrl}', ${startT}, ${autoPlay});
       true;
     `);
-  }, [activeStreamUrl, currentTime, initialTime, autoPlay, failoverToNextMirror]);
+  }, [activeStreamUrl, initialTime, autoPlay, failoverToNextMirror]);
 
   useEffect(() => {
     loadActiveStream();
-  }, [activeStreamUrl, loadActiveStream]);
+  }, [activeStreamUrl]);
+
+  // Clean up player on unmount
+  useEffect(() => {
+    return () => {
+      if (mirrorStallTimerRef.current) clearTimeout(mirrorStallTimerRef.current);
+      webViewRef.current?.injectJavaScript(`
+        if (window.__player) {
+          window.__player.pause();
+          window.__player.destroy();
+        }
+        true;
+      `);
+    };
+  }, []);
 
   // Subtitle auto-select first English track
   useEffect(() => {
@@ -494,6 +555,7 @@ export function CustomPhonePlayer({
           break;
         case 'FATAL_NETWORK_ERROR':
         case 'FATAL_ERROR':
+          console.warn('[CustomPhonePlayer] Fatal error from player engine:', data.details);
           failoverToNextMirror();
           break;
       }
@@ -577,19 +639,22 @@ export function CustomPhonePlayer({
     >
       <StatusBar hidden={isFullscreen} />
 
-      {/* Hidden WebView Video Engine */}
+      {/* WebView Video Engine */}
       <WebView
         ref={webViewRef}
-        source={{ html: PLAYER_HTML }}
+        source={{ html: PLAYER_HTML, baseUrl: 'https://nextgencloudfabric.com' }}
         style={styles.videoEngine}
         allowsInlineMediaPlayback={true}
         mediaPlaybackRequiresUserAction={false}
+        allowsFullscreenVideo={false}
         scrollEnabled={false}
         bounces={false}
         onMessage={handleMessage}
         originWhitelist={['*']}
         javaScriptEnabled={true}
         domStorageEnabled={true}
+        androidLayerType="hardware"
+        androidHardwareAccelerationDisabled={false}
       />
 
       {/* Double-tap Seek Zones (Transparent Overlays) */}
