@@ -42,10 +42,24 @@ const vaplayerAPI = {
     ipcRenderer.invoke('vaplayer:fetch-subtitle', url),
 }
 
+const streamAPI = {
+  extractStream: (params: {
+    providerId?: string;
+    tmdbId: number;
+    type: 'movie' | 'tv';
+    season?: number;
+    episode?: number;
+    embedUrl?: string;
+  }) => ipcRenderer.invoke('stream:get', params),
+  fetchSubtitle: (url: string) =>
+    ipcRenderer.invoke('stream:fetch-subtitle', url),
+}
+
 ;(window as any).electronAPI = {
   ...((window as any).electronAPI || {}),
   updates: updatesAPI,
   vaplayer: vaplayerAPI,
+  stream: streamAPI,
 }
 ;(window as any).updaterBridge = updatesAPI
 

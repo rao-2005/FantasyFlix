@@ -19,7 +19,7 @@ import {
   Check,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { fetchSubtitleContent } from '../../api/vaplayerApi';
+import { fetchSubtitleContent } from '../../api/streamApi';
 
 export interface SubtitleCue {
   start: number;
@@ -273,8 +273,9 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   }, []);
 
   const initialTimeRef = useRef(initialTime);
+  const networkRetryCountRef = useRef(0);
 
-  // Initialize Hls.js
+  // Initialize playback (HLS or Native MP4)
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !activeStreamUrl) return;
@@ -287,7 +288,13 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       hlsRef.current = null;
     }
 
-    if (Hls.isSupported()) {
+    const isHls =
+      activeStreamUrl.includes('.m3u8') ||
+      activeStreamUrl.includes('/playlist/') ||
+      activeStreamUrl.includes('/pl/') ||
+      activeStreamUrl.includes('/hls/');
+
+    if (isHls && Hls.isSupported()) {
       const hls = new Hls({
         enableWorker: true,
         lowLatencyMode: false,
@@ -306,6 +313,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
 
       hls.on(Hls.Events.MANIFEST_PARSED, (_event, data) => {
         setIsLoading(false);
+        networkRetryCountRef.current = 0;
         const mappedQualities = data.levels.map((lvl, index) => ({
           height: lvl.height,
           level: index,
@@ -350,7 +358,20 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
           switch (data.type) {
             case Hls.ErrorTypes.NETWORK_ERROR:
               console.warn('[HLS] Network error encountered, attempting recovery');
-              hls.startLoad();
+              if (networkRetryCountRef.current < 2) {
+                networkRetryCountRef.current++;
+                hls.startLoad();
+              } else {
+                networkRetryCountRef.current = 0;
+                hls.destroy();
+                if (streamUrls.length > currentStreamIndex + 1) {
+                  console.info('[HLS] Switching to next stream mirror after network failure');
+                  setCurrentStreamIndex((prev) => prev + 1);
+                } else {
+                  setIsLoading(false);
+                  setErrorMessage('Playback error on this stream. Please try selecting another server.');
+                }
+              }
               break;
             case Hls.ErrorTypes.MEDIA_ERROR:
               console.warn('[HLS] Media error encountered, attempting recovery');
@@ -363,22 +384,62 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                 console.info('[HLS] Automatically switching to next stream server');
                 setCurrentStreamIndex((prev) => prev + 1);
               } else {
+                setIsLoading(false);
                 setErrorMessage('Playback error. Please try selecting another server.');
               }
               break;
           }
         }
       });
-    } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
-      // Native HLS (Safari/macOS fallback)
-      video.src = activeStreamUrl;
-      if (initialTimeRef.current > 5) {
-        video.currentTime = initialTimeRef.current;
-        initialTimeRef.current = 0;
-      }
-      video.play().catch(() => setIsPlaying(false));
     } else {
-      setErrorMessage('HLS playback is not supported in this browser.');
+      // Native Video Playback (MP4 or direct stream)
+      video.src = activeStreamUrl;
+      video.load();
+
+      const onCanPlay = () => {
+        setIsLoading(false);
+        if (initialTimeRef.current > 5) {
+          video.currentTime = initialTimeRef.current;
+          initialTimeRef.current = 0;
+        }
+        video.play().then(() => setIsPlaying(true)).catch(() => {
+          setIsPlaying(false);
+          setIsLoading(false);
+        });
+      };
+
+      const onError = () => {
+        console.warn('[Video] Playback error on:', activeStreamUrl);
+        if (streamUrls.length > currentStreamIndex + 1) {
+          console.info('[Video] Switching to next stream mirror');
+          setCurrentStreamIndex((prev) => prev + 1);
+        } else {
+          setIsLoading(false);
+          setErrorMessage('Playback error on this stream. Please try selecting another server.');
+        }
+      };
+
+      video.addEventListener('canplay', onCanPlay);
+      video.addEventListener('error', onError);
+
+      // Extract quality levels if multiple MP4 resolutions are present
+      const mappedQualities: Array<{ height: number; level: number }> = [];
+      streamUrls.forEach((u, idx) => {
+        const m = u.match(/(1080|720|480|360)/);
+        const h = m ? parseInt(m[1], 10) : 1080 - idx * 360;
+        mappedQualities.push({ height: h, level: idx });
+      });
+      if (mappedQualities.length > 1) {
+        setQualities(mappedQualities);
+        setCurrentQuality(currentStreamIndex);
+      } else {
+        setQualities([]);
+      }
+
+      return () => {
+        video.removeEventListener('canplay', onCanPlay);
+        video.removeEventListener('error', onError);
+      };
     }
 
     return () => {
@@ -720,18 +781,63 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
             alignItems: 'center',
             justifyContent: 'center',
             gap: 16,
-            background: 'rgba(10,10,15,0.92)',
-            zIndex: 25,
+            background: 'rgba(10,10,15,0.96)',
+            zIndex: 35,
             padding: 24,
             textAlign: 'center',
           }}
         >
+          {/* Top Bar inside error overlay so user can ALWAYS go Back or Switch Server */}
+          <div
+            style={{
+              position: 'absolute',
+              top: isFullscreen ? 24 : 52,
+              left: 28,
+              right: 28,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              WebkitAppRegion: 'no-drag',
+              zIndex: 40,
+            } as any}
+          >
+            {onBack && (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onBack();
+                }}
+                title="Back"
+                aria-label="Back"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  background: 'rgba(255,255,255,0.12)',
+                  border: '1px solid rgba(255,255,255,0.2)',
+                  padding: '8px 16px',
+                  borderRadius: 20,
+                  color: '#fff',
+                  cursor: 'pointer',
+                  fontSize: 14,
+                  fontWeight: 500,
+                  backdropFilter: 'blur(8px)',
+                }}
+              >
+                <ArrowLeft size={18} />
+                <span>Back</span>
+              </button>
+            )}
+            <div style={{ color: '#fff', fontSize: 16, fontWeight: 600 }}>{title}</div>
+            <div>{headerRight}</div>
+          </div>
+
           <AlertTriangle size={48} color="#ef4444" />
           <div style={{ color: '#fff', fontSize: 18, fontWeight: 700 }}>Stream Unreachable</div>
-          <div style={{ color: 'rgba(255,255,255,0.6)', fontSize: 14, maxWidth: 400 }}>
+          <div style={{ color: 'rgba(255,255,255,0.7)', fontSize: 14, maxWidth: 440, lineHeight: 1.5 }}>
             {errorMessage}
           </div>
-          <div style={{ display: 'flex', gap: 12 }}>
+          <div style={{ display: 'flex', gap: 12, marginTop: 6 }}>
             <button
               onClick={() => {
                 setErrorMessage(null);
@@ -1366,7 +1472,14 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                                   <button
                                     key={q.height}
                                     onClick={() => {
-                                      if (hlsRef.current) hlsRef.current.currentLevel = q.level;
+                                      if (hlsRef.current) {
+                                        hlsRef.current.currentLevel = q.level;
+                                      } else if (streamUrls[q.level]) {
+                                        if (videoRef.current) {
+                                          initialTimeRef.current = videoRef.current.currentTime;
+                                        }
+                                        setCurrentStreamIndex(q.level);
+                                      }
                                       setCurrentQuality(q.level);
                                       setShowSettingsMenu(false);
                                     }}

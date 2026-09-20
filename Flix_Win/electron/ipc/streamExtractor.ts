@@ -1,0 +1,861 @@
+import { ipcMain, session, BrowserWindow } from 'electron';
+import axios from 'axios';
+import crypto from 'crypto';
+import log from './logger';
+
+export interface ExtractedStreamResult {
+  success: boolean;
+  error?: string;
+  providerId: string;
+  title?: string;
+  streamUrls?: string[];
+  thumbnailsUrl?: string;
+  subtitles?: Array<{ label?: string; lang?: string; file?: string; url?: string }>;
+  fileName?: string;
+}
+
+const CHROME_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+
+const TMDB_API_KEY = '3bd196029e8addf396cb35cbe1692c7c';
+
+const VIDROCK_KEY_HEX = '7f3e9c2a8b5d1f4e6a9c3b7d2e5f8a1c4b6d9e2f5a8c1b4d7e9f2a5c8b1d4e7f';
+
+function decryptVidRockCiphertext(ciphertext: string): string {
+  let base64 = ciphertext.replace(/-/g, '+').replace(/_/g, '/');
+  while (base64.length % 4) base64 += '=';
+  const buf = Buffer.from(base64, 'base64');
+  if (buf.length < 28) throw new Error('Ciphertext too short');
+
+  const iv = buf.subarray(0, 12);
+  const authTag = buf.subarray(buf.length - 16);
+  const encrypted = buf.subarray(12, buf.length - 16);
+
+  const key = Buffer.from(VIDROCK_KEY_HEX, 'hex');
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+  decipher.setAuthTag(authTag);
+  let decrypted = decipher.update(encrypted, undefined, 'utf8');
+  decrypted += decipher.final('utf8');
+  return decrypted;
+}
+
+// Dynamic map of CDN hosts and their required referers
+const activeStreamHosts = new Set<string>([
+  'sub.wyzie.io',
+  'dl.opensubtitles.org',
+  'vaplayer.ru',
+  'streamdata.vaplayer.ru',
+  'nextgencloudfabric.com',
+  'vidrock.net',
+  'streamembed.cc',
+  'cinesrc.st',
+  'vidsync.xyz',
+  'vidlink.pro',
+  'bcdn.hakunaymatata.com',
+  'cacdn.hakunaymatata.com',
+  'cdn.ngcorp.dad',
+  'cdn1.ngcorp.dad',
+  'celestialdreamer.lol',
+  'p16-sg.tiktokcdn.com',
+  'tiktokcdn.com',
+]);
+
+const hostReferers = new Map<string, string>([
+  ['vaplayer.ru', 'https://nextgencloudfabric.com/'],
+  ['streamdata.vaplayer.ru', 'https://nextgencloudfabric.com/'],
+  ['nextgencloudfabric.com', 'https://nextgencloudfabric.com/'],
+  ['vidrock.net', 'https://vidrock.net/'],
+  ['streamembed.cc', 'https://vidrock.net/'],
+  ['cdn.ngcorp.dad', 'https://vidrock.net/'],
+  ['cdn1.ngcorp.dad', 'https://vidrock.net/'],
+  ['celestialdreamer.lol', 'https://vidrock.net/'],
+  ['p16-sg.tiktokcdn.com', 'https://vidrock.net/'],
+  ['tiktokcdn.com', 'https://vidrock.net/'],
+  ['cinesrc.st', 'https://cinesrc.st/'],
+  ['vidsync.xyz', 'https://vidsync.xyz/'],
+  ['vidlink.pro', 'https://vidlink.pro/'],
+  ['bcdn.hakunaymatata.com', 'https://vidlink.pro/'],
+  ['cacdn.hakunaymatata.com', 'https://vidlink.pro/'],
+]);
+
+/**
+ * Resolve IMDB ID for a TMDB ID if not already known
+ */
+async function getImdbId(tmdbId: number, type: 'movie' | 'tv'): Promise<string | undefined> {
+  try {
+    const proxyUrl = `https://tmdb-proxy.rakshakraoemail.workers.dev/3/${type}/${tmdbId}/external_ids?api_key=${TMDB_API_KEY}`;
+    const res = await axios.get(proxyUrl, { timeout: 3500 });
+    if (res.data?.imdb_id) return res.data.imdb_id;
+  } catch {}
+
+  try {
+    const directUrl = `https://api.themoviedb.org/3/${type}/${tmdbId}/external_ids?api_key=${TMDB_API_KEY}`;
+    const res = await axios.get(directUrl, { timeout: 3500 });
+    if (res.data?.imdb_id) return res.data.imdb_id;
+  } catch {}
+
+  return undefined;
+}
+
+/**
+ * Fetch comprehensive multilingual subtitles via OpenSubtitles and Wyzie WebVTT converter
+ */
+async function fetchSubtitlesForTitle(params: {
+  tmdbId: number;
+  imdbId?: string;
+  type: 'movie' | 'tv';
+  season?: number;
+  episode?: number;
+  defaultSubs?: any[];
+}): Promise<Array<{ label: string; lang: string; url: string }>> {
+  const result: Array<{ label: string; lang: string; url: string }> = [];
+  const seen = new Set<string>();
+
+  // 1. Include default_subs if already provided
+  if (params.defaultSubs && Array.isArray(params.defaultSubs)) {
+    for (const s of params.defaultSubs) {
+      const url = s.url || s.file;
+      if (!url) continue;
+      const label = s.lang || s.label || 'Subtitles';
+      const key = `${label}-${url}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        result.push({
+          label,
+          lang: s.code || s.lang || 'en',
+          url,
+        });
+      }
+    }
+  }
+
+  // 2. Resolve IMDB ID if missing
+  let imdbId = params.imdbId;
+  if (!imdbId && params.tmdbId) {
+    imdbId = await getImdbId(params.tmdbId, params.type);
+  }
+
+  const cleanImdb = imdbId?.replace(/^tt/, '');
+  if (cleanImdb) {
+    try {
+      const osUrl =
+        params.type === 'tv'
+          ? `https://rest.opensubtitles.org/search/episode-${params.episode || 1}/imdbid-${cleanImdb}/season-${params.season || 1}`
+          : `https://rest.opensubtitles.org/search/imdbid-${cleanImdb}`;
+
+      log.info(`[Subtitles] Fetching OpenSubtitles from: ${osUrl}`);
+      const osRes = await axios.get(osUrl, {
+        headers: {
+          'X-User-Agent': 'trailers.to-UA',
+          Accept: 'application/json',
+        },
+        timeout: 5000,
+      });
+
+      if (Array.isArray(osRes.data) && osRes.data.length > 0) {
+        for (const item of osRes.data) {
+          const link = item.SubDownloadLink;
+          if (!link) continue;
+          const m = link.match(/\/vrf-([a-f0-9]+)\/(?:filead|file)\/(\d+)/i);
+          if (!m) continue;
+
+          const langName = item.LanguageName || item.SubLanguageID || 'Unknown';
+          const isCC = item.SubHearingImpaired === '1' || item.SubHearingImpaired === 1;
+          const label = `${langName}${isCC ? ' (CC)' : ''}`;
+          const key = `${label}-${item.SubLanguageID}`;
+
+          if (seen.has(key)) continue;
+          seen.add(key);
+
+          result.push({
+            label,
+            lang: item.ISO639 || item.SubLanguageID || 'en',
+            url: `https://sub.wyzie.io/c/${m[1]}/id/${m[2]}?format=vtt&encoding=UTF-8`,
+          });
+        }
+      }
+      log.info(`[Subtitles] Successfully extracted ${result.length} subtitle tracks`);
+    } catch (err: any) {
+      log.warn('[Subtitles] OpenSubtitles fetch error:', err.message);
+    }
+  }
+
+  // Sort English first, then alphabetical by label
+  result.sort((a, b) => {
+    const aIsEng = a.label.startsWith('English');
+    const bIsEng = b.label.startsWith('English');
+    if (aIsEng && !bIsEng) return -1;
+    if (!aIsEng && bIsEng) return 1;
+    return a.label.localeCompare(b.label);
+  });
+
+  return result;
+}
+
+/**
+ * Headless off-screen sniffer that intercepts video streams from any provider embed.
+ * Uses an ISOLATED session partition so it NEVER conflicts with defaultSession or AdBlocker,
+ * and uses show: false so NO window ever pops up on the screen.
+ */
+function sniffEmbedStream(embedUrl: string): Promise<{ streamUrls: string[]; subtitles?: any[]; title?: string } | null> {
+  return new Promise((resolve) => {
+    let finished = false;
+    const capturedStreams: string[] = [];
+    const capturedSubs: any[] = [];
+
+    log.info(`[StreamSniffer] Launching completely hidden background sniffer for: ${embedUrl}`);
+
+    // Create an isolated in-memory session partition for this sniffer run
+    const partitionId = `sniffer-${Date.now()}-${Math.random()}`;
+    const snifferSession = session.fromPartition(partitionId);
+
+    const snifferWin = new BrowserWindow({
+      show: false,
+      width: 1280,
+      height: 800,
+      skipTaskbar: true,
+      focusable: false,
+      webPreferences: {
+        session: snifferSession,
+        autoplayPolicy: 'no-user-gesture-required',
+        backgroundThrottling: false,
+      },
+    });
+
+    snifferWin.webContents.setAudioMuted(true);
+
+    const cleanup = () => {
+      try {
+        snifferSession.webRequest.onBeforeRequest(null);
+      } catch {}
+      try {
+        if (!snifferWin.isDestroyed()) snifferWin.destroy();
+      } catch {}
+    };
+
+    const filter = (details: any, callback: any) => {
+      const u: string = details.url;
+
+      // Ignore common trackers and analytics
+      if (
+        u.includes('google-analytics.com') ||
+        u.includes('googlesyndication.com') ||
+        u.includes('doubleclick.net') ||
+        u.includes('clarity.ms') ||
+        u.includes('popads')
+      ) {
+        callback({});
+        return;
+      }
+
+      // Check for subtitles
+      if ((u.endsWith('.vtt') || u.endsWith('.srt') || u.includes('format=vtt')) && !u.includes('wyzie.io')) {
+        if (!capturedSubs.some(s => s.url === u)) {
+          capturedSubs.push({ label: 'Provider Subtitle', lang: 'en', url: u });
+        }
+      }
+
+      // Check for actual HLS playlist streams: .m3u8 or /playlist/
+      // STRICT FILTER: Exclude fragments, init segments, images, html, js, css, and demo videos
+      const isM3U8 =
+        (u.includes('.m3u8') || u.includes('/playlist/')) &&
+        !u.endsWith('.ts') &&
+        !u.endsWith('.m4s') &&
+        !u.endsWith('.html') &&
+        !u.endsWith('.js') &&
+        !u.endsWith('.css') &&
+        !u.endsWith('.jpg') &&
+        !u.endsWith('.png') &&
+        !u.endsWith('.jpeg') &&
+        !u.includes('demo');
+
+      // Check for direct MP4 video streams (excluding init.mp4, demo videos, or segment mp4)
+      const isDirectMp4 =
+        u.includes('.mp4') &&
+        !u.includes('init.mp4') &&
+        !u.includes('demo') &&
+        !u.includes('/hls/') &&
+        !u.includes('/segment') &&
+        !u.endsWith('.ts');
+
+      if ((isM3U8 || isDirectMp4) && !capturedStreams.includes(u)) {
+        log.info(`[StreamSniffer] Captured valid stream: ${u}`);
+        capturedStreams.push(u);
+
+        // Register host & referer on the default session so CustomVideoPlayer can load it
+        try {
+          const streamHost = new URL(u).host;
+          activeStreamHosts.add(streamHost);
+          const embedOrigin = new URL(embedUrl).origin;
+          hostReferers.set(streamHost, embedOrigin);
+          hostReferers.set(new URL(embedUrl).host, embedOrigin);
+
+          // If stream is from VidRock / streamembed CDN, register all associated origins
+          if (streamHost.includes('ngcorp.dad') || streamHost.includes('celestialdreamer')) {
+            activeStreamHosts.add('p16-sg.tiktokcdn.com');
+            activeStreamHosts.add('tiktokcdn.com');
+            hostReferers.set('p16-sg.tiktokcdn.com', 'https://streamembed.cc/');
+            hostReferers.set('tiktokcdn.com', 'https://streamembed.cc/');
+          }
+        } catch {}
+
+        if (!finished) {
+          // Wait 1 second for any additional mirror/quality manifests, then resolve
+          setTimeout(() => {
+            if (finished) return;
+            finished = true;
+            cleanup();
+            resolve({
+              streamUrls: capturedStreams,
+              subtitles: capturedSubs,
+            });
+          }, 1000);
+        }
+      }
+
+      callback({});
+    };
+
+    // Attach request filter ONLY to the isolated sniffer session
+    snifferSession.webRequest.onBeforeRequest(filter);
+
+    snifferWin.loadURL(embedUrl, { userAgent: CHROME_UA }).catch((err) => {
+      log.warn(`[StreamSniffer] Load error on ${embedUrl}:`, err.message);
+    });
+
+    // Auto-click play button in case provider doesn't autoplay
+    const clickInterval = setInterval(() => {
+      if (finished || snifferWin.isDestroyed()) {
+        clearInterval(clickInterval);
+        return;
+      }
+      try {
+        snifferWin.webContents.executeJavaScript(`
+          (function() {
+            try {
+              const vids = document.querySelectorAll('video');
+              vids.forEach(v => { v.muted = true; v.play().catch(() => {}); });
+              const btns = document.querySelectorAll('button, .play-btn, .vjs-big-play-button, .jw-display-icon-container, [aria-label*="Play"]');
+              btns.forEach(b => { try { b.click(); } catch(e) {} });
+            } catch(e) {}
+          })();
+        `).catch(() => {});
+      } catch {}
+    }, 800);
+
+    // Timeout: 7 seconds max
+    setTimeout(() => {
+      clearInterval(clickInterval);
+      if (!finished) {
+        finished = true;
+        cleanup();
+        if (capturedStreams.length > 0) {
+          resolve({
+            streamUrls: capturedStreams,
+            subtitles: capturedSubs,
+          });
+        } else {
+          resolve(null);
+        }
+      }
+    }, 7000);
+  });
+}
+
+export function setupStreamExtractorIPC() {
+  log.info('[StreamExtractor] Initializing Universal Stream Extractor IPC...');
+
+  // Ensure requests to streamdata, nextgencloudfabric, and streaming CDNs carry proper Referer & Origin
+  session.defaultSession.webRequest.onBeforeSendHeaders((details, callback) => {
+    try {
+      const urlObj = new URL(details.url);
+      const host = urlObj.host;
+      const pathname = urlObj.pathname;
+
+      // 1. VaPlayer and NextGenCloudFabric requests
+      if (
+        host.includes('vaplayer.ru') ||
+        host.includes('nextgencloudfabric.com') ||
+        host.includes('hiddenmountaintravelstories') ||
+        pathname.includes('/pl/') ||
+        pathname.includes('/content/')
+      ) {
+        const headers = { ...details.requestHeaders };
+        headers['Referer'] = 'https://nextgencloudfabric.com/';
+        headers['Origin'] = 'https://nextgencloudfabric.com';
+        headers['User-Agent'] = CHROME_UA;
+        callback({ requestHeaders: headers });
+        return;
+      }
+
+      // 2. VidRock CDNs (TikTok CDN, ngcorp, celestialdreamer, vidrock)
+      if (
+        host.includes('tiktokcdn.com') ||
+        host.includes('ngcorp.dad') ||
+        host.includes('celestialdreamer') ||
+        host.includes('streamembed.cc') ||
+        host.includes('vidrock.net')
+      ) {
+        const headers = { ...details.requestHeaders };
+        headers['Referer'] = 'https://vidrock.net/';
+        headers['Origin'] = 'https://vidrock.net';
+        headers['User-Agent'] = CHROME_UA;
+        callback({ requestHeaders: headers });
+        return;
+      }
+
+      // 3. VidLink CDNs (hakunaymatata - MUST NOT send Referer, otherwise 429 is returned)
+      if (host.includes('hakunaymatata.com')) {
+        const headers = { ...details.requestHeaders };
+        delete headers['Referer'];
+        delete headers['referer'];
+        delete headers['Origin'];
+        delete headers['origin'];
+        headers['User-Agent'] = CHROME_UA;
+        callback({ requestHeaders: headers });
+        return;
+      }
+
+      if (host.includes('vidlink.pro')) {
+        const headers = { ...details.requestHeaders };
+        headers['Referer'] = 'https://vidlink.pro/';
+        headers['Origin'] = 'https://vidlink.pro';
+        headers['User-Agent'] = CHROME_UA;
+        callback({ requestHeaders: headers });
+        return;
+      }
+
+      // 4. CineSrc CDNs (bright67.online, cinesrc.st)
+      if (host.includes('cinesrc.st') || host.includes('bright67.online')) {
+        const headers = { ...details.requestHeaders };
+        headers['Referer'] = 'https://cinesrc.st/';
+        headers['Origin'] = 'https://cinesrc.st';
+        headers['User-Agent'] = CHROME_UA;
+        callback({ requestHeaders: headers });
+        return;
+      }
+
+      // 5. Other registered streaming hosts
+      if (
+        activeStreamHosts.has(host) ||
+        pathname.includes('/playlist/') ||
+        pathname.includes('/hls/') ||
+        pathname.endsWith('.m3u8')
+      ) {
+        const headers = { ...details.requestHeaders };
+        const referer = hostReferers.get(host) || 'https://nextgencloudfabric.com/';
+        const origin = new URL(referer).origin;
+
+        headers['Referer'] = referer.endsWith('/') ? referer : `${referer}/`;
+        headers['Origin'] = origin;
+        headers['User-Agent'] = CHROME_UA;
+        callback({ requestHeaders: headers });
+        return;
+      }
+    } catch {}
+    callback({ requestHeaders: details.requestHeaders });
+  });
+
+  // Ensure clean CORS headers and mime type on media responses
+  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+    try {
+      const urlObj = new URL(details.url);
+      const host = urlObj.host;
+      const pathname = urlObj.pathname;
+
+      const isMedia =
+        host.includes('nextgencloudfabric.com') ||
+        host.includes('hiddenmountaintravelstories') ||
+        host.includes('tiktokcdn.com') ||
+        host.includes('ngcorp.dad') ||
+        host.includes('celestialdreamer') ||
+        host.includes('bright67.online') ||
+        host.includes('hakunaymatata.com') ||
+        activeStreamHosts.has(host) ||
+        pathname.includes('/pl/') ||
+        pathname.includes('/content/') ||
+        pathname.includes('/playlist/') ||
+        pathname.includes('/hls/') ||
+        pathname.endsWith('.m3u8') ||
+        pathname.endsWith('.ts') ||
+        pathname.endsWith('.m4s');
+
+      if (isMedia) {
+        const headers = { ...details.responseHeaders };
+
+        // Strip existing CORS headers to avoid duplicate header errors
+        for (const key of Object.keys(headers)) {
+          const lower = key.toLowerCase();
+          if (
+            lower === 'access-control-allow-origin' ||
+            lower === 'access-control-allow-methods' ||
+            lower === 'access-control-allow-headers' ||
+            lower === 'access-control-allow-credentials' ||
+            lower === 'x-frame-options' ||
+            lower === 'content-security-policy' ||
+            lower === 'content-disposition'
+          ) {
+            delete headers[key];
+          }
+        }
+
+        headers['access-control-allow-origin'] = ['*'];
+        headers['access-control-allow-methods'] = ['GET, POST, OPTIONS, HEAD'];
+        headers['access-control-allow-headers'] = ['*'];
+
+        // Fix obfuscated segments (.html or image extensions disguised as video segments)
+        if (
+          host.includes('tiktokcdn.com') ||
+          (pathname.includes('/content/') && pathname.endsWith('.html')) ||
+          (pathname.includes('/hls/') && (pathname.endsWith('.jpg') || pathname.endsWith('.png') || pathname.endsWith('.jpeg'))) ||
+          (pathname.includes('/obj/tos-'))
+        ) {
+          for (const key of Object.keys(headers)) {
+            const lower = key.toLowerCase();
+            if (lower === 'content-type' || lower === 'x-content-type-options') {
+              delete headers[key];
+            }
+          }
+          headers['content-type'] = ['video/mp2t'];
+        }
+
+        callback({ responseHeaders: headers });
+        return;
+      }
+    } catch {}
+    callback({ responseHeaders: details.responseHeaders });
+  });
+
+  const handleStreamExtraction = async (params: {
+    providerId?: string;
+    tmdbId: number;
+    type: 'movie' | 'tv';
+    season?: number;
+    episode?: number;
+    embedUrl?: string;
+  }): Promise<ExtractedStreamResult> => {
+    const { providerId = 'vaplayer', tmdbId, type, season = 1, episode = 1, embedUrl } = params;
+    log.info(`[StreamExtractor] Extracting stream for ${providerId} (${type} tmdbId=${tmdbId} s=${season} e=${episode})`);
+
+    // Strategy A: If VaPlayer, use direct pure REST API (super fast & reliable)
+    if (providerId === 'vaplayer') {
+      try {
+        const apiUrl = `https://streamdata.vaplayer.ru/api.php?tmdb=${tmdbId}&type=${type}${
+          type === 'tv' ? `&season=${season}&episode=${episode}` : ''
+        }`;
+
+        const res = await axios.get(apiUrl, {
+          headers: {
+            Referer: 'https://nextgencloudfabric.com/',
+            Origin: 'https://nextgencloudfabric.com',
+            'User-Agent': CHROME_UA,
+            Accept: 'application/json, text/plain, */*',
+          },
+          timeout: 8000,
+        });
+
+        if (res.data?.data?.stream_urls && Array.isArray(res.data.data.stream_urls) && res.data.data.stream_urls.length > 0) {
+          log.info(`[StreamExtractor] VaPlayer direct API returned ${res.data.data.stream_urls.length} streams`);
+
+          for (const u of res.data.data.stream_urls) {
+            try {
+              const h = new URL(u).host;
+              activeStreamHosts.add(h);
+              hostReferers.set(h, 'https://nextgencloudfabric.com/');
+            } catch {}
+          }
+
+          const extractedSubs = await fetchSubtitlesForTitle({
+            tmdbId,
+            imdbId: res.data?.data?.imdb_id,
+            type,
+            season,
+            episode,
+            defaultSubs: res.data?.data?.default_subs,
+          });
+
+          return {
+            success: true,
+            providerId: 'vaplayer',
+            title: res.data.data.title,
+            streamUrls: res.data.data.stream_urls,
+            thumbnailsUrl: res.data.data.thumbnails_url,
+            subtitles: extractedSubs,
+            fileName: res.data.data.file_name,
+          };
+        }
+      } catch (err: any) {
+        log.warn('[StreamExtractor] VaPlayer direct API error:', err.message);
+      }
+    }
+
+    // Strategy B: If VidLink, use direct REST decryption API
+    if (providerId === 'vidlink') {
+      try {
+        log.info(`[StreamExtractor] Extracting VidLink for tmdbId=${tmdbId} type=${type}`);
+        const encRes = await axios.get(`https://enc-dec.app/api/enc-vidlink?text=${tmdbId}`, { timeout: 4000 });
+        const encId = encRes.data?.result;
+        if (encId) {
+          const vlApiUrl = type === 'tv'
+            ? `https://vidlink.pro/api/b/tv/${encId}/${season}/${episode}`
+            : `https://vidlink.pro/api/b/movie/${encId}`;
+
+          const vlRes = await axios.get(vlApiUrl, {
+            headers: {
+              Origin: 'https://vidlink.pro',
+              Referer: 'https://vidlink.pro/',
+              'User-Agent': CHROME_UA,
+            },
+            timeout: 8000,
+          });
+
+          const stream = vlRes.data?.stream;
+          const urls: string[] = [];
+          if (stream?.playlist) {
+            urls.push(stream.playlist);
+          }
+          if (stream?.qualities) {
+            for (const q of ['1080', '720', '480', '360']) {
+              if (stream.qualities[q]?.url && !urls.includes(stream.qualities[q].url)) {
+                urls.push(stream.qualities[q].url);
+              }
+            }
+          }
+
+          if (urls.length > 0) {
+            log.info(`[StreamExtractor] VidLink returned ${urls.length} stream URL(s)`);
+            for (const u of urls) {
+              try {
+                activeStreamHosts.add(new URL(u).host);
+              } catch {}
+            }
+
+            const subs: any[] = [];
+            if (Array.isArray(stream?.captions)) {
+              for (const c of stream.captions) {
+                if (c.url) {
+                  subs.push({
+                    label: c.language || 'Subtitles',
+                    lang: c.language || 'en',
+                    url: c.url,
+                  });
+                }
+              }
+            }
+
+            const fallbackSubs = await fetchSubtitlesForTitle({
+              tmdbId,
+              type,
+              season,
+              episode,
+              defaultSubs: subs,
+            });
+
+            return {
+              success: true,
+              providerId: 'vidlink',
+              title: vlRes.data?.title,
+              streamUrls: urls,
+              subtitles: fallbackSubs,
+            };
+          }
+        }
+      } catch (err: any) {
+        log.warn('[StreamExtractor] VidLink direct extraction failed:', err.message);
+      }
+    }
+
+    // Strategy: If VidRock, use direct REST API + AES-GCM decryption (instant & reliable)
+    if (providerId === 'vidrock') {
+      try {
+        log.info(`[StreamExtractor] Extracting VidRock direct API for tmdbId=${tmdbId} type=${type}`);
+        const vrApiUrl =
+          type === 'tv'
+            ? `https://vidrock.net/api/tv/${tmdbId}/${season}/${episode}`
+            : `https://vidrock.net/api/movie/${tmdbId}`;
+
+        const vrRes = await axios.get(vrApiUrl, {
+          headers: {
+            'User-Agent': CHROME_UA,
+            Referer: `https://vidrock.net/${type === 'tv' ? `tv/${tmdbId}/${season}/${episode}` : `movie/${tmdbId}`}`,
+          },
+          timeout: 6000,
+        });
+
+        if (vrRes.data && typeof vrRes.data === 'object') {
+          const decryptedUrls: string[] = [];
+          for (const [sourceName, sourceObj] of Object.entries(vrRes.data)) {
+            if (!sourceObj || typeof sourceObj !== 'object') continue;
+            const obj = sourceObj as any;
+            if (!obj.url) continue;
+            try {
+              const streamUrl = decryptVidRockCiphertext(obj.url);
+              if (streamUrl && streamUrl.startsWith('http')) {
+                log.info(`[StreamExtractor] VidRock source [${sourceName}]: ${streamUrl}`);
+                decryptedUrls.push(streamUrl);
+              }
+            } catch (err: any) {
+              log.warn(`[StreamExtractor] Failed to decrypt VidRock source [${sourceName}]:`, err.message);
+            }
+          }
+
+          if (decryptedUrls.length > 0) {
+            // Prioritize cdn.ngcorp.dad (Nova) as it is verified working with Referer: https://vidrock.net/
+            decryptedUrls.sort((a, b) => {
+              const aIsNova = a.includes('cdn.ngcorp.dad');
+              const bIsNova = b.includes('cdn.ngcorp.dad');
+              if (aIsNova && !bIsNova) return -1;
+              if (!aIsNova && bIsNova) return 1;
+              return 0;
+            });
+
+            // Fast concurrent probe to verify stream accessibility
+            const workingUrls: string[] = [];
+            await Promise.all(
+              decryptedUrls.map(async (u) => {
+                try {
+                  const checkRes = await axios.get(u, {
+                    headers: {
+                      'User-Agent': CHROME_UA,
+                      Referer: 'https://vidrock.net/',
+                    },
+                    timeout: 2500,
+                  });
+                  if (checkRes.status === 200) {
+                    workingUrls.push(u);
+                  }
+                } catch {}
+              })
+            );
+
+            if (workingUrls.length === 0) {
+              log.warn(`[StreamExtractor] All VidRock streams returned 404/403 for ${type} tmdbId=${tmdbId}`);
+              return {
+                success: false,
+                providerId: 'vidrock',
+                error: 'VidRock sources are currently unavailable for this title. Please switch to VaPlayer, VidLink, or CineSrc.',
+              };
+            }
+
+            for (const u of workingUrls) {
+              try {
+                const h = new URL(u).host;
+                activeStreamHosts.add(h);
+                hostReferers.set(h, 'https://vidrock.net/');
+              } catch {}
+            }
+            activeStreamHosts.add('p16-sg.tiktokcdn.com');
+            activeStreamHosts.add('tiktokcdn.com');
+            hostReferers.set('p16-sg.tiktokcdn.com', 'https://vidrock.net/');
+            hostReferers.set('tiktokcdn.com', 'https://vidrock.net/');
+
+            const subs = await fetchSubtitlesForTitle({
+              tmdbId,
+              type,
+              season,
+              episode,
+            });
+
+            return {
+              success: true,
+              providerId: 'vidrock',
+              title: type === 'tv' ? `Episode ${episode}` : undefined,
+              streamUrls: workingUrls,
+              subtitles: subs,
+            };
+          }
+        }
+      } catch (err: any) {
+        log.warn('[StreamExtractor] VidRock direct extraction failed:', err.message);
+      }
+    }
+
+    // Strategy C: Headless isolated sniffer for CineSrc, VidRock fallback, and other providers
+    const targetEmbed =
+      embedUrl ||
+      (type === 'tv'
+        ? `https://vaplayer.ru/embed/tv/${tmdbId}/${season}/${episode}`
+        : `https://vaplayer.ru/embed/movie/${tmdbId}`);
+
+    try {
+      const sniffedResult = await sniffEmbedStream(targetEmbed);
+      if (sniffedResult && sniffedResult.streamUrls && sniffedResult.streamUrls.length > 0) {
+        log.info(`[StreamExtractor] Sniffer captured ${sniffedResult.streamUrls.length} stream(s) for ${providerId}`);
+
+        // Register any hosts found in stream URLs
+        for (const u of sniffedResult.streamUrls) {
+          try {
+            const h = new URL(u).host;
+            activeStreamHosts.add(h);
+            const embedOrigin = new URL(targetEmbed).origin;
+            hostReferers.set(h, embedOrigin);
+          } catch {}
+        }
+
+        const extractedSubs = await fetchSubtitlesForTitle({
+          tmdbId,
+          type,
+          season,
+          episode,
+          defaultSubs: sniffedResult.subtitles,
+        });
+
+        return {
+          success: true,
+          providerId,
+          streamUrls: sniffedResult.streamUrls,
+          title: sniffedResult.title,
+          subtitles: extractedSubs,
+        };
+      }
+    } catch (err: any) {
+      log.error(`[StreamExtractor] Sniffer failed for ${providerId}:`, err.message);
+    }
+
+    return {
+      success: false,
+      providerId,
+      error: `Could not extract direct stream from ${providerId}.`,
+    };
+  };
+
+  // Main universal stream IPC
+  ipcMain.handle('stream:get', async (_event, params) => {
+    return handleStreamExtraction(params);
+  });
+
+  // Legacy VaPlayer IPC alias
+  ipcMain.handle('vaplayer:get-stream', async (_event, params) => {
+    return handleStreamExtraction({ ...params, providerId: 'vaplayer' });
+  });
+
+  // Universal Subtitle fetcher
+  const handleFetchSubtitle = async (url: string) => {
+    try {
+      log.info(`[StreamExtractor] Fetching subtitle from ${url}`);
+      const res = await axios.get(url, {
+        headers: {
+          'User-Agent': CHROME_UA,
+          Accept: 'text/vtt, text/plain, */*',
+        },
+        timeout: 10000,
+        responseType: 'text',
+      });
+      return { success: true, data: res.data };
+    } catch (err: any) {
+      log.warn(`[StreamExtractor] Subtitle fetch failed: ${err.message}`);
+      return { success: false, error: err.message };
+    }
+  };
+
+  ipcMain.handle('stream:fetch-subtitle', async (_event, url: string) => {
+    return handleFetchSubtitle(url);
+  });
+
+  ipcMain.handle('vaplayer:fetch-subtitle', async (_event, url: string) => {
+    return handleFetchSubtitle(url);
+  });
+}
+
+// Backwards compatibility alias
+export const setupVaPlayerIPC = setupStreamExtractorIPC;

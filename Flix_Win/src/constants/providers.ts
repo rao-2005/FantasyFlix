@@ -90,11 +90,18 @@ export function buildEmbedUrl(
     episode?: number;
   }
 ): string {
-  return template
+  let url = template
     .replace('{tmdbId}',    String(ctx.tmdbId))
     .replace('{imdbId}',    ctx.imdbId ?? String(ctx.tmdbId))
     .replace('{malId}',     ctx.malId     != null ? String(ctx.malId)     : String(ctx.tmdbId))
     .replace('{anilistId}', ctx.anilistId != null ? String(ctx.anilistId) : String(ctx.tmdbId))
     .replace('{season}',    String(ctx.season  ?? 1))
     .replace('{episode}',   String(ctx.episode ?? 1));
+
+  // Handle known domain migrations
+  if (url.includes('player.videasy.net')) {
+    url = url.replace('player.videasy.net', 'player.videasy.to');
+  }
+
+  return url;
 }

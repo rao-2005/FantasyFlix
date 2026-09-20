@@ -11,7 +11,7 @@ import log from './ipc/logger'
 import { ElectronBlocker } from '@ghostery/adblocker-electron'
 import fetch from 'cross-fetch'
 import { setupUpdaterIPC, handleBeforeQuit, teardownUpdater } from './ipc/updater'
-import { setupVaPlayerIPC } from './ipc/vaplayerExtractor'
+import { setupStreamExtractorIPC } from './ipc/streamExtractor'
 
 // ─── GPU / Video Performance (critical for smooth playback on Windows) ───────
 // These must be set before app 'ready' fires.
@@ -23,6 +23,7 @@ app.commandLine.appendSwitch('enable-features', [
   'D3D11VideoDecoder',           // Windows hardware video decode via D3D11
   'D3D11NV12VideoSampling',      // NV12 format support (H.264/H.265)
   'UseSkiaRenderer',             // Skia GPU renderer instead of software
+  'PlatformHEVCDecoderSupport',  // Hardware HEVC/H.265 decode support
 ].join(','))
 app.commandLine.appendSwitch('ignore-gpu-blocklist')        // override blocklist
 app.commandLine.appendSwitch('enable-accelerated-video-decode')  // explicit hardware decode
@@ -254,7 +255,7 @@ app.whenReady().then(() => {
   // Register updater IPC BEFORE creating the window so the renderer never
   // calls an unregistered channel.
   setupUpdaterIPC()
-  setupVaPlayerIPC()
+  setupStreamExtractorIPC()
 
   createWindow()
 

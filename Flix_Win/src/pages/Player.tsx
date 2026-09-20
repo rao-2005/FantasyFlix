@@ -8,7 +8,7 @@ import { useProviderStore } from '../store/providerStore';
 import { useContinuityStore } from '../store/continuityStore';
 import { useWatchPartyStore } from '../store/watchPartyStore';
 import { useHistoryStore } from '../store/historyStore';
-import { fetchVaPlayerStream } from '../api/vaplayerApi';
+import { fetchProviderStream } from '../api/streamApi';
 import { CustomVideoPlayer } from '../components/player/CustomVideoPlayer';
 
 const PILL: React.CSSProperties = {
@@ -42,6 +42,7 @@ export function Player() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const { providers, selectedProviderId, selectProvider, init } = useProviderStore();
+  const provider = providers.find(p => p.id === selectedProviderId) || providers[0];
 
   const mediaType = (type === 'tv' ? 'tv' : 'movie') as 'movie' | 'tv';
   const season = parseInt(searchParams.get('season') || '1', 10);
@@ -106,45 +107,84 @@ export function Player() {
   const [movieTitle, setMovieTitle] = useState('');
   const [posterPath, setPosterPath] = useState('');
 
-  // ─── VaPlayer Stream Extraction State ───
-  const [vaplayerStreams, setVaplayerStreams] = useState<string[]>([]);
-  const [vaplayerSubtitles, setVaplayerSubtitles] = useState<Array<{ label?: string; lang?: string; file?: string; url?: string }>>([]);
-  const [vaplayerLoading, setVaplayerLoading] = useState(true);
-  const [vaplayerError, setVaplayerError] = useState<string | null>(null);
+  // ─── Universal Stream Extraction State ───
+  const [streamUrls, setStreamUrls] = useState<string[]>([]);
+  const [subtitles, setSubtitles] = useState<Array<{ label?: string; lang?: string; file?: string; url?: string }>>([]);
+  const [isExtracting, setIsExtracting] = useState(true);
+  const [extractError, setExtractError] = useState<string | null>(null);
+  const [fallbackToIframe, setFallbackToIframe] = useState(false);
 
-  const loadVaPlayerStream = useCallback(async () => {
-    if (!id || selectedProviderId !== 'vaplayer') return;
-    setVaplayerStreams([]);
-    setVaplayerSubtitles([]);
-    setVaplayerLoading(true);
-    setVaplayerError(null);
+  // Reset iframe fallback on title, episode, or provider changes
+  useEffect(() => {
+    setFallbackToIframe(false);
+  }, [id, mediaType, season, episode, selectedProviderId]);
+
+  const loadStream = useCallback(async () => {
+    if (!id || !provider) return;
+    setStreamUrls([]);
+    setSubtitles([]);
+    setIsExtracting(true);
+    setExtractError(null);
+
+    if (provider.id === 'vidking' || provider.id === 'videasy') {
+      setIsExtracting(false);
+      setExtractError(`Server ${provider.name} is currently unavailable. Please switch to VaPlayer, VidLink, or CineSrc.`);
+      return;
+    }
+
+    const template = mediaType === 'tv' ? (provider.tvUrl || provider.movieUrl) : provider.movieUrl;
+    const embedUrl = buildEmbedUrl(template, { tmdbId: Number(id), season, episode });
 
     try {
-      const res = await fetchVaPlayerStream({
+      const res = await fetchProviderStream({
+        providerId: provider.id,
         tmdbId: Number(id),
         type: mediaType,
         season,
         episode,
+        embedUrl,
       });
 
       if (res.success && res.streamUrls && res.streamUrls.length > 0) {
-        setVaplayerStreams(res.streamUrls);
-        setVaplayerSubtitles(res.subtitles || []);
+        setStreamUrls(res.streamUrls);
+        setSubtitles(res.subtitles || []);
       } else {
-        setVaplayerError(res.error || 'Failed to extract stream for this title.');
+        if (
+          provider.id !== 'vaplayer' &&
+          provider.id !== 'vidlink' &&
+          provider.id !== 'vidrock' &&
+          provider.id !== 'cinesrc' &&
+          provider.id !== 'vidking'
+        ) {
+          // For legacy embed-only providers, seamlessly load their embed iframe if extraction fails
+          console.warn(`[Player] Extraction failed for ${provider.name}, falling back to webview iframe`);
+          setFallbackToIframe(true);
+        } else {
+          setExtractError(res.error || `Failed to extract stream from ${provider.name}.`);
+        }
       }
     } catch (e: any) {
-      setVaplayerError(e.message || 'Stream extraction error');
+      if (
+        provider.id !== 'vaplayer' &&
+        provider.id !== 'vidlink' &&
+        provider.id !== 'vidrock' &&
+        provider.id !== 'cinesrc' &&
+        provider.id !== 'vidking'
+      ) {
+        setFallbackToIframe(true);
+      } else {
+        setExtractError(e.message || 'Stream extraction error');
+      }
     } finally {
-      setVaplayerLoading(false);
+      setIsExtracting(false);
     }
-  }, [id, mediaType, season, episode, selectedProviderId]);
+  }, [id, mediaType, season, episode, provider]);
 
   useEffect(() => {
-    if (selectedProviderId === 'vaplayer') {
-      loadVaPlayerStream();
+    if (!fallbackToIframe) {
+      loadStream();
     }
-  }, [loadVaPlayerStream, selectedProviderId]);
+  }, [loadStream, fallbackToIframe]);
 
   // Live playback position captured from the embedded player's postMessage
   // events. Seeded with the transferred progress so a takeover chain
@@ -334,7 +374,6 @@ export function Player() {
     });
   }, [id, mediaType]);
 
-  const provider = providers.find(p => p.id === selectedProviderId) || providers[0];
 
   // ─── Watch history (localStorage only) ─────────────────────────────────
   // Save progress + selected server every 5s and on unmount so the History
@@ -446,9 +485,9 @@ export function Player() {
   };
 
   const isCustomPlayerActive =
-    selectedProviderId === 'vaplayer' &&
-    vaplayerStreams.length > 0 &&
-    vaplayerStreams[0] !== 'FALLBACK_IFRAME';
+    !fallbackToIframe &&
+    streamUrls.length > 0 &&
+    !isExtracting;
 
   const headerRightContent = (
     <div style={{ display: 'flex', alignItems: 'center', gap: 10, WebkitAppRegion: 'no-drag' } as any}>
@@ -621,10 +660,10 @@ export function Player() {
         </div>
       )}
 
-      {/* In-app Player for VaPlayer vs. iFrame fallback for other providers */}
+      {/* In-app Player for all providers vs. iFrame fallback */}
       {!playbackTakenOver && (
-        selectedProviderId === 'vaplayer' && vaplayerStreams[0] !== 'FALLBACK_IFRAME' ? (
-          vaplayerLoading || (vaplayerStreams.length === 0 && !vaplayerError) ? (
+        !fallbackToIframe ? (
+          isExtracting || (streamUrls.length === 0 && !extractError) ? (
             <div
               style={{
                 width: '100%',
@@ -639,15 +678,15 @@ export function Player() {
             >
               <Loader2 className="animate-spin" size={44} color="var(--accent, #8b5cf6)" />
               <span style={{ color: 'rgba(255,255,255,0.7)', fontSize: 14, fontWeight: 500 }}>
-                Extracting stream from VaPlayer…
+                Extracting stream from {provider.name}…
               </span>
             </div>
-          ) : vaplayerStreams.length > 0 ? (
+          ) : streamUrls.length > 0 ? (
             <CustomVideoPlayer
-              key={`vaplayer-${id}-${mediaType}-${season}-${episode}`}
-              streamUrls={vaplayerStreams}
+              key={`player-${provider.id}-${id}-${mediaType}-${season}-${episode}`}
+              streamUrls={streamUrls}
               title={`${movieTitle}${mediaType === 'tv' ? ` — S${season}:E${episode}` : ''}`}
-              subtitles={vaplayerSubtitles}
+              subtitles={subtitles}
               onBack={() => navigate(-1)}
               headerRight={headerRightContent}
               initialTime={resumeProgress > 5 ? resumeProgress : progressRef.current}
@@ -695,52 +734,81 @@ export function Player() {
             >
               <AlertTriangle size={48} color="#ef4444" />
               <div style={{ fontSize: 16, color: '#fff', fontWeight: 600 }}>
-                {vaplayerError || 'Could not load VaPlayer stream'}
+                {extractError || `Could not load stream from ${provider.name}`}
               </div>
-              <div style={{ display: 'flex', gap: 12 }}>
-                <button
-                  onClick={() => loadVaPlayerStream()}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 8,
-                    background: 'var(--accent, #8b5cf6)',
-                    color: '#fff',
-                    border: 'none',
-                    borderRadius: 20,
-                    padding: '10px 20px',
-                    fontSize: 14,
-                    fontWeight: 600,
-                    cursor: 'pointer',
-                  }}
-                >
-                  <RefreshCw size={15} /> Retry Extraction
-                </button>
-                <button
-                  onClick={() => {
-                    setVaplayerStreams(['FALLBACK_IFRAME']);
-                  }}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 8,
-                    background: 'rgba(255,255,255,0.12)',
-                    color: '#fff',
-                    border: '1px solid rgba(255,255,255,0.2)',
-                    borderRadius: 20,
-                    padding: '10px 20px',
-                    fontSize: 14,
-                    fontWeight: 600,
-                    cursor: 'pointer',
-                  }}
-                >
-                  Use Webview / iFrame
-                </button>
+              {provider.id !== 'vidking' && (
+                <div style={{ display: 'flex', gap: 12 }}>
+                  <button
+                    onClick={() => loadStream()}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 8,
+                      background: 'var(--accent, #8b5cf6)',
+                      color: '#fff',
+                      border: 'none',
+                      borderRadius: 20,
+                      padding: '10px 20px',
+                      fontSize: 14,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <RefreshCw size={15} /> Retry Extraction
+                  </button>
+                  <button
+                    onClick={() => {
+                      setFallbackToIframe(true);
+                    }}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 8,
+                      background: 'rgba(255,255,255,0.12)',
+                      color: '#fff',
+                      border: '1px solid rgba(255,255,255,0.2)',
+                      borderRadius: 20,
+                      padding: '10px 20px',
+                      fontSize: 14,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Use Webview / iFrame
+                  </button>
+                </div>
+              )}
+
+              {/* Quick switch to another working provider */}
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'center', maxWidth: 460, marginTop: 8 }}>
+                {providers
+                  .filter((p) => p.enabled && p.id !== provider.id && p.id !== 'vidking')
+                  .map((p) => (
+                    <button
+                      key={p.id}
+                      onClick={() => selectProvider(p.id)}
+                      style={{
+                        padding: '7px 16px',
+                        borderRadius: 16,
+                        border: '1px solid rgba(255,255,255,0.2)',
+                        background: 'rgba(255,255,255,0.08)',
+                        color: '#fff',
+                        fontSize: 13,
+                        fontWeight: 500,
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 6,
+                      }}
+                    >
+                      <span>{p.icon || '🎬'}</span> Switch to {p.name}
+                    </button>
+                  ))}
               </div>
             </div>
           )
         ) : (
-          /* All other providers: Render existing iframe fallback */
+          /* Webview / iFrame fallback */
           <iframe
             key={url}
             src={url}
