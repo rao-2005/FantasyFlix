@@ -355,7 +355,6 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       navigator.mediaSession.metadata = new MediaMetadata({
         title: mediaTitle,
         artist: 'FantasyFlix',
-        album: 'FantasyFlix',
         artwork: artworkList,
       });
 
