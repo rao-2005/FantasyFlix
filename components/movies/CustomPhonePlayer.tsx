@@ -1,0 +1,1395 @@
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import {
+  View,
+  Text,
+  StyleSheet,
+  TouchableOpacity,
+  Dimensions,
+  Platform,
+  ActivityIndicator,
+  Modal,
+  FlatList,
+  TextInput,
+  PanResponder,
+  GestureResponderEvent,
+  BackHandler,
+} from 'react-native';
+import WebView, { WebViewMessageEvent } from 'react-native-webview';
+import * as ScreenOrientation from 'expo-screen-orientation';
+import { StatusBar } from 'expo-status-bar';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Ionicons } from '@expo/vector-icons';
+import { Image } from 'expo-image';
+import { SubtitleCue, SubtitleTrack, parseSubtitles, fetchSubtitleContent } from '../../api/vaplayerStream';
+import { AnimatedBottomSheet } from '../ui/AnimatedBottomSheet';
+
+const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
+export const DEFAULT_PLAYER_HEIGHT = Math.round(SCREEN_WIDTH * (9 / 16));
+
+const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2];
+
+export interface CustomPhonePlayerProps {
+  streamUrls: string[];
+  title: string;
+  cleanTitle?: string;
+  posterPath?: string;
+  initialTime?: number;
+  subtitles?: SubtitleTrack[];
+  mediaType?: 'movie' | 'tv';
+  season?: number;
+  episode?: number;
+  totalSeasons?: number;
+  totalEpisodes?: number;
+  accentColor?: string;
+  isDark?: boolean;
+  onBack?: () => void;
+  onNextEpisode?: () => void;
+  hasNextEpisode?: boolean;
+  onTimeUpdate?: (currentTime: number, duration: number) => void;
+  onPlay?: () => void;
+  onPause?: () => void;
+  onSeek?: (time: number) => void;
+  onMirrorChange?: (index: number) => void;
+  onAllMirrorsFailed?: () => void;
+  // Watch Party props
+  isWPActive?: boolean;
+  isWPHost?: boolean;
+  targetIsPlaying?: boolean;
+  targetTimestamp?: number;
+  targetMirrorIndex?: number;
+  autoPlay?: boolean;
+}
+
+const PLAYER_HTML = `
+<!DOCTYPE html>
+<html>
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; background: #000; overflow: hidden; }
+    video { width: 100%; height: 100%; object-fit: contain; background: #000; }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.15/dist/hls.min.js"></script>
+</head>
+<body>
+  <video id="video" playsinline webkit-playsinline x-webkit-airplay="allow" preload="auto"></video>
+  <script>
+    (function() {
+      var video = document.getElementById('video');
+      var hls = null;
+      var activeUrl = '';
+      var post = function(msg) {
+        if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
+          window.ReactNativeWebView.postMessage(JSON.stringify(msg));
+        }
+      };
+
+      function initPlayer(url, startTime, autoPlay) {
+        activeUrl = url;
+        if (hls) {
+          hls.destroy();
+          hls = null;
+        }
+
+        if (window.Hls && Hls.isSupported()) {
+          hls = new Hls({
+            enableWorker: true,
+            lowLatencyMode: false,
+            backBufferLength: 60,
+            fragLoadingMaxRetry: 4,
+            manifestLoadingMaxRetry: 4,
+            levelLoadingMaxRetry: 4,
+            xhrSetup: function(xhr) {
+              xhr.withCredentials = false;
+            }
+          });
+
+          hls.loadSource(url);
+          hls.attachMedia(video);
+
+          hls.on(Hls.Events.MANIFEST_PARSED, function(event, data) {
+            var levels = data.levels.map(function(lvl, idx) {
+              return { height: lvl.height, level: idx };
+            });
+            post({ type: 'MANIFEST_PARSED', levels: levels });
+
+            if (startTime && startTime > 0) {
+              video.currentTime = startTime;
+            }
+            if (autoPlay) {
+              video.play().catch(function(e) {
+                post({ type: 'PLAY_ERROR', message: e.message });
+              });
+            }
+          });
+
+          hls.on(Hls.Events.LEVEL_SWITCHED, function(event, data) {
+            post({ type: 'LEVEL_SWITCHED', level: data.level });
+          });
+
+          hls.on(Hls.Events.ERROR, function(event, data) {
+            if (data.fatal) {
+              switch (data.type) {
+                case Hls.ErrorTypes.NETWORK_ERROR:
+                  post({ type: 'FATAL_NETWORK_ERROR' });
+                  break;
+                case Hls.ErrorTypes.MEDIA_ERROR:
+                  hls.recoverMediaError();
+                  break;
+                default:
+                  hls.destroy();
+                  post({ type: 'FATAL_ERROR', details: data.details });
+                  break;
+              }
+            }
+          });
+        } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+          // Native Safari / iOS fallback
+          video.src = url;
+          video.addEventListener('loadedmetadata', function() {
+            post({ type: 'MANIFEST_PARSED', levels: [] });
+            if (startTime && startTime > 0) {
+              video.currentTime = startTime;
+            }
+            if (autoPlay) {
+              video.play().catch(function(e) {
+                post({ type: 'PLAY_ERROR', message: e.message });
+              });
+            }
+          });
+        }
+      }
+
+      // Video element events
+      video.addEventListener('timeupdate', function() {
+        var bufEnd = 0;
+        if (video.buffered.length > 0) {
+          bufEnd = video.buffered.end(video.buffered.length - 1);
+        }
+        post({
+          type: 'TIME_UPDATE',
+          currentTime: video.currentTime,
+          duration: video.duration || 0,
+          buffered: bufEnd
+        });
+      });
+
+      video.addEventListener('play', function() { post({ type: 'PLAY' }); });
+      video.addEventListener('pause', function() { post({ type: 'PAUSE' }); });
+      video.addEventListener('waiting', function() { post({ type: 'WAITING' }); });
+      video.addEventListener('playing', function() { post({ type: 'PLAYING' }); });
+      video.addEventListener('ended', function() { post({ type: 'ENDED' }); });
+
+      window.__player = {
+        load: function(url, startTime, autoPlay) {
+          initPlayer(url, startTime, autoPlay);
+        },
+        play: function() { video.play().catch(function(){}); },
+        pause: function() { video.pause(); },
+        seek: function(time) {
+          if (typeof time === 'number' && !isNaN(time)) {
+            video.currentTime = time;
+          }
+        },
+        setRate: function(rate) { video.playbackRate = rate; },
+        setLevel: function(level) {
+          if (hls) hls.currentLevel = level;
+        }
+      };
+
+      post({ type: 'PLAYER_READY' });
+    })();
+  </script>
+</body>
+</html>
+`;
+
+export function CustomPhonePlayer({
+  streamUrls,
+  title,
+  cleanTitle,
+  posterPath,
+  initialTime = 0,
+  subtitles = [],
+  mediaType = 'movie',
+  season = 1,
+  episode = 1,
+  accentColor = '#8b5cf6',
+  isDark = true,
+  onBack,
+  onNextEpisode,
+  hasNextEpisode = false,
+  onTimeUpdate,
+  onPlay,
+  onPause,
+  onSeek,
+  onMirrorChange,
+  onAllMirrorsFailed,
+  isWPActive = false,
+  isWPHost = false,
+  targetIsPlaying,
+  targetTimestamp,
+  targetMirrorIndex,
+  autoPlay = true,
+}: CustomPhonePlayerProps) {
+  const insets = useSafeAreaInsets();
+  const webViewRef = useRef<WebView>(null);
+  const isWebViewReadyRef = useRef(false);
+
+  // Playback & mirror state
+  const [currentMirrorIndex, setCurrentMirrorIndex] = useState(0);
+  const activeStreamUrl = streamUrls[currentMirrorIndex] || streamUrls[0] || '';
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [buffered, setBuffered] = useState(0);
+  const [isLoading, setIsLoading] = useState(true);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  // UI Visibility & Gestures
+  const [showControls, setShowControls] = useState(true);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const controlsTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastTapRef = useRef<{ time: number; side: 'left' | 'right' } | null>(null);
+  const [seekBadge, setSeekBadge] = useState<{ side: 'left' | 'right'; id: number } | null>(null);
+  const seekBadgeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Settings: Quality, Speed, Subtitles
+  const [qualities, setQualities] = useState<Array<{ height: number; level: number }>>([]);
+  const [selectedQuality, setSelectedQuality] = useState<number | 'auto'>('auto');
+  const [selectedSpeed, setSelectedSpeed] = useState<number>(1);
+  const [selectedSubtitleIndex, setSelectedSubtitleIndex] = useState<number>(-1);
+  const [subCues, setSubCues] = useState<SubtitleCue[]>([]);
+  const [activeSubtitleText, setActiveSubtitleText] = useState<string | null>(null);
+  const [subtitleSearch, setSubtitleSearch] = useState('');
+
+  // Drawers / Bottom Sheets
+  const [showSettingsSheet, setShowSettingsSheet] = useState(false);
+  const [showSubtitlesSheet, setShowSubtitlesSheet] = useState(false);
+  const [activeSettingsTab, setActiveSettingsTab] = useState<'speed' | 'quality' | 'mirror'>('mirror');
+
+  // Mirror Stall & Auto-failover Timer
+  const mirrorStallTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const resetControlsTimer = useCallback(() => {
+    if (controlsTimeoutRef.current) clearTimeout(controlsTimeoutRef.current);
+    setShowControls(true);
+    controlsTimeoutRef.current = setTimeout(() => {
+      setShowControls(false);
+    }, 3800);
+  }, []);
+
+  const clearControlsTimer = useCallback(() => {
+    if (controlsTimeoutRef.current) clearTimeout(controlsTimeoutRef.current);
+  }, []);
+
+  // Fullscreen orientation toggle
+  const toggleFullscreen = useCallback(async () => {
+    const next = !isFullscreen;
+    setIsFullscreen(next);
+    try {
+      if (next) {
+        await ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.LANDSCAPE);
+      } else {
+        await ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP);
+      }
+    } catch {}
+  }, [isFullscreen]);
+
+  // Handle hardware back on Android in fullscreen
+  useEffect(() => {
+    const backHandler = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (isFullscreen) {
+        toggleFullscreen();
+        return true;
+      }
+      return false;
+    });
+    return () => backHandler.remove();
+  }, [isFullscreen, toggleFullscreen]);
+
+  // Clean up orientation when unmounting
+  useEffect(() => {
+    return () => {
+      ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => {});
+    };
+  }, []);
+
+  // Format seconds to mm:ss or hh:mm:ss
+  const formatTime = (secs: number) => {
+    if (isNaN(secs) || secs < 0) return '00:00';
+    const h = Math.floor(secs / 3600);
+    const m = Math.floor((secs % 3600) / 60);
+    const s = Math.floor(secs % 60);
+    const mm = m < 10 ? `0${m}` : `${m}`;
+    const ss = s < 10 ? `0${s}` : `${s}`;
+    return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+  };
+
+  // Trigger seek with visual animation
+  const triggerSeek = (delta: number) => {
+    const side = delta < 0 ? 'left' : 'right';
+    const nextTime = Math.max(0, Math.min(duration || Infinity, currentTime + delta));
+    webViewRef.current?.injectJavaScript(`window.__player?.seek(${nextTime}); true;`);
+    setCurrentTime(nextTime);
+    onSeek?.(nextTime);
+
+    if (seekBadgeTimerRef.current) clearTimeout(seekBadgeTimerRef.current);
+    setSeekBadge({ side, id: Date.now() });
+    seekBadgeTimerRef.current = setTimeout(() => setSeekBadge(null), 700);
+    resetControlsTimer();
+  };
+
+  // Failover to next mirror
+  const failoverToNextMirror = useCallback(() => {
+    if (mirrorStallTimerRef.current) clearTimeout(mirrorStallTimerRef.current);
+
+    if (streamUrls.length > currentMirrorIndex + 1) {
+      const next = currentMirrorIndex + 1;
+      console.info(`[CustomPhonePlayer] Failing over to Mirror ${next + 1}`);
+      setCurrentMirrorIndex(next);
+      onMirrorChange?.(next);
+    } else {
+      console.warn('[CustomPhonePlayer] All stream mirrors failed on VaPlayer');
+      setIsLoading(false);
+      setErrorMessage('All stream mirrors failed for this title.');
+      onAllMirrorsFailed?.();
+    }
+  }, [currentMirrorIndex, streamUrls, onMirrorChange, onAllMirrorsFailed]);
+
+  // Load stream in WebView
+  const loadActiveStream = useCallback(() => {
+    if (!activeStreamUrl || !isWebViewReadyRef.current) return;
+
+    setIsLoading(true);
+    setErrorMessage(null);
+
+    // 9s stall guard for dead/hanging CDN links
+    if (mirrorStallTimerRef.current) clearTimeout(mirrorStallTimerRef.current);
+    mirrorStallTimerRef.current = setTimeout(() => {
+      console.warn('[CustomPhonePlayer] Stream load stall timeout (9s)');
+      failoverToNextMirror();
+    }, 9000);
+
+    const startT = currentTime > 0 ? currentTime : initialTime;
+    webViewRef.current?.injectJavaScript(`
+      window.__player?.load('${activeStreamUrl}', ${startT}, ${autoPlay});
+      true;
+    `);
+  }, [activeStreamUrl, currentTime, initialTime, autoPlay, failoverToNextMirror]);
+
+  useEffect(() => {
+    loadActiveStream();
+  }, [activeStreamUrl, loadActiveStream]);
+
+  // Subtitle auto-select first English track
+  useEffect(() => {
+    if (subtitles && subtitles.length > 0 && selectedSubtitleIndex === -1) {
+      const engIdx = subtitles.findIndex(s => s.label?.toLowerCase().includes('english'));
+      if (engIdx >= 0) {
+        setSelectedSubtitleIndex(engIdx);
+      }
+    }
+  }, [subtitles, selectedSubtitleIndex]);
+
+  // Load selected subtitle cues
+  useEffect(() => {
+    let cancelled = false;
+    if (selectedSubtitleIndex < 0 || !subtitles[selectedSubtitleIndex]) {
+      setSubCues([]);
+      setActiveSubtitleText(null);
+      return;
+    }
+
+    const sub = subtitles[selectedSubtitleIndex];
+    fetchSubtitleContent(sub.url).then(raw => {
+      if (cancelled || !raw) return;
+      const parsed = parseSubtitles(raw);
+      setSubCues(parsed);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedSubtitleIndex, subtitles]);
+
+  // Update active subtitle cue on currentTime change
+  useEffect(() => {
+    if (subCues.length === 0) {
+      if (activeSubtitleText) setActiveSubtitleText(null);
+      return;
+    }
+    const match = subCues.find(c => currentTime >= c.start && currentTime <= c.end);
+    setActiveSubtitleText(match ? match.text : null);
+  }, [currentTime, subCues]);
+
+  // Watch Party Guest Sync
+  useEffect(() => {
+    if (targetIsPlaying === undefined) return;
+    if (targetIsPlaying && !isPlaying) {
+      webViewRef.current?.injectJavaScript(`window.__player?.play(); true;`);
+    } else if (!targetIsPlaying && isPlaying) {
+      webViewRef.current?.injectJavaScript(`window.__player?.pause(); true;`);
+    }
+  }, [targetIsPlaying, isPlaying]);
+
+  useEffect(() => {
+    if (targetTimestamp === undefined || targetTimestamp < 0) return;
+    if (Math.abs(currentTime - targetTimestamp) > 1.8) {
+      webViewRef.current?.injectJavaScript(`window.__player?.seek(${targetTimestamp}); true;`);
+      setCurrentTime(targetTimestamp);
+    }
+  }, [targetTimestamp, currentTime]);
+
+  useEffect(() => {
+    if (targetMirrorIndex !== undefined && targetMirrorIndex !== currentMirrorIndex) {
+      if (streamUrls[targetMirrorIndex]) {
+        setCurrentMirrorIndex(targetMirrorIndex);
+      }
+    }
+  }, [targetMirrorIndex, currentMirrorIndex, streamUrls]);
+
+  // Handle messages from WebView Hls player
+  const handleMessage = (event: WebViewMessageEvent) => {
+    try {
+      const data = JSON.parse(event.nativeEvent.data);
+      switch (data.type) {
+        case 'PLAYER_READY':
+          isWebViewReadyRef.current = true;
+          loadActiveStream();
+          break;
+        case 'MANIFEST_PARSED':
+          if (mirrorStallTimerRef.current) clearTimeout(mirrorStallTimerRef.current);
+          setIsLoading(false);
+          if (Array.isArray(data.levels) && data.levels.length > 0) {
+            const unique = data.levels.filter(
+              (v: any, i: number, a: any[]) => a.findIndex((t: any) => t.height === v.height) === i
+            );
+            setQualities(unique);
+          }
+          break;
+        case 'TIME_UPDATE':
+          if (mirrorStallTimerRef.current) clearTimeout(mirrorStallTimerRef.current);
+          setIsLoading(false);
+          setCurrentTime(data.currentTime || 0);
+          if (data.duration && data.duration > 0) setDuration(data.duration);
+          if (data.buffered) setBuffered(data.buffered);
+          onTimeUpdate?.(data.currentTime, data.duration || duration);
+          break;
+        case 'PLAY':
+          setIsPlaying(true);
+          setIsLoading(false);
+          onPlay?.();
+          break;
+        case 'PAUSE':
+          setIsPlaying(false);
+          onPause?.();
+          break;
+        case 'WAITING':
+          setIsLoading(true);
+          break;
+        case 'PLAYING':
+          setIsLoading(false);
+          break;
+        case 'FATAL_NETWORK_ERROR':
+        case 'FATAL_ERROR':
+          failoverToNextMirror();
+          break;
+      }
+    } catch {}
+  };
+
+  // Tap handler (detects single tap for controls, double tap for -10s / +10s seek)
+  const handleTouchZone = (side: 'left' | 'right') => {
+    const now = Date.now();
+    const last = lastTapRef.current;
+
+    if (last && now - last.time < 320 && last.side === side) {
+      // Double tap!
+      lastTapRef.current = null;
+      triggerSeek(side === 'left' ? -10 : 10);
+    } else {
+      lastTapRef.current = { time: now, side };
+      setTimeout(() => {
+        if (lastTapRef.current?.time === now) {
+          // Single tap confirmed -> toggle controls
+          lastTapRef.current = null;
+          setShowControls(prev => {
+            if (!prev) resetControlsTimer();
+            else clearControlsTimer();
+            return !prev;
+          });
+        }
+      }, 330);
+    }
+  };
+
+  // Scrubber touch drag handler
+  const [isScrubbing, setIsScrubbing] = useState(false);
+  const [scrubValue, setScrubValue] = useState(0);
+  const trackLayoutRef = useRef<{ x: number; width: number }>({ x: 0, width: 1 });
+
+  const panResponder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      onMoveShouldSetPanResponder: () => true,
+      onPanResponderGrant: (evt) => {
+        setIsScrubbing(true);
+        clearControlsTimer();
+        const touchX = evt.nativeEvent.locationX;
+        const ratio = Math.max(0, Math.min(1, touchX / trackLayoutRef.current.width));
+        setScrubValue(ratio * duration);
+      },
+      onPanResponderMove: (evt) => {
+        const touchX = evt.nativeEvent.locationX;
+        const ratio = Math.max(0, Math.min(1, touchX / trackLayoutRef.current.width));
+        setScrubValue(ratio * duration);
+      },
+      onPanResponderRelease: () => {
+        setIsScrubbing(false);
+        webViewRef.current?.injectJavaScript(`window.__player?.seek(${scrubValue}); true;`);
+        setCurrentTime(scrubValue);
+        onSeek?.(scrubValue);
+        resetControlsTimer();
+      },
+    })
+  ).current;
+
+  // Subtitle filter
+  const filteredSubtitles = subtitles.filter(s =>
+    s.label.toLowerCase().includes(subtitleSearch.toLowerCase())
+  );
+
+  const activeProgress = isScrubbing ? (scrubValue / (duration || 1)) * 100 : (currentTime / (duration || 1)) * 100;
+  const bufferedProgress = (buffered / (duration || 1)) * 100;
+
+  const playerDisplayHeight = isFullscreen ? SCREEN_WIDTH : DEFAULT_PLAYER_HEIGHT;
+
+  return (
+    <View
+      style={[
+        styles.root,
+        isFullscreen
+          ? [styles.fullscreenRoot, { width: SCREEN_HEIGHT, height: SCREEN_WIDTH }]
+          : { width: SCREEN_WIDTH, height: playerDisplayHeight },
+      ]}
+    >
+      <StatusBar hidden={isFullscreen} />
+
+      {/* Hidden WebView Video Engine */}
+      <WebView
+        ref={webViewRef}
+        source={{ html: PLAYER_HTML }}
+        style={styles.videoEngine}
+        allowsInlineMediaPlayback={true}
+        mediaPlaybackRequiresUserAction={false}
+        scrollEnabled={false}
+        bounces={false}
+        onMessage={handleMessage}
+        originWhitelist={['*']}
+        javaScriptEnabled={true}
+        domStorageEnabled={true}
+      />
+
+      {/* Double-tap Seek Zones (Transparent Overlays) */}
+      <View style={StyleSheet.absoluteFillObject} pointerEvents="box-none">
+        <View style={styles.touchGrid}>
+          <TouchableOpacity
+            style={styles.touchZone}
+            activeOpacity={1}
+            onPress={() => handleTouchZone('left')}
+          />
+          <TouchableOpacity
+            style={styles.touchZone}
+            activeOpacity={1}
+            onPress={() => handleTouchZone('right')}
+          />
+        </View>
+      </View>
+
+      {/* Seek Badge Ripple (Rewind / Fast-Forward 10s) */}
+      {seekBadge && (
+        <View
+          style={[
+            styles.seekBadgeContainer,
+            seekBadge.side === 'left' ? styles.seekBadgeLeft : styles.seekBadgeRight,
+          ]}
+          pointerEvents="none"
+        >
+          <View style={styles.seekBadgeCircle}>
+            <Ionicons
+              name={seekBadge.side === 'left' ? 'play-back' : 'play-forward'}
+              size={24}
+              color="#FFF"
+            />
+            <Text style={styles.seekBadgeText}>{seekBadge.side === 'left' ? '-10s' : '+10s'}</Text>
+          </View>
+        </View>
+      )}
+
+      {/* Active Subtitle Overlay */}
+      {activeSubtitleText && (
+        <View
+          style={[
+            styles.subtitleContainer,
+            { bottom: showControls ? (isFullscreen ? 88 : 72) : 22 },
+          ]}
+          pointerEvents="none"
+        >
+          <View style={styles.subtitlePill}>
+            <Text style={styles.subtitleText}>{activeSubtitleText}</Text>
+          </View>
+        </View>
+      )}
+
+      {/* Loading Spinner */}
+      {isLoading && (
+        <View style={styles.centerOverlay} pointerEvents="none">
+          <ActivityIndicator size="large" color={accentColor} />
+          <Text style={styles.loadingText}>
+            {streamUrls.length > 1 ? `Loading Mirror ${currentMirrorIndex + 1}…` : 'Buffering…'}
+          </Text>
+        </View>
+      )}
+
+      {/* Error Overlay */}
+      {errorMessage && (
+        <View style={styles.errorOverlay}>
+          <Ionicons name="alert-circle" size={44} color="#FF3B30" />
+          <Text style={styles.errorTitle}>Playback Stalled</Text>
+          <Text style={styles.errorSub}>{errorMessage}</Text>
+          <TouchableOpacity
+            style={[styles.retryBtn, { borderColor: accentColor }]}
+            onPress={() => {
+              setErrorMessage(null);
+              setCurrentMirrorIndex(0);
+              loadActiveStream();
+            }}
+          >
+            <Ionicons name="refresh" size={16} color={accentColor} />
+            <Text style={[styles.retryText, { color: accentColor }]}>Retry Stream</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
+      {/* ── ON-SCREEN CONTROLS OVERLAY ── */}
+      {showControls && (
+        <View style={styles.controlsLayer} pointerEvents="box-none">
+          {/* Top Bar */}
+          <View
+            style={[
+              styles.topBar,
+              {
+                paddingTop: isFullscreen ? (Platform.OS === 'ios' ? insets.top || 14 : 12) : 10,
+                paddingHorizontal: isFullscreen ? 24 : 14,
+              },
+            ]}
+          >
+            <TouchableOpacity
+              style={styles.circleBtn}
+              onPress={() => {
+                if (isFullscreen) toggleFullscreen();
+                else onBack?.();
+              }}
+              hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+            >
+              <Ionicons name={isFullscreen ? 'contract' : 'chevron-back'} size={20} color="#FFF" />
+            </TouchableOpacity>
+
+            <View style={styles.titleArea}>
+              <Text style={styles.titleText} numberOfLines={1}>
+                {cleanTitle || title}
+              </Text>
+              {mediaType === 'tv' && (
+                <Text style={styles.epSubText}>
+                  Season {season} • Episode {episode}
+                </Text>
+              )}
+            </View>
+
+            {/* Mirror Pill */}
+            <TouchableOpacity
+              style={[styles.glassPill, { borderColor: 'rgba(255,255,255,0.2)' }]}
+              onPress={() => {
+                setActiveSettingsTab('mirror');
+                setShowSettingsSheet(true);
+              }}
+            >
+              <Ionicons name="layers-outline" size={14} color="#FFF" />
+              <Text style={styles.pillText}>Mirror {currentMirrorIndex + 1}</Text>
+            </TouchableOpacity>
+
+            {/* Settings Gear */}
+            <TouchableOpacity
+              style={styles.circleBtn}
+              onPress={() => {
+                setActiveSettingsTab('speed');
+                setShowSettingsSheet(true);
+              }}
+            >
+              <Ionicons name="settings-outline" size={19} color="#FFF" />
+            </TouchableOpacity>
+          </View>
+
+          {/* Center Play / Pause / Skip Buttons */}
+          <View style={styles.centerControls} pointerEvents="box-none">
+            <TouchableOpacity
+              style={styles.seekActionBtn}
+              onPress={() => triggerSeek(-10)}
+              activeOpacity={0.7}
+            >
+              <Ionicons name="play-back" size={28} color="#FFF" />
+              <Text style={styles.seekActionText}>10</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.bigPlayBtn, { backgroundColor: accentColor }]}
+              onPress={() => {
+                if (isPlaying) {
+                  webViewRef.current?.injectJavaScript(`window.__player?.pause(); true;`);
+                } else {
+                  webViewRef.current?.injectJavaScript(`window.__player?.play(); true;`);
+                }
+                resetControlsTimer();
+              }}
+              activeOpacity={0.8}
+            >
+              <Ionicons name={isPlaying ? 'pause' : 'play'} size={32} color="#FFF" />
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.seekActionBtn}
+              onPress={() => triggerSeek(10)}
+              activeOpacity={0.7}
+            >
+              <Ionicons name="play-forward" size={28} color="#FFF" />
+              <Text style={styles.seekActionText}>10</Text>
+            </TouchableOpacity>
+          </View>
+
+          {/* Bottom Bar: Scrubber + Extra Actions */}
+          <View
+            style={[
+              styles.bottomBar,
+              {
+                paddingBottom: isFullscreen ? (Platform.OS === 'ios' ? insets.bottom || 16 : 14) : 10,
+                paddingHorizontal: isFullscreen ? 24 : 14,
+              },
+            ]}
+          >
+            {/* Scrubber Row */}
+            <View style={styles.scrubberRow}>
+              <Text style={styles.timeText}>{formatTime(isScrubbing ? scrubValue : currentTime)}</Text>
+
+              {/* Progress Slider Track */}
+              <View
+                style={styles.sliderContainer}
+                onLayout={e => {
+                  trackLayoutRef.current = {
+                    x: e.nativeEvent.layout.x,
+                    width: e.nativeEvent.layout.width,
+                  };
+                }}
+                {...panResponder.panHandlers}
+              >
+                <View style={styles.sliderTrack}>
+                  {/* Buffer progress */}
+                  <View style={[styles.sliderBuffered, { width: `${Math.min(100, bufferedProgress)}%` }]} />
+                  {/* Active progress */}
+                  <View
+                    style={[
+                      styles.sliderActive,
+                      { width: `${Math.min(100, activeProgress)}%`, backgroundColor: accentColor },
+                    ]}
+                  />
+                </View>
+                {/* Thumb Knob */}
+                <View
+                  style={[
+                    styles.sliderThumb,
+                    {
+                      left: `${Math.max(0, Math.min(97, activeProgress))}%`,
+                      backgroundColor: accentColor,
+                    },
+                  ]}
+                />
+              </View>
+
+              <Text style={styles.timeText}>{formatTime(duration)}</Text>
+            </View>
+
+            {/* Quick Actions Row */}
+            <View style={styles.actionsRow}>
+              {/* Subtitles Button */}
+              <TouchableOpacity
+                style={[
+                  styles.bottomActionBtn,
+                  selectedSubtitleIndex >= 0 && { backgroundColor: `${accentColor}33` },
+                ]}
+                onPress={() => setShowSubtitlesSheet(true)}
+              >
+                <Ionicons
+                  name="chatbox-ellipses-outline"
+                  size={18}
+                  color={selectedSubtitleIndex >= 0 ? accentColor : '#FFF'}
+                />
+                <Text
+                  style={[
+                    styles.bottomActionText,
+                    selectedSubtitleIndex >= 0 && { color: accentColor },
+                  ]}
+                >
+                  {selectedSubtitleIndex >= 0 ? subtitles[selectedSubtitleIndex]?.lang?.toUpperCase() : 'CC'}
+                </Text>
+              </TouchableOpacity>
+
+              {/* Next Episode Button */}
+              {hasNextEpisode && onNextEpisode && (
+                <TouchableOpacity style={styles.bottomActionBtn} onPress={onNextEpisode}>
+                  <Text style={[styles.bottomActionText, { color: '#FFF' }]}>Next Ep</Text>
+                  <Ionicons name="play-skip-forward" size={15} color="#FFF" />
+                </TouchableOpacity>
+              )}
+
+              <View style={{ flex: 1 }} />
+
+              {/* Fullscreen Toggle */}
+              <TouchableOpacity style={styles.bottomActionBtn} onPress={toggleFullscreen}>
+                <Ionicons name={isFullscreen ? 'contract' : 'expand'} size={18} color="#FFF" />
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      )}
+
+      {/* ── SETTINGS BOTTOM SHEET ── */}
+      <AnimatedBottomSheet
+        visible={showSettingsSheet}
+        onClose={() => setShowSettingsSheet(false)}
+        title="Playback Settings"
+      >
+        <View style={styles.sheetContent}>
+          {/* Tab Bar */}
+          <View style={styles.tabRow}>
+            <TouchableOpacity
+              style={[styles.tabBtn, activeSettingsTab === 'mirror' && styles.activeTabBtn]}
+              onPress={() => setActiveSettingsTab('mirror')}
+            >
+              <Text
+                style={[
+                  styles.tabText,
+                  activeSettingsTab === 'mirror' && { color: accentColor, fontWeight: '700' },
+                ]}
+              >
+                Mirrors
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.tabBtn, activeSettingsTab === 'speed' && styles.activeTabBtn]}
+              onPress={() => setActiveSettingsTab('speed')}
+            >
+              <Text
+                style={[
+                  styles.tabText,
+                  activeSettingsTab === 'speed' && { color: accentColor, fontWeight: '700' },
+                ]}
+              >
+                Speed ({selectedSpeed}x)
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.tabBtn, activeSettingsTab === 'quality' && styles.activeTabBtn]}
+              onPress={() => setActiveSettingsTab('quality')}
+            >
+              <Text
+                style={[
+                  styles.tabText,
+                  activeSettingsTab === 'quality' && { color: accentColor, fontWeight: '700' },
+                ]}
+              >
+                Quality
+              </Text>
+            </TouchableOpacity>
+          </View>
+
+          {/* Mirrors Tab */}
+          {activeSettingsTab === 'mirror' && (
+            <View style={styles.optionsList}>
+              {streamUrls.map((_, idx) => {
+                const isCur = idx === currentMirrorIndex;
+                return (
+                  <TouchableOpacity
+                    key={idx}
+                    style={[styles.sheetOption, isCur && { backgroundColor: `${accentColor}20` }]}
+                    onPress={() => {
+                      setCurrentMirrorIndex(idx);
+                      onMirrorChange?.(idx);
+                      setShowSettingsSheet(false);
+                    }}
+                  >
+                    <Ionicons name="server-outline" size={18} color={isCur ? accentColor : '#FFF'} />
+                    <Text style={[styles.sheetOptionText, isCur && { color: accentColor, fontWeight: '700' }]}>
+                      Mirror {idx + 1}
+                    </Text>
+                    {isCur && <Ionicons name="checkmark" size={18} color={accentColor} />}
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          )}
+
+          {/* Speed Tab */}
+          {activeSettingsTab === 'speed' && (
+            <View style={styles.optionsList}>
+              {SPEED_OPTIONS.map(s => {
+                const isCur = selectedSpeed === s;
+                return (
+                  <TouchableOpacity
+                    key={s}
+                    style={[styles.sheetOption, isCur && { backgroundColor: `${accentColor}20` }]}
+                    onPress={() => {
+                      setSelectedSpeed(s);
+                      webViewRef.current?.injectJavaScript(`window.__player?.setRate(${s}); true;`);
+                      setShowSettingsSheet(false);
+                    }}
+                  >
+                    <Text style={[styles.sheetOptionText, isCur && { color: accentColor, fontWeight: '700' }]}>
+                      {s === 1 ? '1.0x (Normal)' : `${s}x`}
+                    </Text>
+                    {isCur && <Ionicons name="checkmark" size={18} color={accentColor} />}
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          )}
+
+          {/* Quality Tab */}
+          {activeSettingsTab === 'quality' && (
+            <View style={styles.optionsList}>
+              <TouchableOpacity
+                style={[styles.sheetOption, selectedQuality === 'auto' && { backgroundColor: `${accentColor}20` }]}
+                onPress={() => {
+                  setSelectedQuality('auto');
+                  webViewRef.current?.injectJavaScript(`window.__player?.setLevel(-1); true;`);
+                  setShowSettingsSheet(false);
+                }}
+              >
+                <Text
+                  style={[
+                    styles.sheetOptionText,
+                    selectedQuality === 'auto' && { color: accentColor, fontWeight: '700' },
+                  ]}
+                >
+                  Auto (Adaptive)
+                </Text>
+                {selectedQuality === 'auto' && <Ionicons name="checkmark" size={18} color={accentColor} />}
+              </TouchableOpacity>
+
+              {qualities.map(q => {
+                const isCur = selectedQuality === q.level;
+                return (
+                  <TouchableOpacity
+                    key={q.level}
+                    style={[styles.sheetOption, isCur && { backgroundColor: `${accentColor}20` }]}
+                    onPress={() => {
+                      setSelectedQuality(q.level);
+                      webViewRef.current?.injectJavaScript(`window.__player?.setLevel(${q.level}); true;`);
+                      setShowSettingsSheet(false);
+                    }}
+                  >
+                    <Text style={[styles.sheetOptionText, isCur && { color: accentColor, fontWeight: '700' }]}>
+                      {q.height}p
+                    </Text>
+                    {isCur && <Ionicons name="checkmark" size={18} color={accentColor} />}
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          )}
+        </View>
+      </AnimatedBottomSheet>
+
+      {/* ── SUBTITLES BOTTOM SHEET ── */}
+      <AnimatedBottomSheet
+        visible={showSubtitlesSheet}
+        onClose={() => setShowSubtitlesSheet(false)}
+        title="Subtitles / Captions"
+      >
+        <View style={styles.sheetContent}>
+          {subtitles.length > 5 && (
+            <View style={styles.searchBox}>
+              <Ionicons name="search" size={16} color="rgba(255,255,255,0.4)" />
+              <TextInput
+                style={styles.searchInput}
+                placeholder="Search languages…"
+                placeholderTextColor="rgba(255,255,255,0.4)"
+                value={subtitleSearch}
+                onChangeText={setSubtitleSearch}
+              />
+            </View>
+          )}
+
+          <TouchableOpacity
+            style={[styles.sheetOption, selectedSubtitleIndex === -1 && { backgroundColor: `${accentColor}20` }]}
+            onPress={() => {
+              setSelectedSubtitleIndex(-1);
+              setShowSubtitlesSheet(false);
+            }}
+          >
+            <Ionicons name="close-circle-outline" size={18} color={selectedSubtitleIndex === -1 ? accentColor : '#FFF'} />
+            <Text
+              style={[
+                styles.sheetOptionText,
+                selectedSubtitleIndex === -1 && { color: accentColor, fontWeight: '700' },
+              ]}
+            >
+              Off
+            </Text>
+            {selectedSubtitleIndex === -1 && <Ionicons name="checkmark" size={18} color={accentColor} />}
+          </TouchableOpacity>
+
+          <FlatList
+            data={filteredSubtitles}
+            keyExtractor={(_, i) => String(i)}
+            style={{ maxHeight: 280 }}
+            showsVerticalScrollIndicator={false}
+            renderItem={({ item, index }) => {
+              const isCur = selectedSubtitleIndex === index;
+              return (
+                <TouchableOpacity
+                  style={[styles.sheetOption, isCur && { backgroundColor: `${accentColor}20` }]}
+                  onPress={() => {
+                    setSelectedSubtitleIndex(index);
+                    setShowSubtitlesSheet(false);
+                  }}
+                >
+                  <Ionicons name="chatbubble-outline" size={16} color={isCur ? accentColor : '#FFF'} />
+                  <Text style={[styles.sheetOptionText, isCur && { color: accentColor, fontWeight: '700' }]}>
+                    {item.label}
+                  </Text>
+                  {isCur && <Ionicons name="checkmark" size={18} color={accentColor} />}
+                </TouchableOpacity>
+              );
+            }}
+          />
+        </View>
+      </AnimatedBottomSheet>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: {
+    backgroundColor: '#000',
+    overflow: 'hidden',
+    position: 'relative',
+  },
+  fullscreenRoot: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    zIndex: 99999,
+  },
+  videoEngine: {
+    flex: 1,
+    backgroundColor: '#000',
+  },
+  touchGrid: {
+    flex: 1,
+    flexDirection: 'row',
+  },
+  touchZone: {
+    flex: 1,
+  },
+  centerOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    justifyContent: 'center',
+    alignItems: 'center',
+    backgroundColor: 'rgba(0,0,0,0.55)',
+    gap: 12,
+  },
+  loadingText: {
+    color: '#FFF',
+    fontSize: 13,
+    fontWeight: '600',
+    textShadowColor: 'rgba(0,0,0,0.8)',
+    textShadowRadius: 3,
+  },
+  errorOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    justifyContent: 'center',
+    alignItems: 'center',
+    backgroundColor: '#08090E',
+    gap: 8,
+    paddingHorizontal: 24,
+  },
+  errorTitle: {
+    color: '#FFF',
+    fontSize: 17,
+    fontWeight: '700',
+    marginTop: 4,
+  },
+  errorSub: {
+    color: 'rgba(255,255,255,0.6)',
+    fontSize: 13,
+    textAlign: 'center',
+  },
+  retryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    borderWidth: 1.5,
+    borderRadius: 20,
+    paddingHorizontal: 18,
+    paddingVertical: 8,
+    marginTop: 10,
+  },
+  retryText: {
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  seekBadgeContainer: {
+    position: 'absolute',
+    top: '40%',
+    zIndex: 100,
+  },
+  seekBadgeLeft: {
+    left: '15%',
+  },
+  seekBadgeRight: {
+    right: '15%',
+  },
+  seekBadgeCircle: {
+    width: 68,
+    height: 68,
+    borderRadius: 34,
+    backgroundColor: 'rgba(0,0,0,0.7)',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  seekBadgeText: {
+    color: '#FFF',
+    fontSize: 11,
+    fontWeight: '700',
+    marginTop: 2,
+  },
+  subtitleContainer: {
+    position: 'absolute',
+    left: 16,
+    right: 16,
+    alignItems: 'center',
+    zIndex: 90,
+  },
+  subtitlePill: {
+    backgroundColor: 'rgba(0,0,0,0.78)',
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 8,
+    maxWidth: '90%',
+  },
+  subtitleText: {
+    color: '#FFF',
+    fontSize: 15,
+    fontWeight: '600',
+    textAlign: 'center',
+    lineHeight: 20,
+    textShadowColor: 'rgba(0,0,0,0.9)',
+    textShadowRadius: 4,
+  },
+  controlsLayer: {
+    ...StyleSheet.absoluteFillObject,
+    justifyContent: 'space-between',
+    backgroundColor: 'rgba(0,0,0,0.38)',
+  },
+  topBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  circleBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: 'rgba(0,0,0,0.5)',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  titleArea: {
+    flex: 1,
+  },
+  titleText: {
+    color: '#FFF',
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  epSubText: {
+    color: 'rgba(255,255,255,0.65)',
+    fontSize: 11,
+    fontWeight: '500',
+  },
+  glassPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(0,0,0,0.5)',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  pillText: {
+    color: '#FFF',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  centerControls: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 36,
+  },
+  bigPlayBtn: {
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    justifyContent: 'center',
+    alignItems: 'center',
+    elevation: 4,
+  },
+  seekActionBtn: {
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  seekActionText: {
+    color: '#FFF',
+    fontSize: 10,
+    fontWeight: '700',
+    marginTop: -2,
+  },
+  bottomBar: {
+    gap: 8,
+  },
+  scrubberRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  timeText: {
+    color: '#FFF',
+    fontSize: 12,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
+  sliderContainer: {
+    flex: 1,
+    height: 30,
+    justifyContent: 'center',
+    position: 'relative',
+  },
+  sliderTrack: {
+    height: 4,
+    backgroundColor: 'rgba(255,255,255,0.25)',
+    borderRadius: 2,
+    overflow: 'hidden',
+    position: 'relative',
+  },
+  sliderBuffered: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    left: 0,
+    backgroundColor: 'rgba(255,255,255,0.4)',
+  },
+  sliderActive: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    left: 0,
+  },
+  sliderThumb: {
+    position: 'absolute',
+    width: 14,
+    height: 14,
+    borderRadius: 7,
+    top: 8,
+    borderWidth: 2,
+    borderColor: '#FFF',
+  },
+  actionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  bottomActionBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 12,
+    backgroundColor: 'rgba(0,0,0,0.5)',
+  },
+  bottomActionText: {
+    color: '#FFF',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  sheetContent: {
+    paddingHorizontal: 16,
+    paddingBottom: 20,
+  },
+  tabRow: {
+    flexDirection: 'row',
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.1)',
+    marginBottom: 12,
+  },
+  tabBtn: {
+    flex: 1,
+    paddingVertical: 10,
+    alignItems: 'center',
+  },
+  activeTabBtn: {
+    borderBottomWidth: 2,
+    borderColor: '#8b5cf6',
+  },
+  tabText: {
+    color: 'rgba(255,255,255,0.7)',
+    fontSize: 13,
+  },
+  optionsList: {
+    gap: 4,
+  },
+  sheetOption: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 12,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+  },
+  sheetOptionText: {
+    color: '#FFF',
+    fontSize: 14,
+    flex: 1,
+    marginLeft: 10,
+  },
+  searchBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: 'rgba(255,255,255,0.08)',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    height: 38,
+    marginBottom: 10,
+    gap: 8,
+  },
+  searchInput: {
+    flex: 1,
+    color: '#FFF',
+    fontSize: 13,
+  },
+});

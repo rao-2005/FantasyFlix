@@ -34,6 +34,8 @@ import { useContinuityStore } from '../../store/continuityStore';
 import { AppDialog } from '../ui/AppDialog';
 import { AnimatedBottomSheet } from '../ui/AnimatedBottomSheet';
 import { useTheme } from '../../constants/ThemeContext';
+import { CustomPhonePlayer } from './CustomPhonePlayer';
+import { extractVaPlayerStream, ExtractedStreamData } from '../../api/vaplayerStream';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 export const PLAYER_HEIGHT = Math.round(SCREEN_WIDTH * (9 / 16));
@@ -581,6 +583,61 @@ export function VideoPlayer({
     return url;
   }, [selectedProvider, mediaType, tmdbId, imdbId, season, episode, resumeAt]);
 
+  // ─── VaPlayer Direct Stream Extraction (Mobile) ─────────────────────────
+  const [vaStreamData, setVaStreamData] = useState<ExtractedStreamData | null>(null);
+  const [isExtractingVa, setIsExtractingVa] = useState(false);
+  const [vaExtractError, setVaExtractError] = useState<string | null>(null);
+  const [fallbackToWebPlayer, setFallbackToWebPlayer] = useState(false);
+
+  // Reset fallback if user intentionally switches provider, season, or episode
+  useEffect(() => {
+    setFallbackToWebPlayer(false);
+  }, [selectedId, season, episode]);
+
+  useEffect(() => {
+    if (selectedProvider?.id !== 'vaplayer' || fallbackToWebPlayer) {
+      setVaStreamData(null);
+      setIsExtractingVa(false);
+      return;
+    }
+
+    let isCancelled = false;
+    setIsExtractingVa(true);
+    setVaExtractError(null);
+
+    extractVaPlayerStream({
+      tmdbId,
+      type: mediaType,
+      season,
+      episode,
+      imdbId,
+    })
+      .then(res => {
+        if (isCancelled) return;
+        setIsExtractingVa(false);
+        if (res.success && res.streamUrls && res.streamUrls.length > 0) {
+          setVaStreamData(res);
+        } else {
+          setVaExtractError(res.error || 'Could not extract direct stream from VaPlayer');
+        }
+      })
+      .catch(err => {
+        if (isCancelled) return;
+        setIsExtractingVa(false);
+        setVaExtractError(err.message || 'Stream extraction failed');
+      });
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [selectedProvider?.id, tmdbId, mediaType, season, episode, imdbId, fallbackToWebPlayer, playerKey]);
+
+  const isCustomPlayerActive =
+    selectedProvider?.id === 'vaplayer' &&
+    !fallbackToWebPlayer &&
+    vaStreamData?.streamUrls &&
+    vaStreamData.streamUrls.length > 0;
+
   // Save on interval and AppState changes
   useEffect(() => {
     const interval = setInterval(() => {
@@ -837,7 +894,79 @@ export function VideoPlayer({
       {/* ── Player Frame ── */}
       <View style={[styles.playerFrame, { borderColor }]}>
 
-        {!hasError && embedUrl && !playbackTakenOver ? (
+        {isCustomPlayerActive && vaStreamData?.streamUrls ? (
+          <CustomPhonePlayer
+            streamUrls={vaStreamData.streamUrls}
+            title={title}
+            cleanTitle={title.replace(/\s*—\s*S\d+.*$/, '')}
+            posterPath={posterPath}
+            initialTime={resumeAt}
+            subtitles={vaStreamData.subtitles || []}
+            mediaType={mediaType}
+            season={season}
+            episode={episode}
+            totalSeasons={tvSeasons.length}
+            totalEpisodes={maxEpisodes}
+            accentColor={accentColor}
+            isDark={isDark}
+            onBack={() => router.back()}
+            onNextEpisode={() => {
+              if (episode < maxEpisodes) {
+                setEpisode(ep => ep + 1);
+                if (isWPActive && wpStore.isHost) {
+                  wpStore.updateRoomState({ season, episode: episode + 1, timestamp: 0 });
+                }
+              } else if (season < tvSeasons.length) {
+                setSeason(s => s + 1);
+                setEpisode(1);
+                if (isWPActive && wpStore.isHost) {
+                  wpStore.updateRoomState({ season: season + 1, episode: 1, timestamp: 0 });
+                }
+              }
+            }}
+            hasNextEpisode={mediaType === 'tv' && (episode < maxEpisodes || season < tvSeasons.length)}
+            onTimeUpdate={(cur, dur) => {
+              localProgressRef.current = cur;
+              if (dur > 0) durationRef.current = dur;
+              if (isWPActive && wpStore.isHost) {
+                if (!wpStore.isPlaying || Math.abs(wpStore.timestamp - cur) > 5) {
+                  wpStore.updateRoomState({ timestamp: cur, isPlaying: true });
+                }
+              }
+            }}
+            onPlay={() => {
+              if (isWPActive && wpStore.isHost && !wpStore.isPlaying) {
+                wpStore.updateRoomState({ isPlaying: true });
+              }
+            }}
+            onPause={() => {
+              saveCurrentProgress();
+              if (isWPActive && wpStore.isHost && wpStore.isPlaying) {
+                wpStore.updateRoomState({ timestamp: localProgressRef.current, isPlaying: false });
+              }
+            }}
+            onSeek={(time) => {
+              localProgressRef.current = time;
+              if (isWPActive && wpStore.isHost) {
+                wpStore.updateRoomState({ timestamp: time });
+              }
+            }}
+            onMirrorChange={(mirrorIdx) => {
+              if (isWPActive && wpStore.isHost) {
+                wpStore.updateRoomState({ mirror: mirrorIdx });
+              }
+            }}
+            onAllMirrorsFailed={() => {
+              setFallbackToWebPlayer(true);
+            }}
+            isWPActive={isWPActive}
+            isWPHost={wpStore.isHost}
+            targetIsPlaying={isWPActive && !wpStore.isHost ? wpStore.isPlaying : undefined}
+            targetTimestamp={isWPActive && !wpStore.isHost ? wpStore.timestamp : undefined}
+            targetMirrorIndex={isWPActive && !wpStore.isHost ? wpStore.mirror : undefined}
+            autoPlay={isWPActive && !wpStore.isHost ? wpStore.isPlaying : true}
+          />
+        ) : !hasError && embedUrl && !playbackTakenOver ? (
           <WebView
             key={`${playerKey}_${embedUrl}`}
             ref={webViewRef}
@@ -924,6 +1053,68 @@ export function VideoPlayer({
             userAgent={userAgent}
           />
         ) : null}
+
+        {/* VaPlayer Stream Extracting Overlay */}
+        {isExtractingVa && (
+          <View style={styles.overlay} pointerEvents="none">
+            {posterPath && (
+              <AnimatedExpoImage
+                source={{ uri: getImageUrl(posterPath, 'w500') ?? undefined }}
+                style={[StyleSheet.absoluteFillObject, { opacity: 0.35 }]}
+                contentFit="cover"
+                sharedTransitionTag={`poster-${tmdbId}`}
+              />
+            )}
+            <ActivityIndicator size="large" color={accentColor} />
+            <Text
+              style={[
+                styles.overlayText,
+                {
+                  color: 'rgba(255,255,255,0.7)',
+                  textShadowColor: 'rgba(0,0,0,0.8)',
+                  textShadowRadius: 4,
+                  textShadowOffset: { width: 0, height: 1 },
+                },
+              ]}
+            >
+              Extracting direct stream from VaPlayer…
+            </Text>
+          </View>
+        )}
+
+        {/* VaPlayer Stream Extraction Error Overlay */}
+        {vaExtractError && !fallbackToWebPlayer && selectedProvider?.id === 'vaplayer' && (
+          <View style={styles.overlay}>
+            <Ionicons name="alert-circle-outline" size={44} color="rgba(255,255,255,0.3)" />
+            <Text style={styles.errTitle}>Stream Extraction Failed</Text>
+            <Text style={styles.errSub}>{vaExtractError}</Text>
+            <View style={{ flexDirection: 'row', gap: 12, marginTop: 14 }}>
+              <TouchableOpacity
+                onPress={() => setPlayerKey(k => k + 1)}
+                style={[styles.retryBtn, { borderColor: accentColor, marginTop: 0 }]}
+                activeOpacity={0.7}
+              >
+                <Ionicons name="refresh" size={15} color={accentColor} />
+                <Text style={[styles.retryText, { color: accentColor }]}>Retry</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => setFallbackToWebPlayer(true)}
+                style={[
+                  styles.retryBtn,
+                  {
+                    borderColor: 'rgba(255,255,255,0.2)',
+                    backgroundColor: 'rgba(255,255,255,0.08)',
+                    marginTop: 0,
+                  },
+                ]}
+                activeOpacity={0.7}
+              >
+                <Ionicons name="globe-outline" size={15} color="#FFF" />
+                <Text style={[styles.retryText, { color: '#FFF' }]}>Play in Web Player</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        )}
 
         {/* Loading */}
         {isLoading && (
