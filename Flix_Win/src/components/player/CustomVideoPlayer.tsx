@@ -92,6 +92,7 @@ function sanitizeSubtitleHtml(raw: string): string {
 export interface CustomVideoPlayerProps {
   streamUrls: string[];
   title?: string;
+  posterUrl?: string;
   initialTime?: number;
   thumbnailsUrl?: string;
   subtitles?: Array<{ label?: string; lang?: string; file?: string; url?: string }>;
@@ -112,6 +113,7 @@ const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   streamUrls,
   title,
+  posterUrl,
   initialTime = 0,
   subtitles = [],
   onBack,
@@ -287,6 +289,114 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     }
     return `${mm}:${ss}`;
   };
+
+  // ── macOS & Windows System Media Session (Now Playing tile in Control Center / Menu Bar) ──
+  useEffect(() => {
+    const prevDocumentTitle = document.title;
+    const mediaTitle = title || 'FantasyFlix';
+    document.title = title ? `${title} — FantasyFlix` : 'FantasyFlix';
+
+    if ('mediaSession' in navigator) {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: mediaTitle,
+        artist: 'FantasyFlix',
+        album: 'FantasyFlix',
+        artwork: posterUrl
+          ? [
+              { src: posterUrl, sizes: '512x512', type: 'image/jpeg' },
+              { src: posterUrl, sizes: '256x256', type: 'image/jpeg' },
+              { src: posterUrl, sizes: '128x128', type: 'image/jpeg' },
+            ]
+          : undefined,
+      });
+
+      const setHandler = (action: MediaSessionAction, handler: MediaSessionActionHandler | null) => {
+        try {
+          navigator.mediaSession.setActionHandler(action, handler);
+        } catch {
+          // Action not supported by platform
+        }
+      };
+
+      setHandler('play', () => {
+        videoRef.current?.play().catch(() => {});
+      });
+
+      setHandler('pause', () => {
+        videoRef.current?.pause();
+      });
+
+      setHandler('seekbackward', (details) => {
+        const skip = details.seekOffset || 10;
+        if (videoRef.current) {
+          videoRef.current.currentTime = Math.max(0, videoRef.current.currentTime - skip);
+          triggerSeekFeedback('left');
+        }
+      });
+
+      setHandler('seekforward', (details) => {
+        const skip = details.seekOffset || 10;
+        if (videoRef.current) {
+          videoRef.current.currentTime = Math.min(
+            videoRef.current.duration || Infinity,
+            videoRef.current.currentTime + skip
+          );
+          triggerSeekFeedback('right');
+        }
+      });
+
+      setHandler('seekto', (details) => {
+        if (videoRef.current && details.seekTime !== undefined) {
+          videoRef.current.currentTime = details.seekTime;
+        }
+      });
+
+      if (hasNextEpisode && onNextEpisode) {
+        setHandler('nexttrack', () => {
+          onNextEpisode();
+        });
+      } else {
+        setHandler('nexttrack', null);
+      }
+    }
+
+    return () => {
+      document.title = prevDocumentTitle;
+      if ('mediaSession' in navigator) {
+        try {
+          navigator.mediaSession.setActionHandler('play', null);
+          navigator.mediaSession.setActionHandler('pause', null);
+          navigator.mediaSession.setActionHandler('seekbackward', null);
+          navigator.mediaSession.setActionHandler('seekforward', null);
+          navigator.mediaSession.setActionHandler('seekto', null);
+          navigator.mediaSession.setActionHandler('nexttrack', null);
+          navigator.mediaSession.playbackState = 'none';
+        } catch {}
+      }
+    };
+  }, [title, posterUrl, hasNextEpisode, onNextEpisode, triggerSeekFeedback]);
+
+  // Keep system playback state (playing / paused) in sync
+  useEffect(() => {
+    if (!('mediaSession' in navigator)) return;
+    try {
+      navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
+    } catch {}
+  }, [isPlaying]);
+
+  // Keep system timeline / scrub bar in sync
+  useEffect(() => {
+    if (!('mediaSession' in navigator) || typeof navigator.mediaSession.setPositionState !== 'function') return;
+    if (duration > 0 && !isNaN(currentTime) && currentTime >= 0) {
+      try {
+        navigator.mediaSession.setPositionState({
+          duration: Math.max(0, duration),
+          playbackRate: playbackSpeed || 1,
+          position: Math.min(Math.max(0, currentTime), duration),
+        });
+      } catch {}
+    }
+  }, [currentTime, duration, playbackSpeed]);
 
   // Reset controls timer
   const triggerControls = useCallback(() => {

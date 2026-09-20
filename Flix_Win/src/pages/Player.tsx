@@ -754,6 +754,7 @@ export function Player() {
               key={`player-${provider.id}-${id}-${mediaType}-${season}-${episode}`}
               streamUrls={streamUrls}
               title={`${movieTitle}${mediaType === 'tv' ? ` — S${season}:E${episode}` : ''}`}
+              posterUrl={posterPath ? (posterPath.startsWith('http') ? posterPath : `https://image.tmdb.org/t/p/w500${posterPath}`) : undefined}
               subtitles={subtitles}
               onBack={handleBack}
               headerRight={headerRightContent}
