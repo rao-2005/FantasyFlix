@@ -108,9 +108,9 @@ function StatusCard({ state, onCheck, onInstall, onPostpone, onDownload }: {
       <Loader2 size={22} color="#a78bfa" className="animate-spin" />
     )
     if (s === 'up-to-date') return <CheckCircle size={22} color="#34d399" />
-    if (s === 'available') return <Download size={22} color="#60a5fa" />
+    if (s === 'available') return <Download size={22} color="#a78bfa" />
     if (s === 'downloading') return (
-      <Loader2 size={22} color="#60a5fa" className="animate-spin" />
+      <Loader2 size={22} color="#a78bfa" className="animate-spin" />
     )
     if (s === 'extracting') return (
       <Loader2 size={22} color="#a78bfa" className="animate-spin" />
@@ -169,8 +169,8 @@ function StatusCard({ state, onCheck, onInstall, onPostpone, onDownload }: {
     idle: 'rgba(255,255,255,0.06)',
     checking: 'rgba(139,92,246,0.08)',
     'up-to-date': 'rgba(52,211,153,0.08)',
-    available: 'rgba(96,165,250,0.08)',
-    downloading: 'rgba(96,165,250,0.08)',
+    available: 'rgba(139,92,246,0.08)',
+    downloading: 'rgba(139,92,246,0.08)',
     extracting: 'rgba(139,92,246,0.08)',
     ready: 'rgba(251,191,36,0.08)',
     error: 'rgba(248,113,113,0.08)',
@@ -181,9 +181,9 @@ function StatusCard({ state, onCheck, onInstall, onPostpone, onDownload }: {
     idle: 'rgba(255,255,255,0.06)',
     checking: 'rgba(139,92,246,0.2)',
     'up-to-date': 'rgba(52,211,153,0.2)',
-    available: 'rgba(96,165,250,0.2)',
-    downloading: 'rgba(96,165,250,0.2)',
-    extracting: 'rgba(139,92,246,0.2)',
+    available: 'rgba(139,92,246,0.25)',
+    downloading: 'rgba(139,92,246,0.25)',
+    extracting: 'rgba(139,92,246,0.25)',
     ready: 'rgba(251,191,36,0.3)',
     error: 'rgba(248,113,113,0.2)',
     unsupported: 'rgba(255,255,255,0.06)',
@@ -233,7 +233,7 @@ function StatusCard({ state, onCheck, onInstall, onPostpone, onDownload }: {
             style={{ height: 6, background: 'rgba(255,255,255,0.08)', borderRadius: 3, overflow: 'hidden' }}
           >
             <motion.div
-              style={{ height: '100%', background: 'linear-gradient(90deg, #3b82f6, #8b5cf6)', borderRadius: 3 }}
+              style={{ height: '100%', background: 'var(--accent, #8b5cf6)', borderRadius: 3 }}
               initial={{ width: '0%' }}
               animate={{ width: s === 'extracting' ? '100%' : `${p?.percent ?? 0}%` }}
               transition={{ ease: 'easeOut', duration: 0.3 }}
@@ -266,14 +266,14 @@ function StatusCard({ state, onCheck, onInstall, onPostpone, onDownload }: {
             onClick={() => window.open(state.releaseUrl!, '_blank')}
             style={{
               display: 'flex', alignItems: 'center', gap: 6,
-              background: 'rgba(96,165,250,0.2)',
-              border: '1px solid rgba(96,165,250,0.35)',
-              color: '#60a5fa', padding: '8px 20px',
+              background: 'rgba(139,92,246,0.2)',
+              border: '1px solid rgba(139,92,246,0.35)',
+              color: '#a78bfa', padding: '8px 20px',
               borderRadius: 10, fontSize: 13, fontWeight: 600,
               cursor: 'pointer', transition: 'all 0.15s',
             }}
-            onMouseEnter={e => (e.currentTarget.style.background = 'rgba(96,165,250,0.35)')}
-            onMouseLeave={e => (e.currentTarget.style.background = 'rgba(96,165,250,0.2)')}
+            onMouseEnter={e => (e.currentTarget.style.background = 'rgba(139,92,246,0.35)')}
+            onMouseLeave={e => (e.currentTarget.style.background = 'rgba(139,92,246,0.2)')}
           >
             <ExternalLink size={14} /> Download from GitHub
           </button>
@@ -283,14 +283,14 @@ function StatusCard({ state, onCheck, onInstall, onPostpone, onDownload }: {
             onClick={onDownload}
             style={{
               display: 'flex', alignItems: 'center', gap: 6,
-              background: 'rgba(96,165,250,0.2)',
-              border: '1px solid rgba(96,165,250,0.35)',
-              color: '#60a5fa', padding: '8px 20px',
+              background: 'rgba(139,92,246,0.2)',
+              border: '1px solid rgba(139,92,246,0.35)',
+              color: '#a78bfa', padding: '8px 20px',
               borderRadius: 10, fontSize: 13, fontWeight: 600,
               cursor: 'pointer', transition: 'all 0.15s',
             }}
-            onMouseEnter={e => (e.currentTarget.style.background = 'rgba(96,165,250,0.35)')}
-            onMouseLeave={e => (e.currentTarget.style.background = 'rgba(96,165,250,0.2)')}
+            onMouseEnter={e => (e.currentTarget.style.background = 'rgba(139,92,246,0.35)')}
+            onMouseLeave={e => (e.currentTarget.style.background = 'rgba(139,92,246,0.2)')}
           >
             <Download size={14} /> Download Update Now
           </button>
