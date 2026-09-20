@@ -824,17 +824,6 @@ export function CustomPhonePlayer({
               },
             ]}
           >
-            <TouchableOpacity
-              style={styles.circleBtn}
-              onPress={() => {
-                if (isFullscreen) toggleFullscreen();
-                else onBack?.();
-              }}
-              hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
-            >
-              <Ionicons name={isFullscreen ? 'contract' : 'chevron-back'} size={20} color="#FFF" />
-            </TouchableOpacity>
-
             <View style={styles.titleArea}>
               <Text style={styles.titleText} numberOfLines={1}>
                 {cleanTitle || title}
