@@ -106,6 +106,11 @@ export interface CustomVideoPlayerProps {
   hasNextEpisode?: boolean;
   isFullscreen?: boolean;
   onToggleFullscreen?: () => void;
+  mediaType?: 'movie' | 'tv';
+  season?: number;
+  episode?: number;
+  cleanTitle?: string;
+  onAllMirrorsFailed?: () => void;
 }
 
 const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2];
@@ -126,15 +131,24 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   hasNextEpisode,
   isFullscreen: propIsFullscreen,
   onToggleFullscreen,
+  mediaType,
+  season,
+  episode,
+  cleanTitle,
+  onAllMirrorsFailed,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const hlsRef = useRef<Hls | null>(null);
   const progressHoverRef = useRef<HTMLDivElement>(null);
 
-  // Stream mirror selection
+  // Stream mirror selection - always start at Mirror 1 (index 0)
   const [currentStreamIndex, setCurrentStreamIndex] = useState(0);
   const activeStreamUrl = streamUrls[currentStreamIndex] || streamUrls[0];
+
+  useEffect(() => {
+    setCurrentStreamIndex(0);
+  }, [streamUrls]);
 
   // Playback state
   const [isPlaying, setIsPlaying] = useState(false);
@@ -332,29 +346,38 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     document.title = title ? `${title} — FantasyFlix` : 'FantasyFlix';
 
     if ('mediaSession' in navigator) {
-      // Build artwork array with fallback icon guaranteed
-      const origin = window.location.origin && window.location.origin !== 'null'
-        ? window.location.origin
-        : '';
-      const iconUrl = origin ? `${origin}/icon.png` : 'icon.png';
-
       const artworkList: MediaImage[] = [];
       if (posterUrl && typeof posterUrl === 'string' && posterUrl.trim().length > 0) {
         artworkList.push(
           { src: posterUrl, sizes: '512x512', type: 'image/jpeg' },
           { src: posterUrl, sizes: '256x256', type: 'image/jpeg' },
-          { src: posterUrl, sizes: '128x128', type: 'image/jpeg' }
+          { src: posterUrl, sizes: '128x128', type: 'image/jpeg' },
+          { src: posterUrl, sizes: '96x96', type: 'image/jpeg' }
+        );
+      } else {
+        const origin = window.location.origin && window.location.origin !== 'null'
+          ? window.location.origin
+          : '';
+        const iconUrl = origin ? `${origin}/icon.png` : 'icon.png';
+        artworkList.push(
+          { src: iconUrl, sizes: '512x512', type: 'image/png' },
+          { src: iconUrl, sizes: '256x256', type: 'image/png' },
+          { src: iconUrl, sizes: '128x128', type: 'image/png' }
         );
       }
-      artworkList.push(
-        { src: iconUrl, sizes: '512x512', type: 'image/png' },
-        { src: iconUrl, sizes: '256x256', type: 'image/png' },
-        { src: iconUrl, sizes: '128x128', type: 'image/png' }
-      );
+
+      // Title line: show movie or TV series name
+      const mainTitle = cleanTitle || (title ? title.replace(/\s*—\s*S\d+.*$/, '') : 'FantasyFlix');
+      // Subtitle line: for TV series "S1 E1 – FantasyFlix", for movie "Movie Name – FantasyFlix"
+      const artistText = mediaType === 'tv' && season && episode
+        ? `S${season} E${episode}`
+        : mainTitle;
+      const albumText = 'FantasyFlix';
 
       navigator.mediaSession.metadata = new MediaMetadata({
-        title: mediaTitle,
-        artist: 'FantasyFlix',
+        title: mainTitle,
+        artist: artistText,
+        album: albumText,
         artwork: artworkList,
       });
 
@@ -432,7 +455,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
         } catch {}
       }
     };
-  }, [title, posterUrl, hasNextEpisode, onNextEpisode, triggerSeekFeedback, syncMediaPosition, duration]);
+  }, [title, cleanTitle, posterUrl, mediaType, season, episode, hasNextEpisode, onNextEpisode, triggerSeekFeedback, syncMediaPosition, duration]);
 
   // Keep system playback state (playing / paused) in sync
   useEffect(() => {
@@ -461,6 +484,14 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
 
   const initialTimeRef = useRef(initialTime);
   const networkRetryCountRef = useRef(0);
+  const mirrorStallTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearMirrorStallTimer = useCallback(() => {
+    if (mirrorStallTimerRef.current) {
+      clearTimeout(mirrorStallTimerRef.current);
+      mirrorStallTimerRef.current = null;
+    }
+  }, []);
 
   // Initialize playback (HLS or Native MP4)
   useEffect(() => {
@@ -469,6 +500,21 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
 
     setIsLoading(true);
     setErrorMessage(null);
+    clearMirrorStallTimer();
+
+    // 9s stall guard for dead/hanging mirrors that never emit errors
+    mirrorStallTimerRef.current = setTimeout(() => {
+      if (videoRef.current && (videoRef.current.currentTime === 0 || videoRef.current.paused)) {
+        console.warn(`[CustomVideoPlayer] Mirror ${currentStreamIndex + 1} timed out loading, failing over...`);
+        if (streamUrls.length > currentStreamIndex + 1) {
+          setCurrentStreamIndex((prev) => prev + 1);
+        } else {
+          setIsLoading(false);
+          setErrorMessage('All stream mirrors timed out on this server.');
+          onAllMirrorsFailed?.();
+        }
+      }
+    }, 9000);
 
     if (hlsRef.current) {
       hlsRef.current.destroy();
@@ -499,6 +545,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       hls.attachMedia(video);
 
       hls.on(Hls.Events.MANIFEST_PARSED, (_event, data) => {
+        clearMirrorStallTimer();
         setIsLoading(false);
         networkRetryCountRef.current = 0;
         const mappedQualities = data.levels.map((lvl, index) => ({
@@ -553,6 +600,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       });
 
       hls.on(Hls.Events.FRAG_BUFFERED, () => {
+        clearMirrorStallTimer();
         setIsLoading(false);
       });
 
@@ -588,6 +636,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                 } else {
                   setIsLoading(false);
                   setErrorMessage('Playback error on this stream. Please try selecting another server.');
+                  onAllMirrorsFailed?.();
                 }
               }
               break;
@@ -604,6 +653,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
               } else {
                 setIsLoading(false);
                 setErrorMessage('Playback error. Please try selecting another server.');
+                onAllMirrorsFailed?.();
               }
               break;
           }
@@ -615,6 +665,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       video.load();
 
       const onCanPlay = () => {
+        clearMirrorStallTimer();
         setIsLoading(false);
         if (video) {
           video.playbackRate = playbackSpeed;
@@ -634,6 +685,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       };
 
       const onError = () => {
+        clearMirrorStallTimer();
         console.warn('[Video] Playback error on:', activeStreamUrl);
         if (streamUrls.length > currentStreamIndex + 1) {
           console.info('[Video] Switching to next stream mirror');
@@ -641,6 +693,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
         } else {
           setIsLoading(false);
           setErrorMessage('Playback error on this stream. Please try selecting another server.');
+          onAllMirrorsFailed?.();
         }
       };
 
@@ -680,6 +733,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     }
 
     return () => {
+      clearMirrorStallTimer();
       if (hlsRef.current) {
         hlsRef.current.destroy();
         hlsRef.current = null;

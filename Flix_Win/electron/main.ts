@@ -10,6 +10,7 @@ import { createServer, IncomingMessage, ServerResponse } from 'http'
 import log from './ipc/logger'
 import { ElectronBlocker } from '@ghostery/adblocker-electron'
 import fetch from 'cross-fetch'
+import { existsSync } from 'fs'
 import { setupUpdaterIPC, handleBeforeQuit, teardownUpdater } from './ipc/updater'
 import { setupStreamExtractorIPC } from './ipc/streamExtractor'
 
@@ -67,6 +68,10 @@ if (!gotSingleInstanceLock) {
   })
 }
 
+const appIconPath = existsSync(join(APP_ROOT, 'build', 'icon.png'))
+  ? join(APP_ROOT, 'build', 'icon.png')
+  : join(APP_ROOT, 'public', 'icon.png');
+
 function createWindow() {
   if (!gotSingleInstanceLock) {
     log.warn('[Main] Skipping startup — this is the losing second instance')
@@ -74,6 +79,7 @@ function createWindow() {
   }
 
   win = new BrowserWindow({
+    icon: appIconPath,
     width: 1200,
     height: 800,
     minWidth: 900,
@@ -254,6 +260,14 @@ ipcMain.on('continuity:set-active', (_event, data: { active: boolean, deviceId?:
 
 app.whenReady().then(() => {
   log.info('[Main] app.whenReady fired')
+
+  if (process.platform === 'darwin' && app.dock) {
+    try {
+      app.dock.setIcon(appIconPath)
+    } catch (err) {
+      log.warn('[Main] Failed to set dock icon:', err)
+    }
+  }
 
   // Register updater IPC BEFORE creating the window so the renderer never
   // calls an unregistered channel.

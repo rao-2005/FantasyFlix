@@ -168,17 +168,61 @@ export function Player() {
     if (locationState?.poster && !posterPath) setPosterPath(locationState.poster);
   }, [locationState]);
 
-  // ─── Universal Stream Extraction State ───
+  // ─── Universal Stream Extraction & Auto-Failover State ───
   const [streamUrls, setStreamUrls] = useState<string[]>([]);
   const [subtitles, setSubtitles] = useState<Array<{ label?: string; lang?: string; file?: string; url?: string }>>([]);
   const [isExtracting, setIsExtracting] = useState(true);
   const [extractError, setExtractError] = useState<string | null>(null);
   const [fallbackToIframe, setFallbackToIframe] = useState(false);
 
+  // Auto-failover across servers and mirrors
+  const triedProvidersRef = useRef<Set<string>>(new Set());
+  const isAutoFailoverRef = useRef<boolean>(true);
+  const [allServersFailed, setAllServersFailed] = useState(false);
+
   // Reset iframe fallback on title, episode, or provider changes
   useEffect(() => {
     setFallbackToIframe(false);
   }, [id, mediaType, season, episode, selectedProviderId]);
+
+  // Reset auto-failover tracking when media changes
+  useEffect(() => {
+    triedProvidersRef.current.clear();
+    setAllServersFailed(false);
+    isAutoFailoverRef.current = true;
+    if (providers.length > 0 && providers[0].id !== selectedProviderId) {
+      selectProvider(providers[0].id);
+    }
+  }, [id, mediaType, season, episode]);
+
+  const tryNextProvider = useCallback(() => {
+    if (!provider) return;
+    triedProvidersRef.current.add(provider.id);
+
+    // Look for next enabled provider that hasn't been tried yet
+    const next = providers.find(
+      p => p.enabled && !triedProvidersRef.current.has(p.id) && p.id !== 'vidking' && p.id !== 'videasy'
+    );
+
+    if (next) {
+      console.info(`[AutoFailover] Auto-switching from ${provider.name} to ${next.name}`);
+      selectProvider(next.id);
+    } else {
+      console.warn('[AutoFailover] All servers and mirrors exhausted');
+      setAllServersFailed(true);
+      setIsExtracting(false);
+      setExtractError(null);
+    }
+  }, [provider, providers, selectProvider]);
+
+  const handleRetryAllServers = useCallback(() => {
+    triedProvidersRef.current.clear();
+    setAllServersFailed(false);
+    isAutoFailoverRef.current = true;
+    if (providers.length > 0) {
+      selectProvider(providers[0].id);
+    }
+  }, [providers, selectProvider]);
 
   const loadStream = useCallback(async () => {
     if (!id || !provider) return;
@@ -188,8 +232,12 @@ export function Player() {
     setExtractError(null);
 
     if (provider.id === 'vidking' || provider.id === 'videasy') {
-      setIsExtracting(false);
-      setExtractError(`Server ${provider.name} is currently unavailable. Please switch to VaPlayer, VidLink, or CineSrc.`);
+      if (isAutoFailoverRef.current) {
+        tryNextProvider();
+      } else {
+        setIsExtracting(false);
+        setExtractError(`Server ${provider.name} is currently unavailable.`);
+      }
       return;
     }
 
@@ -209,43 +257,32 @@ export function Player() {
       if (res.success && res.streamUrls && res.streamUrls.length > 0) {
         setStreamUrls(res.streamUrls);
         setSubtitles(res.subtitles || []);
+        setIsExtracting(false);
       } else {
-        if (
-          provider.id !== 'vaplayer' &&
-          provider.id !== 'vidlink' &&
-          provider.id !== 'vidrock' &&
-          provider.id !== 'cinesrc' &&
-          provider.id !== 'vidking'
-        ) {
-          // For legacy embed-only providers, seamlessly load their embed iframe if extraction fails
-          console.warn(`[Player] Extraction failed for ${provider.name}, falling back to webview iframe`);
-          setFallbackToIframe(true);
+        console.warn(`[Player] Extraction failed for ${provider.name}:`, res.error);
+        if (isAutoFailoverRef.current) {
+          tryNextProvider();
         } else {
           setExtractError(res.error || `Failed to extract stream from ${provider.name}.`);
+          setIsExtracting(false);
         }
       }
     } catch (e: any) {
-      if (
-        provider.id !== 'vaplayer' &&
-        provider.id !== 'vidlink' &&
-        provider.id !== 'vidrock' &&
-        provider.id !== 'cinesrc' &&
-        provider.id !== 'vidking'
-      ) {
-        setFallbackToIframe(true);
+      console.warn(`[Player] Extraction error for ${provider.name}:`, e);
+      if (isAutoFailoverRef.current) {
+        tryNextProvider();
       } else {
         setExtractError(e.message || 'Stream extraction error');
+        setIsExtracting(false);
       }
-    } finally {
-      setIsExtracting(false);
     }
-  }, [id, mediaType, season, episode, provider]);
+  }, [id, mediaType, season, episode, provider, tryNextProvider]);
 
   useEffect(() => {
-    if (!fallbackToIframe) {
+    if (!fallbackToIframe && !allServersFailed) {
       loadStream();
     }
-  }, [loadStream, fallbackToIframe]);
+  }, [loadStream, fallbackToIframe, allServersFailed]);
 
   // Live playback position captured from the embedded player's postMessage
   // events. Seeded with the transferred progress so a takeover chain
@@ -435,7 +472,7 @@ export function Player() {
     fetchMovieDetails(Number(id), mediaType).then(data => {
       if (!data) return;
       setMovieTitle(data.title || data.name || '');
-      setPosterPath(data.poster_path || '');
+      setPosterPath(data.poster_path || data.backdrop_path || '');
     });
   }, [id, mediaType]);
 
@@ -669,6 +706,8 @@ export function Player() {
                   key={p.id}
                   style={ITEM(p.id === selectedProviderId)}
                   onClick={() => {
+                    isAutoFailoverRef.current = false;
+                    setAllServersFailed(false);
                     selectProvider(p.id);
                     setShowProviders(false);
                     if (isWPActive && wpStore.isHost) {
@@ -740,7 +779,99 @@ export function Player() {
       {/* In-app Player for all providers vs. iFrame fallback */}
       {!playbackTakenOver && (
         !fallbackToIframe ? (
-          isExtracting || (streamUrls.length === 0 && !extractError) ? (
+          allServersFailed ? (
+            <div
+              style={{
+                width: '100%',
+                height: '100%',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 16,
+                backgroundColor: '#000',
+                padding: 24,
+                textAlign: 'center',
+              }}
+            >
+              <AlertTriangle size={48} color="#ef4444" />
+              <div style={{ fontSize: 18, color: '#fff', fontWeight: 600, maxWidth: 520 }}>
+                {`Sorry, this ${mediaType === 'tv' ? 'series / episode' : 'movie'} is not available on any servers.`}
+              </div>
+              <div style={{ fontSize: 14, color: 'rgba(255,255,255,0.6)', maxWidth: 460 }}>
+                All available servers and mirrors were automatically tested.
+              </div>
+              <div style={{ display: 'flex', gap: 12, marginTop: 8 }}>
+                <button
+                  onClick={handleRetryAllServers}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    background: 'var(--accent, #8b5cf6)',
+                    color: '#fff',
+                    border: 'none',
+                    borderRadius: 20,
+                    padding: '10px 22px',
+                    fontSize: 14,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <RefreshCw size={15} /> Retry All Servers
+                </button>
+                <button
+                  onClick={handleBack}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    background: 'rgba(255,255,255,0.12)',
+                    color: '#fff',
+                    border: '1px solid rgba(255,255,255,0.2)',
+                    borderRadius: 20,
+                    padding: '10px 20px',
+                    fontSize: 14,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <ArrowLeft size={15} /> Back
+                </button>
+              </div>
+
+              {/* Quick switch to a specific provider manually if desired */}
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'center', maxWidth: 480, marginTop: 14 }}>
+                {providers
+                  .filter((p) => p.enabled && p.id !== 'vidking' && p.id !== 'videasy')
+                  .map((p) => (
+                    <button
+                      key={p.id}
+                      onClick={() => {
+                        isAutoFailoverRef.current = false;
+                        setAllServersFailed(false);
+                        selectProvider(p.id);
+                      }}
+                      style={{
+                        padding: '7px 16px',
+                        borderRadius: 16,
+                        border: '1px solid rgba(255,255,255,0.2)',
+                        background: 'rgba(255,255,255,0.08)',
+                        color: '#fff',
+                        fontSize: 13,
+                        fontWeight: 500,
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 6,
+                      }}
+                    >
+                      <span>{p.icon || '🎬'}</span> Try {p.name} manually
+                    </button>
+                  ))}
+              </div>
+            </div>
+          ) : isExtracting || (streamUrls.length === 0 && !extractError) ? (
             <div
               style={{
                 width: '100%',
@@ -755,7 +886,9 @@ export function Player() {
             >
               <Loader2 className="animate-spin" size={44} color="var(--accent, #8b5cf6)" />
               <span style={{ color: 'rgba(255,255,255,0.7)', fontSize: 14, fontWeight: 500 }}>
-                Extracting stream from {provider.name}…
+                {isAutoFailoverRef.current && triedProvidersRef.current.size > 0
+                  ? `Checking server ${triedProvidersRef.current.size + 1} (${provider.name})…`
+                  : `Extracting stream from ${provider.name}…`}
               </span>
             </div>
           ) : streamUrls.length > 0 ? (
@@ -763,6 +896,10 @@ export function Player() {
               key={`player-${provider.id}-${id}-${mediaType}-${season}-${episode}`}
               streamUrls={streamUrls}
               title={`${movieTitle}${mediaType === 'tv' ? ` — S${season}:E${episode}` : ''}`}
+              cleanTitle={movieTitle}
+              mediaType={mediaType}
+              season={season}
+              episode={episode}
               posterUrl={posterPath ? (posterPath.startsWith('http') ? posterPath : `https://image.tmdb.org/t/p/w500${posterPath}`) : undefined}
               subtitles={subtitles}
               onBack={handleBack}
@@ -772,7 +909,15 @@ export function Player() {
               onNextEpisode={gotoNextEpisode}
               isFullscreen={isFullscreen}
               onToggleFullscreen={toggleFullscreen}
+              onAllMirrorsFailed={() => {
+                if (isAutoFailoverRef.current) {
+                  tryNextProvider();
+                }
+              }}
               onTimeUpdate={(cur, dur) => {
+                if (cur > 0) {
+                  isAutoFailoverRef.current = false;
+                }
                 progressRef.current = Math.floor(cur);
                 durationRef.current = Math.floor(dur);
 
@@ -798,6 +943,7 @@ export function Player() {
                 }
               }}
               onPlay={() => {
+                isAutoFailoverRef.current = false;
                 if (continuityLinked) {
                   updateBroadcast({
                     progress: progressRef.current,
@@ -903,7 +1049,11 @@ export function Player() {
                   .map((p) => (
                     <button
                       key={p.id}
-                      onClick={() => selectProvider(p.id)}
+                      onClick={() => {
+                        isAutoFailoverRef.current = false;
+                        setAllServersFailed(false);
+                        selectProvider(p.id);
+                      }}
                       style={{
                         padding: '7px 16px',
                         borderRadius: 16,
