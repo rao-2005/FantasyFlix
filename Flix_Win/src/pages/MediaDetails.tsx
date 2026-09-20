@@ -123,7 +123,74 @@ export function MediaDetails() {
             <span>⭐ {movie.vote_average?.toFixed(1)}/10</span>
           </div>
 
-          {/* Action Row — Play Now, Watch Party & TV Pickers in the beginning so user doesn't have to scroll */}
+          {/* Season/Episode pickers for TV above action buttons */}
+          {mediaType === 'tv' && (
+            <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginBottom: 14 }}>
+              {/* Season picker */}
+              <div style={{ position: 'relative' }}>
+                <button
+                  onClick={() => { setShowSeasonPicker(v => !v); setShowEpisodePicker(false); }}
+                  style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 18px', borderRadius: 12, background: 'rgba(255,255,255,0.1)', border: '1px solid rgba(255,255,255,0.2)', color: 'white', cursor: 'pointer', fontSize: 14, fontWeight: 500 }}
+                >
+                  Season {season}
+                  <ChevronDown size={15} />
+                </button>
+                <AnimatePresence>
+                  {showSeasonPicker && (
+                    <motion.div
+                      initial={{ opacity: 0, y: 8 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: 8 }}
+                      style={{ position: 'absolute', top: '110%', left: 0, background: 'rgba(20,20,20,0.97)', border: '1px solid rgba(255,255,255,0.12)', borderRadius: 12, padding: 8, zIndex: 50, maxHeight: 240, overflowY: 'auto', minWidth: 140, backdropFilter: 'blur(16px)', boxShadow: '0 8px 24px rgba(0,0,0,0.5)' }}
+                    >
+                      {Array.from({ length: totalSeasons }, (_, i) => i + 1).map(s => (
+                        <button
+                          key={s}
+                          onClick={() => { setSeason(s); setEpisode(1); setShowSeasonPicker(false); }}
+                          style={{ display: 'block', width: '100%', padding: '8px 14px', textAlign: 'left', background: s === season ? 'rgba(139,92,246,0.25)' : 'transparent', border: 'none', color: s === season ? 'var(--accent)' : 'white', cursor: 'pointer', borderRadius: 8, fontSize: 13, fontWeight: s === season ? 700 : 400 }}
+                        >
+                          Season {s}
+                        </button>
+                      ))}
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </div>
+
+              {/* Episode picker */}
+              <div style={{ position: 'relative' }}>
+                <button
+                  onClick={() => { setShowEpisodePicker(v => !v); setShowSeasonPicker(false); }}
+                  style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 18px', borderRadius: 12, background: 'rgba(255,255,255,0.1)', border: '1px solid rgba(255,255,255,0.2)', color: 'white', cursor: 'pointer', fontSize: 14, fontWeight: 500 }}
+                >
+                  Episode {episode}
+                  <ChevronDown size={15} />
+                </button>
+                <AnimatePresence>
+                  {showEpisodePicker && (
+                    <motion.div
+                      initial={{ opacity: 0, y: 8 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: 8 }}
+                      style={{ position: 'absolute', top: '110%', left: 0, background: 'rgba(20,20,20,0.97)', border: '1px solid rgba(255,255,255,0.12)', borderRadius: 12, padding: 8, zIndex: 50, maxHeight: 240, overflowY: 'auto', minWidth: 140, backdropFilter: 'blur(16px)', boxShadow: '0 8px 24px rgba(0,0,0,0.5)' }}
+                    >
+                      {episodes.map(ep => (
+                        <button
+                          key={ep}
+                          onClick={() => { setEpisode(ep); setShowEpisodePicker(false); }}
+                          style={{ display: 'block', width: '100%', padding: '8px 14px', textAlign: 'left', background: ep === episode ? 'rgba(139,92,246,0.25)' : 'transparent', border: 'none', color: ep === episode ? 'var(--accent)' : 'white', cursor: 'pointer', borderRadius: 8, fontSize: 13, fontWeight: ep === episode ? 700 : 400 }}
+                        >
+                          Episode {ep}
+                        </button>
+                      ))}
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </div>
+            </div>
+          )}
+
+          {/* Action Row — Play Now & Watch Party */}
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 14, marginBottom: 20 }}>
             <motion.button
               whileHover={{ scale: 1.04 }}
@@ -168,73 +235,6 @@ export function MediaDetails() {
             >
               <Users size={20} /> Watch Party
             </motion.button>
-
-            {/* Season/Episode pickers for TV right alongside action buttons */}
-            {mediaType === 'tv' && (
-              <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
-                {/* Season picker */}
-                <div style={{ position: 'relative' }}>
-                  <button
-                    onClick={() => { setShowSeasonPicker(v => !v); setShowEpisodePicker(false); }}
-                    style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 18px', borderRadius: 12, background: 'rgba(255,255,255,0.1)', border: '1px solid rgba(255,255,255,0.2)', color: 'white', cursor: 'pointer', fontSize: 14, fontWeight: 500 }}
-                  >
-                    Season {season}
-                    <ChevronDown size={15} />
-                  </button>
-                  <AnimatePresence>
-                    {showSeasonPicker && (
-                      <motion.div
-                        initial={{ opacity: 0, y: 8 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        exit={{ opacity: 0, y: 8 }}
-                        style={{ position: 'absolute', top: '110%', left: 0, background: 'rgba(20,20,20,0.97)', border: '1px solid rgba(255,255,255,0.12)', borderRadius: 12, padding: 8, zIndex: 50, maxHeight: 240, overflowY: 'auto', minWidth: 140, backdropFilter: 'blur(16px)', boxShadow: '0 8px 24px rgba(0,0,0,0.5)' }}
-                      >
-                        {Array.from({ length: totalSeasons }, (_, i) => i + 1).map(s => (
-                          <button
-                            key={s}
-                            onClick={() => { setSeason(s); setEpisode(1); setShowSeasonPicker(false); }}
-                            style={{ display: 'block', width: '100%', padding: '8px 14px', textAlign: 'left', background: s === season ? 'rgba(139,92,246,0.25)' : 'transparent', border: 'none', color: s === season ? 'var(--accent)' : 'white', cursor: 'pointer', borderRadius: 8, fontSize: 13, fontWeight: s === season ? 700 : 400 }}
-                          >
-                            Season {s}
-                          </button>
-                        ))}
-                      </motion.div>
-                    )}
-                  </AnimatePresence>
-                </div>
-
-                {/* Episode picker */}
-                <div style={{ position: 'relative' }}>
-                  <button
-                    onClick={() => { setShowEpisodePicker(v => !v); setShowSeasonPicker(false); }}
-                    style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 18px', borderRadius: 12, background: 'rgba(255,255,255,0.1)', border: '1px solid rgba(255,255,255,0.2)', color: 'white', cursor: 'pointer', fontSize: 14, fontWeight: 500 }}
-                  >
-                    Episode {episode}
-                    <ChevronDown size={15} />
-                  </button>
-                  <AnimatePresence>
-                    {showEpisodePicker && (
-                      <motion.div
-                        initial={{ opacity: 0, y: 8 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        exit={{ opacity: 0, y: 8 }}
-                        style={{ position: 'absolute', top: '110%', left: 0, background: 'rgba(20,20,20,0.97)', border: '1px solid rgba(255,255,255,0.12)', borderRadius: 12, padding: 8, zIndex: 50, maxHeight: 240, overflowY: 'auto', minWidth: 140, backdropFilter: 'blur(16px)', boxShadow: '0 8px 24px rgba(0,0,0,0.5)' }}
-                      >
-                        {episodes.map(ep => (
-                          <button
-                            key={ep}
-                            onClick={() => { setEpisode(ep); setShowEpisodePicker(false); }}
-                            style={{ display: 'block', width: '100%', padding: '8px 14px', textAlign: 'left', background: ep === episode ? 'rgba(139,92,246,0.25)' : 'transparent', border: 'none', color: ep === episode ? 'var(--accent)' : 'white', cursor: 'pointer', borderRadius: 8, fontSize: 13, fontWeight: ep === episode ? 700 : 400 }}
-                          >
-                            Episode {ep}
-                          </button>
-                        ))}
-                      </motion.div>
-                    )}
-                  </AnimatePresence>
-                </div>
-              </div>
-            )}
           </div>
 
           {/* Truncated overview with Read more toggle */}
