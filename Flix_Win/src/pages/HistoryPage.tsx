@@ -55,7 +55,9 @@ export function HistoryPage() {
       params.set('episode', String(item.episodeNumber || 1));
     }
     if (item.progress > 5) params.set('progress', String(Math.floor(item.progress)));
-    navigate(`/play/${item.type}/${item.id}?${params.toString()}`);
+    navigate(`/play/${item.type}/${item.id}?${params.toString()}`, {
+      state: { title: item.title, poster: item.thumbnail },
+    });
   };
 
   return (

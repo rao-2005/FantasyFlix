@@ -290,24 +290,73 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     return `${mm}:${ss}`;
   };
 
+  const lastMediaSyncTimeRef = useRef<number>(0);
+
   // ── macOS & Windows System Media Session (Now Playing tile in Control Center / Menu Bar) ──
+  const syncMediaPosition = useCallback((curTime?: number, durTime?: number, playRate?: number) => {
+    if (
+      !('mediaSession' in navigator) ||
+      typeof navigator.mediaSession.setPositionState !== 'function' ||
+      !videoRef.current
+    ) return;
+
+    const vid = videoRef.current;
+    const dur = durTime !== undefined && Number.isFinite(durTime) && durTime > 0
+      ? durTime
+      : (Number.isFinite(vid.duration) && vid.duration > 0
+          ? vid.duration
+          : (Number.isFinite(duration) && duration > 0 ? duration : 0));
+    const cur = curTime !== undefined && Number.isFinite(curTime) && curTime >= 0
+      ? curTime
+      : (Number.isFinite(vid.currentTime) && vid.currentTime >= 0 ? vid.currentTime : 0);
+    const rate = playRate !== undefined && Number.isFinite(playRate) && playRate > 0
+      ? playRate
+      : (Number.isFinite(vid.playbackRate) && vid.playbackRate > 0 ? vid.playbackRate : 1);
+
+    if (dur > 0 && cur <= dur && rate > 0) {
+      try {
+        navigator.mediaSession.setPositionState({
+          duration: dur,
+          playbackRate: rate,
+          position: cur,
+        });
+      } catch {
+        // Ignored
+      }
+    }
+  }, [duration]);
+
   useEffect(() => {
     const prevDocumentTitle = document.title;
-    const mediaTitle = title || 'FantasyFlix';
+    const mediaTitle = title && title.trim().length > 0 ? title : 'FantasyFlix';
     document.title = title ? `${title} — FantasyFlix` : 'FantasyFlix';
 
     if ('mediaSession' in navigator) {
+      // Build artwork array with fallback icon guaranteed
+      const origin = window.location.origin && window.location.origin !== 'null'
+        ? window.location.origin
+        : '';
+      const iconUrl = origin ? `${origin}/icon.png` : 'icon.png';
+
+      const artworkList: MediaImage[] = [];
+      if (posterUrl && typeof posterUrl === 'string' && posterUrl.trim().length > 0) {
+        artworkList.push(
+          { src: posterUrl, sizes: '512x512', type: 'image/jpeg' },
+          { src: posterUrl, sizes: '256x256', type: 'image/jpeg' },
+          { src: posterUrl, sizes: '128x128', type: 'image/jpeg' }
+        );
+      }
+      artworkList.push(
+        { src: iconUrl, sizes: '512x512', type: 'image/png' },
+        { src: iconUrl, sizes: '256x256', type: 'image/png' },
+        { src: iconUrl, sizes: '128x128', type: 'image/png' }
+      );
+
       navigator.mediaSession.metadata = new MediaMetadata({
         title: mediaTitle,
         artist: 'FantasyFlix',
         album: 'FantasyFlix',
-        artwork: posterUrl
-          ? [
-              { src: posterUrl, sizes: '512x512', type: 'image/jpeg' },
-              { src: posterUrl, sizes: '256x256', type: 'image/jpeg' },
-              { src: posterUrl, sizes: '128x128', type: 'image/jpeg' },
-            ]
-          : undefined,
+        artwork: artworkList,
       });
 
       const setHandler = (action: MediaSessionAction, handler: MediaSessionActionHandler | null) => {
@@ -328,19 +377,25 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
 
       setHandler('seekbackward', (details) => {
         const skip = details.seekOffset || 10;
-        if (videoRef.current) {
-          videoRef.current.currentTime = Math.max(0, videoRef.current.currentTime - skip);
+        const vid = videoRef.current;
+        if (vid) {
+          const nextTime = Math.max(0, vid.currentTime - skip);
+          vid.currentTime = nextTime;
+          setCurrentTime(nextTime);
+          syncMediaPosition(nextTime, vid.duration, vid.playbackRate);
           triggerSeekFeedback('left');
         }
       });
 
       setHandler('seekforward', (details) => {
         const skip = details.seekOffset || 10;
-        if (videoRef.current) {
-          videoRef.current.currentTime = Math.min(
-            videoRef.current.duration || Infinity,
-            videoRef.current.currentTime + skip
-          );
+        const vid = videoRef.current;
+        if (vid) {
+          const dur = Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : duration;
+          const nextTime = Math.min(dur || Infinity, vid.currentTime + skip);
+          vid.currentTime = nextTime;
+          setCurrentTime(nextTime);
+          syncMediaPosition(nextTime, dur, vid.playbackRate);
           triggerSeekFeedback('right');
         }
       });
@@ -348,6 +403,8 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       setHandler('seekto', (details) => {
         if (videoRef.current && details.seekTime !== undefined) {
           videoRef.current.currentTime = details.seekTime;
+          setCurrentTime(details.seekTime);
+          syncMediaPosition(details.seekTime, videoRef.current.duration, videoRef.current.playbackRate);
         }
       });
 
@@ -358,6 +415,8 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       } else {
         setHandler('nexttrack', null);
       }
+
+      syncMediaPosition();
     }
 
     return () => {
@@ -374,7 +433,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
         } catch {}
       }
     };
-  }, [title, posterUrl, hasNextEpisode, onNextEpisode, triggerSeekFeedback]);
+  }, [title, posterUrl, hasNextEpisode, onNextEpisode, triggerSeekFeedback, syncMediaPosition, duration]);
 
   // Keep system playback state (playing / paused) in sync
   useEffect(() => {
@@ -382,21 +441,10 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     try {
       navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
     } catch {}
-  }, [isPlaying]);
-
-  // Keep system timeline / scrub bar in sync
-  useEffect(() => {
-    if (!('mediaSession' in navigator) || typeof navigator.mediaSession.setPositionState !== 'function') return;
-    if (duration > 0 && !isNaN(currentTime) && currentTime >= 0) {
-      try {
-        navigator.mediaSession.setPositionState({
-          duration: Math.max(0, duration),
-          playbackRate: playbackSpeed || 1,
-          position: Math.min(Math.max(0, currentTime), duration),
-        });
-      } catch {}
+    if (videoRef.current) {
+      syncMediaPosition(videoRef.current.currentTime, videoRef.current.duration, videoRef.current.playbackRate);
     }
-  }, [currentTime, duration, playbackSpeed]);
+  }, [isPlaying, syncMediaPosition]);
 
   // Reset controls timer
   const triggerControls = useCallback(() => {
@@ -509,6 +557,15 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
         setIsLoading(false);
       });
 
+      hls.on(Hls.Events.LEVEL_LOADED, (_event, data) => {
+        if (data.details && Number.isFinite(data.details.totalduration) && data.details.totalduration > 0) {
+          setDuration(data.details.totalduration);
+          if (videoRef.current) {
+            syncMediaPosition(videoRef.current.currentTime, data.details.totalduration, videoRef.current.playbackRate);
+          }
+        }
+      });
+
       hls.on(Hls.Events.LEVEL_SWITCHED, (_event, data) => {
         // Track current ABR level without overwriting user's Auto preference
         setActiveHlsLevel(data.level);
@@ -562,6 +619,10 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
         setIsLoading(false);
         if (video) {
           video.playbackRate = playbackSpeed;
+          if (Number.isFinite(video.duration) && video.duration > 0) {
+            setDuration(video.duration);
+            syncMediaPosition(video.currentTime, video.duration, video.playbackRate);
+          }
         }
         if (initialTimeRef.current > 5) {
           video.currentTime = initialTimeRef.current;
@@ -636,7 +697,16 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     }
     const cur = video.currentTime;
     setCurrentTime(cur);
-    setDuration(video.duration || 0);
+    if (Number.isFinite(video.duration) && video.duration > 0) {
+      setDuration(video.duration);
+    }
+
+    // Periodically update MediaSession position safely (every 3 seconds)
+    const now = Date.now();
+    if (now - lastMediaSyncTimeRef.current >= 3000) {
+      lastMediaSyncTimeRef.current = now;
+      syncMediaPosition(cur, video.duration, video.playbackRate);
+    }
 
     // Sync active caption from parsed cues
     if (cuesRef.current.length > 0) {
@@ -676,15 +746,23 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   const seek = (seconds: number) => {
     const video = videoRef.current;
     if (!video) return;
-    const nextTime = Math.max(0, Math.min(video.duration || 0, video.currentTime + seconds));
+    const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : duration;
+    const nextTime = Math.max(0, Math.min(dur || video.currentTime + seconds, video.currentTime + seconds));
     video.currentTime = nextTime;
+    setCurrentTime(nextTime);
+    syncMediaPosition(nextTime, dur, video.playbackRate);
     triggerControls();
   };
 
   const setProgressPercent = (percent: number) => {
     const video = videoRef.current;
     if (!video || !video.duration) return;
-    video.currentTime = percent * video.duration;
+    const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : duration;
+    if (!dur) return;
+    const nextTime = Math.max(0, Math.min(dur, percent * dur));
+    video.currentTime = nextTime;
+    setCurrentTime(nextTime);
+    syncMediaPosition(nextTime, dur, video.playbackRate);
     triggerControls();
   };
 
@@ -825,20 +903,41 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       <video
         ref={videoRef}
         onTimeUpdate={handleTimeUpdate}
-        onPlay={() => {
-          if (videoRef.current && videoRef.current.playbackRate !== playbackSpeed) {
-            videoRef.current.playbackRate = playbackSpeed;
+        onDurationChange={() => {
+          const vid = videoRef.current;
+          if (vid && Number.isFinite(vid.duration) && vid.duration > 0) {
+            setDuration(vid.duration);
+            syncMediaPosition(vid.currentTime, vid.duration, vid.playbackRate);
           }
-          setIsPlaying(true);
-          onPlay?.();
         }}
         onLoadedMetadata={() => {
-          if (videoRef.current && videoRef.current.playbackRate !== playbackSpeed) {
-            videoRef.current.playbackRate = playbackSpeed;
+          const vid = videoRef.current;
+          if (vid) {
+            if (vid.playbackRate !== playbackSpeed) {
+              vid.playbackRate = playbackSpeed;
+            }
+            if (Number.isFinite(vid.duration) && vid.duration > 0) {
+              setDuration(vid.duration);
+              syncMediaPosition(vid.currentTime, vid.duration, vid.playbackRate);
+            }
           }
+        }}
+        onPlay={() => {
+          const vid = videoRef.current;
+          if (vid && vid.playbackRate !== playbackSpeed) {
+            vid.playbackRate = playbackSpeed;
+          }
+          setIsPlaying(true);
+          if (vid) {
+            syncMediaPosition(vid.currentTime, vid.duration, vid.playbackRate);
+          }
+          onPlay?.();
         }}
         onPause={() => {
           setIsPlaying(false);
+          if (videoRef.current) {
+            syncMediaPosition(videoRef.current.currentTime, videoRef.current.duration, videoRef.current.playbackRate);
+          }
           onPause?.();
         }}
         onEnded={() => {
@@ -846,8 +945,19 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
           onEnded?.();
         }}
         onWaiting={() => setIsLoading(true)}
-        onPlaying={() => setIsLoading(false)}
-        onCanPlay={() => setIsLoading(false)}
+        onPlaying={() => {
+          setIsLoading(false);
+          if (videoRef.current) {
+            syncMediaPosition(videoRef.current.currentTime, videoRef.current.duration, videoRef.current.playbackRate);
+          }
+        }}
+        onCanPlay={() => {
+          setIsLoading(false);
+          if (videoRef.current && Number.isFinite(videoRef.current.duration) && videoRef.current.duration > 0) {
+            setDuration(videoRef.current.duration);
+            syncMediaPosition(videoRef.current.currentTime, videoRef.current.duration, videoRef.current.playbackRate);
+          }
+        }}
         onLoadedData={() => setIsLoading(false)}
         playsInline
         crossOrigin="anonymous"

@@ -31,7 +31,11 @@ export function MediaDetails() {
     });
     const params = new URLSearchParams();
     if (mediaType === 'tv') { params.set('season', String(season)); params.set('episode', String(episode)); }
-    navigate(`/play/${mediaType}/${id}?${params.toString()}`);
+    const navState = {
+      title: movie?.title || movie?.name || '',
+      poster: movie?.poster_path || '',
+    };
+    navigate(`/play/${mediaType}/${id}?${params.toString()}`, { state: navState });
   };
 
   useEffect(() => {
@@ -62,10 +66,14 @@ export function MediaDetails() {
   const isLongOverview = (movie.overview || '').length > 180;
 
   const handlePlay = () => {
+    const navState = {
+      title: movie.title || movie.name || '',
+      poster: movie.poster_path || '',
+    };
     if (mediaType === 'tv') {
-      navigate(`/play/tv/${movie.id}?season=${season}&episode=${episode}`);
+      navigate(`/play/tv/${movie.id}?season=${season}&episode=${episode}`, { state: navState });
     } else {
-      navigate(`/play/movie/${movie.id}`);
+      navigate(`/play/movie/${movie.id}`, { state: navState });
     }
   };
 

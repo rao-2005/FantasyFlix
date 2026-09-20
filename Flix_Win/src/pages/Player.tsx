@@ -1,7 +1,7 @@
 import { AnimatePresence, motion } from 'framer-motion';
 import { ArrowLeft, ChevronDown, MonitorSmartphone, Server, SkipForward, Tv2, Users, LogOut, Loader2, AlertTriangle, RefreshCw } from 'lucide-react';
 import React, { useEffect, useRef, useState, useCallback } from 'react';
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams, useLocation } from 'react-router-dom';
 import { fetchMovieDetails } from '../api/tmdb';
 import { buildEmbedUrl } from '../constants/providers';
 import { useProviderStore } from '../store/providerStore';
@@ -41,6 +41,8 @@ export function Player() {
   const { id, type } = useParams<{ id: string; type?: string }>();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
+  const location = useLocation();
+  const locationState = location.state as { title?: string; poster?: string } | undefined;
   const { providers, selectedProviderId, selectProvider, init } = useProviderStore();
   const provider = providers.find(p => p.id === selectedProviderId) || providers[0];
 
@@ -158,8 +160,13 @@ export function Player() {
     if (resumeProvider || resumeProviderIndex !== null) hasRestoredProvider.current = true;
   }, [providers, resumeProvider, resumeProviderIndex, selectProvider]);
 
-  const [movieTitle, setMovieTitle] = useState('');
-  const [posterPath, setPosterPath] = useState('');
+  const [movieTitle, setMovieTitle] = useState(locationState?.title || searchParams.get('title') || '');
+  const [posterPath, setPosterPath] = useState(locationState?.poster || searchParams.get('poster') || '');
+
+  useEffect(() => {
+    if (locationState?.title && !movieTitle) setMovieTitle(locationState.title);
+    if (locationState?.poster && !posterPath) setPosterPath(locationState.poster);
+  }, [locationState]);
 
   // ─── Universal Stream Extraction State ───
   const [streamUrls, setStreamUrls] = useState<string[]>([]);
@@ -483,10 +490,11 @@ export function Player() {
   }, [id, mediaType, season, episode]);
 
   const gotoNextEpisode = () => {
+    const navState = { title: movieTitle, poster: posterPath };
     if (episode < episodeCount) {
-      navigate(`/play/tv/${id}?season=${season}&episode=${episode + 1}`, { replace: true });
+      navigate(`/play/tv/${id}?season=${season}&episode=${episode + 1}`, { replace: true, state: navState });
     } else if (season < totalSeasons) {
-      navigate(`/play/tv/${id}?season=${season + 1}&episode=1`, { replace: true });
+      navigate(`/play/tv/${id}?season=${season + 1}&episode=1`, { replace: true, state: navState });
     }
   };
 
@@ -543,7 +551,8 @@ export function Player() {
 
   // Navigate to the same route with updated season/episode params — remounts iframe
   const gotoEpisode = (s: number, ep: number) => {
-    navigate(`/play/tv/${id}?season=${s}&episode=${ep}`, { replace: true });
+    const navState = { title: movieTitle, poster: posterPath };
+    navigate(`/play/tv/${id}?season=${s}&episode=${ep}`, { replace: true, state: navState });
     setShowSeasons(false);
     setShowEpisodes(false);
   };
