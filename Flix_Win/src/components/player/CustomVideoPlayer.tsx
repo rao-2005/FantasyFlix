@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { fetchSubtitleContent } from '../../api/streamApi';
+import { usePlayerPreferencesStore } from '../../store/playerPreferencesStore';
 
 export interface SubtitleCue {
   start: number;
@@ -140,12 +141,22 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   const [buffered, setBuffered] = useState(0);
   const [volume, setVolume] = useState(1);
   const [isMuted, setIsMuted] = useState(false);
-  const [playbackSpeed, setPlaybackSpeed] = useState(1);
   const [isFullscreen, setIsFullscreen] = useState(
     () => !!document.fullscreenElement || !!propIsFullscreen
   );
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  // Persistent user preferences (retained across episodes, seasons, servers)
+  const { playbackSpeed, preferredQuality, setPlaybackSpeed, setPreferredQuality } = usePlayerPreferencesStore();
+  const [, setActiveHlsLevel] = useState<number>(-1);
+
+  // Keep video playback rate in sync with persistent playbackSpeed
+  useEffect(() => {
+    if (videoRef.current && videoRef.current.playbackRate !== playbackSpeed) {
+      videoRef.current.playbackRate = playbackSpeed;
+    }
+  }, [playbackSpeed]);
 
   useEffect(() => {
     const onFsChange = () => {
@@ -163,7 +174,6 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
 
   // Quality levels
   const [qualities, setQualities] = useState<Array<{ height: number; level: number }>>([]);
-  const [currentQuality, setCurrentQuality] = useState<number>(-1); // -1 is Auto
 
   // Controls overlay visibility
   const [showControls, setShowControls] = useState(true);
@@ -344,6 +354,27 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
           .sort((a, b) => b.height - a.height);
         setQualities(uniqueQualities);
 
+        // Apply user's quality preference across episode/season/server switches
+        if (preferredQuality === 'auto') {
+          hls.currentLevel = -1;
+        } else if (uniqueQualities.length > 0) {
+          let target = uniqueQualities.find((q) => q.height === preferredQuality);
+          if (!target) {
+            target = uniqueQualities.reduce((prev, curr) => {
+              return Math.abs(curr.height - (preferredQuality as number)) < Math.abs(prev.height - (preferredQuality as number))
+                ? curr
+                : prev;
+            });
+          }
+          if (target) {
+            hls.currentLevel = target.level;
+          }
+        }
+
+        if (video) {
+          video.playbackRate = playbackSpeed;
+        }
+
         if (initialTimeRef.current > 5) {
           video.currentTime = initialTimeRef.current;
           initialTimeRef.current = 0;
@@ -369,7 +400,8 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       });
 
       hls.on(Hls.Events.LEVEL_SWITCHED, (_event, data) => {
-        setCurrentQuality(data.level);
+        // Track current ABR level without overwriting user's Auto preference
+        setActiveHlsLevel(data.level);
       });
 
       hls.on(Hls.Events.ERROR, (_event, data) => {
@@ -418,6 +450,9 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
 
       const onCanPlay = () => {
         setIsLoading(false);
+        if (video) {
+          video.playbackRate = playbackSpeed;
+        }
         if (initialTimeRef.current > 5) {
           video.currentTime = initialTimeRef.current;
           initialTimeRef.current = 0;
@@ -451,7 +486,19 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       });
       if (mappedQualities.length > 1) {
         setQualities(mappedQualities);
-        setCurrentQuality(currentStreamIndex);
+        if (preferredQuality !== 'auto') {
+          let target = mappedQualities.find((q) => q.height === preferredQuality);
+          if (!target) {
+            target = mappedQualities.reduce((prev, curr) => {
+              return Math.abs(curr.height - (preferredQuality as number)) < Math.abs(prev.height - (preferredQuality as number))
+                ? curr
+                : prev;
+            });
+          }
+          if (target && target.level !== currentStreamIndex) {
+            setCurrentStreamIndex(target.level);
+          }
+        }
       } else {
         setQualities([]);
       }
@@ -669,8 +716,16 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
         ref={videoRef}
         onTimeUpdate={handleTimeUpdate}
         onPlay={() => {
+          if (videoRef.current && videoRef.current.playbackRate !== playbackSpeed) {
+            videoRef.current.playbackRate = playbackSpeed;
+          }
           setIsPlaying(true);
           onPlay?.();
+        }}
+        onLoadedMetadata={() => {
+          if (videoRef.current && videoRef.current.playbackRate !== playbackSpeed) {
+            videoRef.current.playbackRate = playbackSpeed;
+          }
         }}
         onPause={() => {
           setIsPlaying(false);
@@ -1449,8 +1504,8 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                                 onClick={() => {
                                   if (videoRef.current) {
                                     videoRef.current.playbackRate = spd;
-                                    setPlaybackSpeed(spd);
                                   }
+                                  setPlaybackSpeed(spd);
                                 }}
                                 style={{
                                   padding: '4px 8px',
@@ -1477,7 +1532,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                                 <button
                                   onClick={() => {
                                     if (hlsRef.current) hlsRef.current.currentLevel = -1;
-                                    setCurrentQuality(-1);
+                                    setPreferredQuality('auto');
                                     setShowSettingsMenu(false);
                                   }}
                                   style={{
@@ -1486,42 +1541,48 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                                     textAlign: 'left',
                                     borderRadius: 6,
                                     border: 'none',
-                                    background: currentQuality === -1 ? 'rgba(139,92,246,0.2)' : 'transparent',
-                                    color: currentQuality === -1 ? 'var(--accent, #8b5cf6)' : '#fff',
+                                    background: preferredQuality === 'auto' ? 'rgba(139,92,246,0.2)' : 'transparent',
+                                    color: preferredQuality === 'auto' ? 'var(--accent, #8b5cf6)' : '#fff',
                                     cursor: 'pointer',
                                   }}
                                 >
-                                  Auto {currentQuality === -1 ? '✓' : ''}
+                                  Auto {preferredQuality === 'auto' ? '✓' : ''}
                                 </button>
-                                {qualities.map((q) => (
-                                  <button
-                                    key={q.height}
-                                    onClick={() => {
-                                      if (hlsRef.current) {
-                                        hlsRef.current.currentLevel = q.level;
-                                      } else if (streamUrls[q.level]) {
-                                        if (videoRef.current) {
-                                          initialTimeRef.current = videoRef.current.currentTime;
+                                {qualities.map((q) => {
+                                  const isSelected =
+                                    preferredQuality !== 'auto' &&
+                                    (preferredQuality === q.height ||
+                                      (hlsRef.current && hlsRef.current.currentLevel === q.level));
+                                  return (
+                                    <button
+                                      key={`${q.height}-${q.level}`}
+                                      onClick={() => {
+                                        if (hlsRef.current) {
+                                          hlsRef.current.currentLevel = q.level;
+                                        } else if (streamUrls[q.level]) {
+                                          if (videoRef.current) {
+                                            initialTimeRef.current = videoRef.current.currentTime;
+                                          }
+                                          setCurrentStreamIndex(q.level);
                                         }
-                                        setCurrentStreamIndex(q.level);
-                                      }
-                                      setCurrentQuality(q.level);
-                                      setShowSettingsMenu(false);
-                                    }}
-                                    style={{
-                                      padding: '6px 8px',
-                                      fontSize: 12,
-                                      textAlign: 'left',
-                                      borderRadius: 6,
-                                      border: 'none',
-                                      background: currentQuality === q.level ? 'rgba(139,92,246,0.2)' : 'transparent',
-                                      color: currentQuality === q.level ? 'var(--accent, #8b5cf6)' : '#fff',
-                                      cursor: 'pointer',
-                                    }}
-                                  >
-                                    {q.height}p {currentQuality === q.level ? '✓' : ''}
-                                  </button>
-                                ))}
+                                        setPreferredQuality(q.height);
+                                        setShowSettingsMenu(false);
+                                      }}
+                                      style={{
+                                        padding: '6px 8px',
+                                        fontSize: 12,
+                                        textAlign: 'left',
+                                        borderRadius: 6,
+                                        border: 'none',
+                                        background: isSelected ? 'rgba(139,92,246,0.2)' : 'transparent',
+                                        color: isSelected ? 'var(--accent, #8b5cf6)' : '#fff',
+                                        cursor: 'pointer',
+                                      }}
+                                    >
+                                      {q.height}p {isSelected ? '✓' : ''}
+                                    </button>
+                                  );
+                                })}
                               </div>
                             </>
                           )}

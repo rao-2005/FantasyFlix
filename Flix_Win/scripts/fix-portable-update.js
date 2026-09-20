@@ -16,7 +16,7 @@ const https = require('https')
 
 const TOKEN = process.env.GH_TOKEN
 const OWNER = 'rao-2005'
-const REPO  = 'fantasyflix'
+const REPO  = 'FantasyFlix-Releases'
 const VERSION = require('../package.json').version
 const TAG   = `v${VERSION}`
 const PORTABLE_PATH = path.join(__dirname, '..', 'release', 'FantasyFlix-Portable.exe')

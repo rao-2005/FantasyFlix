@@ -81,7 +81,7 @@
     },
     "mac": {
       "category": "public.app-category.entertainment",
-      "hardenedRuntime": true,
+      "identity": null,
       "gatekeeperAssess": false,
       "target": [
         {
