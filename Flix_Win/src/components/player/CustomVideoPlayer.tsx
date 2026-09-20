@@ -111,6 +111,12 @@ export interface CustomVideoPlayerProps {
   episode?: number;
   cleanTitle?: string;
   onAllMirrorsFailed?: () => void;
+  targetIsPlaying?: boolean;
+  targetTimestamp?: number;
+  targetMirrorIndex?: number;
+  onMirrorChange?: (index: number) => void;
+  onSeek?: (time: number) => void;
+  autoPlay?: boolean;
 }
 
 const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2];
@@ -136,6 +142,12 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   episode,
   cleanTitle,
   onAllMirrorsFailed,
+  targetIsPlaying,
+  targetTimestamp,
+  targetMirrorIndex,
+  onMirrorChange,
+  onSeek,
+  autoPlay = true,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -149,6 +161,46 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   useEffect(() => {
     setCurrentStreamIndex(0);
   }, [streamUrls]);
+
+  // ─── Watch Party Guest Sync: Play / Pause ──────────────────────────────
+  useEffect(() => {
+    if (targetIsPlaying === undefined) return;
+    const video = videoRef.current;
+    if (!video) return;
+
+    if (targetIsPlaying && video.paused) {
+      console.info('[CustomVideoPlayer] WatchParty host playing -> resume guest');
+      video.play().then(() => setIsPlaying(true)).catch(() => {});
+    } else if (!targetIsPlaying && !video.paused) {
+      console.info('[CustomVideoPlayer] WatchParty host paused -> pause guest');
+      video.pause();
+      setIsPlaying(false);
+    }
+  }, [targetIsPlaying]);
+
+  // ─── Watch Party Guest Sync: Timestamp / Seek ──────────────────────────
+  useEffect(() => {
+    if (targetTimestamp === undefined || targetTimestamp < 0) return;
+    const video = videoRef.current;
+    if (!video) return;
+
+    // Check drift or seek difference (over 1.5s difference means sync)
+    const diff = Math.abs(video.currentTime - targetTimestamp);
+    if (diff > 1.5) {
+      console.info(`[CustomVideoPlayer] WatchParty sync seek from ${video.currentTime.toFixed(1)} to ${targetTimestamp.toFixed(1)}`);
+      video.currentTime = targetTimestamp;
+      setCurrentTime(targetTimestamp);
+    }
+  }, [targetTimestamp]);
+
+  // ─── Watch Party Guest Sync: Mirror ────────────────────────────────────
+  useEffect(() => {
+    if (targetMirrorIndex === undefined || targetMirrorIndex < 0) return;
+    if (targetMirrorIndex !== currentStreamIndex && targetMirrorIndex < streamUrls.length) {
+      console.info(`[CustomVideoPlayer] WatchParty host changed mirror to ${targetMirrorIndex} -> sync guest`);
+      setCurrentStreamIndex(targetMirrorIndex);
+    }
+  }, [targetMirrorIndex, currentStreamIndex, streamUrls.length]);
 
   // Playback state
   const [isPlaying, setIsPlaying] = useState(false);
@@ -406,6 +458,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
           setCurrentTime(nextTime);
           syncMediaPosition(nextTime, vid.duration, vid.playbackRate);
           triggerSeekFeedback('left');
+          onSeek?.(nextTime);
         }
       });
 
@@ -419,6 +472,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
           setCurrentTime(nextTime);
           syncMediaPosition(nextTime, dur, vid.playbackRate);
           triggerSeekFeedback('right');
+          onSeek?.(nextTime);
         }
       });
 
@@ -427,6 +481,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
           videoRef.current.currentTime = details.seekTime;
           setCurrentTime(details.seekTime);
           syncMediaPosition(details.seekTime, videoRef.current.duration, videoRef.current.playbackRate);
+          onSeek?.(details.seekTime);
         }
       });
 
@@ -579,23 +634,29 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
           video.playbackRate = playbackSpeed;
         }
 
-        if (initialTimeRef.current > 5) {
+        if (initialTimeRef.current > 0) {
           video.currentTime = initialTimeRef.current;
           initialTimeRef.current = 0;
         }
 
-        const playPromise = video.play();
-        if (playPromise !== undefined) {
-          playPromise
-            .then(() => {
-              setIsPlaying(true);
-              setIsLoading(false);
-            })
-            .catch((err) => {
-              console.log('[Player] Autoplay unmuted was restricted, waiting for user click:', err.message);
-              setIsPlaying(false);
-              setIsLoading(false);
-            });
+        if (autoPlay) {
+          const playPromise = video.play();
+          if (playPromise !== undefined) {
+            playPromise
+              .then(() => {
+                setIsPlaying(true);
+                setIsLoading(false);
+              })
+              .catch((err) => {
+                console.log('[Player] Autoplay unmuted was restricted, waiting for user click:', err.message);
+                setIsPlaying(false);
+                setIsLoading(false);
+              });
+          }
+        } else {
+          video.pause();
+          setIsPlaying(false);
+          setIsLoading(false);
         }
       });
 
@@ -674,14 +735,20 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
             syncMediaPosition(video.currentTime, video.duration, video.playbackRate);
           }
         }
-        if (initialTimeRef.current > 5) {
+        if (initialTimeRef.current > 0) {
           video.currentTime = initialTimeRef.current;
           initialTimeRef.current = 0;
         }
-        video.play().then(() => setIsPlaying(true)).catch(() => {
+        if (autoPlay) {
+          video.play().then(() => setIsPlaying(true)).catch(() => {
+            setIsPlaying(false);
+            setIsLoading(false);
+          });
+        } else {
+          video.pause();
           setIsPlaying(false);
           setIsLoading(false);
-        });
+        }
       };
 
       const onError = () => {
@@ -805,6 +872,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     setCurrentTime(nextTime);
     syncMediaPosition(nextTime, dur, video.playbackRate);
     triggerControls();
+    onSeek?.(nextTime);
   };
 
   const setProgressPercent = (percent: number) => {
@@ -817,6 +885,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     setCurrentTime(nextTime);
     syncMediaPosition(nextTime, dur, video.playbackRate);
     triggerControls();
+    onSeek?.(nextTime);
   };
 
   const toggleMute = () => {
@@ -1385,6 +1454,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                               onClick={() => {
                                 setCurrentStreamIndex(idx);
                                 setShowServerMenu(false);
+                                onMirrorChange?.(idx);
                               }}
                               style={{
                                 display: 'block',

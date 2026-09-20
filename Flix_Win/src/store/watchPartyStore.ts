@@ -16,6 +16,7 @@ interface WatchPartyState {
   season: number;
   episode: number;
   server: string | null;
+  mirror: number;
   timestamp: number;
   isPlaying: boolean;
   lastUpdatedAt: number;
@@ -28,7 +29,7 @@ interface WatchPartyState {
   clearNotification: () => void;
 }
 
-const POLL_INTERVAL_MS = 3000;
+const POLL_INTERVAL_MS = 1000;
 
 export const useWatchPartyStore = create<WatchPartyState>((set, get) => {
   let pollInterval: ReturnType<typeof setInterval> | null = null;
@@ -50,6 +51,7 @@ export const useWatchPartyStore = create<WatchPartyState>((set, get) => {
       season: 1,
       episode: 1,
       server: null,
+      mirror: 0,
       timestamp: 0,
       isPlaying: false,
       lastUpdatedAt: 0,
@@ -98,12 +100,13 @@ export const useWatchPartyStore = create<WatchPartyState>((set, get) => {
           set({
             tmdbId: data.tmdbId,
             mediaType: data.mediaType,
-            season: data.season,
-            episode: data.episode,
+            season: data.season ?? 1,
+            episode: data.episode ?? 1,
             server: data.server,
-            timestamp: data.timestamp,
-            isPlaying: data.isPlaying,
-            lastUpdatedAt: data.lastUpdatedAt,
+            mirror: data.mirror ?? 0,
+            timestamp: data.timestamp ?? 0,
+            isPlaying: data.isPlaying ?? false,
+            lastUpdatedAt: data.lastUpdatedAt ?? Date.now(),
           });
         }
       } catch (e) {
@@ -120,6 +123,7 @@ export const useWatchPartyStore = create<WatchPartyState>((set, get) => {
     season: 1,
     episode: 1,
     server: null,
+    mirror: 0,
     timestamp: 0,
     isPlaying: false,
     lastUpdatedAt: 0,
@@ -136,6 +140,7 @@ export const useWatchPartyStore = create<WatchPartyState>((set, get) => {
         season: initialState.season ?? 1,
         episode: initialState.episode ?? 1,
         server: initialState.server ?? null,
+        mirror: initialState.mirror ?? 0,
         timestamp: initialState.timestamp ?? 0,
         isPlaying: initialState.isPlaying ?? false,
         lastUpdatedAt: Date.now(),
@@ -169,6 +174,7 @@ export const useWatchPartyStore = create<WatchPartyState>((set, get) => {
       set({
         roomId,
         isHost: false,
+        mirror: 0,
         ...docResult.data as any
       });
 

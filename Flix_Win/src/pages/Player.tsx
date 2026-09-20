@@ -302,157 +302,81 @@ export function Player() {
 
   // ─── Watch Party sync ──────────────────────────────────────────────────
   const wpStore = useWatchPartyStore();
-  const isWPActive = wpStore.roomId !== null && wpStore.tmdbId === Number(id);
-  // Refs so intervals/handlers read fresh values without re-subscribing
-  const wpActiveRef = useRef(isWPActive);
+  const isWPActive = wpStore.roomId !== null;
   const wpStoreRef = useRef(wpStore);
-  wpActiveRef.current = isWPActive;
   wpStoreRef.current = wpStore;
-  // Guest seek-detection state (mirrors mobile VideoPlayer logic)
-  const prevRemoteTimestampRef = useRef(0);
-  const prevRemoteUpdatedAtRef = useRef(0);
-  const lastBumpRef = useRef(0);
 
-  // Guest: seed sync state on mount so the first poll isn't mistaken for a
-  // host seek (prev refs start at 0 → any timestamp looks like a huge jump)
-  useEffect(() => {
-    if (isWPActive && !wpStoreRef.current.isHost) {
-      prevRemoteTimestampRef.current = wpStoreRef.current.timestamp;
-      prevRemoteUpdatedAtRef.current = wpStoreRef.current.lastUpdatedAt;
-      lastBumpRef.current = Date.now();
-    }
-  }, [id, season, episode, isWPActive]);
-
-  // Host: push playback state to the room every 5s
+  // Host: push playback state to the room on mount and every 2s
   useEffect(() => {
     if (!isWPActive || !wpStore.isHost) return;
 
-    // Announce current media immediately (guests navigate off this)
     wpStore.updateRoomState({
       tmdbId: Number(id),
       mediaType,
       season,
       episode,
+      server: selectedProviderId,
       timestamp: progressRef.current,
-      isPlaying: true,
     });
 
     const interval = setInterval(() => {
       wpStoreRef.current.updateRoomState({
         timestamp: progressRef.current,
-        isPlaying: true,
       });
-    }, 5_000);
+    }, 2_000);
 
     return () => clearInterval(interval);
-  }, [isWPActive, wpStore.isHost, id, mediaType, season, episode]);
+  }, [isWPActive, wpStore.isHost, id, mediaType, season, episode, selectedProviderId]);
 
-  // Guest: follow host's season/episode changes and seeks
+  // Guest: follow host media, season, episode, and server changes immediately
   useEffect(() => {
     if (!isWPActive || wpStore.isHost) return;
+    if (!wpStore.tmdbId) return;
 
-    // Season/episode change → navigate (remounts iframe at host position)
+    // Media change (host switched to another movie/series)
+    if (wpStore.tmdbId !== Number(id) || (wpStore.mediaType && wpStore.mediaType !== mediaType)) {
+      const targetType = wpStore.mediaType || 'movie';
+      const targetId = wpStore.tmdbId;
+      const targetSeason = wpStore.season || 1;
+      const targetEpisode = wpStore.episode || 1;
+      const t = Math.floor(wpStore.timestamp || 0);
+      console.info(`[WatchParty] Host switched media -> guest navigating to ${targetType} ${targetId}`);
+      navigate(
+        `/play/${targetType}/${targetId}${targetType === 'tv' ? `?season=${targetSeason}&episode=${targetEpisode}` : ''}${t > 0 ? `${targetType === 'tv' ? '&' : '?'}progress=${t}` : ''}`,
+        { replace: true }
+      );
+      return;
+    }
+
+    // Season or episode change (TV show)
     if (mediaType === 'tv' && (wpStore.season !== season || wpStore.episode !== episode)) {
-      const t = Math.floor(wpStore.timestamp);
-      lastBumpRef.current = Date.now();
+      const t = Math.floor(wpStore.timestamp || 0);
+      console.info(`[WatchParty] Host switched episode -> guest navigating to S${wpStore.season} E${wpStore.episode}`);
       navigate(`/play/tv/${id}?season=${wpStore.season}&episode=${wpStore.episode}${t > 0 ? `&progress=${t}` : ''}`, { replace: true });
       return;
     }
 
+    // Server change
     if (wpStore.server && wpStore.server !== selectedProviderId) {
+      console.info(`[WatchParty] Host switched server to ${wpStore.server} -> guest following`);
       selectProvider(wpStore.server);
     }
-
-    // Seek detection: remote timestamp jumped much more than wall-clock elapsed
-    const prevTs = prevRemoteTimestampRef.current;
-    const prevAt = prevRemoteUpdatedAtRef.current;
-    const remoteJump = Math.abs(wpStore.timestamp - prevTs);
-    const wallClockElapsed = prevAt > 0 ? (wpStore.lastUpdatedAt - prevAt) / 1000 : 999;
-    prevRemoteTimestampRef.current = wpStore.timestamp;
-    prevRemoteUpdatedAtRef.current = wpStore.lastUpdatedAt;
-
-    const isHostSeek = remoteJump > 8 && remoteJump > wallClockElapsed * 2;
-
-    // 15s cooldown after each reload so the player has time to load
-    if (lastBumpRef.current > 0 && Date.now() - lastBumpRef.current < 15_000) {
-      progressRef.current = wpStore.timestamp;
-      return;
-    }
-
-    if (isHostSeek && wpStore.timestamp > 0) {
-      const t = Math.floor(wpStore.timestamp);
-      lastBumpRef.current = Date.now();
-      const params = new URLSearchParams();
-      if (mediaType === 'tv') { params.set('season', String(season)); params.set('episode', String(episode)); }
-      params.set('progress', String(t));
-      navigate(`/play/${mediaType}/${id}?${params.toString()}`, { replace: true });
-    } else {
-      progressRef.current = wpStore.timestamp;
-    }
-  }, [wpStore.season, wpStore.episode, wpStore.timestamp, wpStore.lastUpdatedAt, isWPActive, wpStore.isHost]);
-
-  // ─── Capture progress events from the embedded player iframe ──────────
-  // Providers postMessage progress updates to the top window (same events
-  // the mobile app relays through its WebView bridge).
-  useEffect(() => {
-    const onMessage = (event: MessageEvent) => {
-      try {
-        const data = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
-
-        // vaplayer.ru → PLAYER_EVENT { player_status, player_progress }
-        // vidnest.fun → PLAYER_EVENT { event: 'timeupdate', currentTime, duration }
-        if (data?.type === 'PLAYER_EVENT') {
-          const { player_status, player_progress, event: ev, currentTime, duration } = data.data ?? {};
-          if (duration) durationRef.current = duration;
-          
-          if (player_status === 'playing') {
-            if (player_progress !== undefined) progressRef.current = player_progress;
-            const wp = wpStoreRef.current;
-            if (wpActiveRef.current && wp.isHost) {
-              if (!wp.isPlaying || Math.abs(wp.timestamp - (player_progress ?? 0)) > 5) {
-                wp.updateRoomState({ timestamp: player_progress ?? progressRef.current, isPlaying: true });
-              }
-            }
-          } else if (player_status === 'paused' || player_status === 'idle') {
-            const wp = wpStoreRef.current;
-            if (wpActiveRef.current && wp.isHost && wp.isPlaying) {
-              wp.updateRoomState({ timestamp: player_progress || progressRef.current, isPlaying: false });
-            }
-          }
-
-          if (ev === 'timeupdate') {
-            if (currentTime !== undefined) progressRef.current = currentTime;
-            const wp = wpStoreRef.current;
-            if (wpActiveRef.current && wp.isHost) {
-              if (!wp.isPlaying || Math.abs(wp.timestamp - (currentTime ?? 0)) > 5) {
-                wp.updateRoomState({ timestamp: currentTime ?? progressRef.current, isPlaying: true });
-              }
-            }
-          } else if (ev === 'pause') {
-            const wp = wpStoreRef.current;
-            if (wpActiveRef.current && wp.isHost && wp.isPlaying) {
-              wp.updateRoomState({ timestamp: currentTime || progressRef.current, isPlaying: false });
-            }
-          }
-        }
-
-        // vidnest.fun → MEDIA_DATA (watched seconds fallback)
-        if (data?.type === 'MEDIA_DATA' && id) {
-          const entry = data.data?.[String(id)];
-          if (entry) {
-            const watched =
-              entry.progress?.watched ??
-              entry.show_progress?.[`s${season}e${episode}`]?.progress?.watched;
-            if (watched) progressRef.current = watched;
-          }
-        }
-      } catch {
-        // Non-JSON or unrelated message — ignore
-      }
-    };
-    window.addEventListener('message', onMessage);
-    return () => window.removeEventListener('message', onMessage);
-  }, [id, season, episode]);
+  }, [
+    isWPActive,
+    wpStore.isHost,
+    wpStore.tmdbId,
+    wpStore.mediaType,
+    wpStore.season,
+    wpStore.episode,
+    wpStore.server,
+    id,
+    mediaType,
+    season,
+    episode,
+    selectedProviderId,
+    navigate,
+    selectProvider,
+  ]);
 
   // Fetch show metadata to know how many seasons/episodes exist
   useEffect(() => {
@@ -529,9 +453,17 @@ export function Player() {
   const gotoNextEpisode = () => {
     const navState = { title: movieTitle, poster: posterPath };
     if (episode < episodeCount) {
-      navigate(`/play/tv/${id}?season=${season}&episode=${episode + 1}`, { replace: true, state: navState });
+      const nextEp = episode + 1;
+      if (isWPActive && wpStore.isHost) {
+        wpStore.updateRoomState({ season, episode: nextEp, timestamp: 0 });
+      }
+      navigate(`/play/tv/${id}?season=${season}&episode=${nextEp}`, { replace: true, state: navState });
     } else if (season < totalSeasons) {
-      navigate(`/play/tv/${id}?season=${season + 1}&episode=1`, { replace: true, state: navState });
+      const nextSeason = season + 1;
+      if (isWPActive && wpStore.isHost) {
+        wpStore.updateRoomState({ season: nextSeason, episode: 1, timestamp: 0 });
+      }
+      navigate(`/play/tv/${id}?season=${nextSeason}&episode=1`, { replace: true, state: navState });
     }
   };
 
@@ -589,6 +521,9 @@ export function Player() {
   // Navigate to the same route with updated season/episode params — remounts iframe
   const gotoEpisode = (s: number, ep: number) => {
     const navState = { title: movieTitle, poster: posterPath };
+    if (isWPActive && wpStore.isHost) {
+      wpStore.updateRoomState({ season: s, episode: ep, timestamp: 0 });
+    }
     navigate(`/play/tv/${id}?season=${s}&episode=${ep}`, { replace: true, state: navState });
     setShowSeasons(false);
     setShowEpisodes(false);
@@ -711,7 +646,7 @@ export function Player() {
                     selectProvider(p.id);
                     setShowProviders(false);
                     if (isWPActive && wpStore.isHost) {
-                      wpStore.updateRoomState({ server: p.id });
+                      wpStore.updateRoomState({ server: p.id, mirror: 0, timestamp: progressRef.current });
                     }
                   }}
                 >
@@ -904,7 +839,11 @@ export function Player() {
               subtitles={subtitles}
               onBack={handleBack}
               headerRight={headerRightContent}
-              initialTime={resumeProgress > 5 ? resumeProgress : progressRef.current}
+              initialTime={(isWPActive && !wpStore.isHost && wpStore.timestamp > 0) ? wpStore.timestamp : (resumeProgress > 5 ? resumeProgress : progressRef.current)}
+              autoPlay={isWPActive && !wpStore.isHost ? (wpStore.isPlaying ?? false) : true}
+              targetIsPlaying={isWPActive && !wpStore.isHost ? wpStore.isPlaying : undefined}
+              targetTimestamp={isWPActive && !wpStore.isHost ? wpStore.timestamp : undefined}
+              targetMirrorIndex={isWPActive && !wpStore.isHost ? (wpStore.mirror ?? 0) : undefined}
               hasNextEpisode={hasNextEpisode}
               onNextEpisode={gotoNextEpisode}
               isFullscreen={isFullscreen}
@@ -912,6 +851,17 @@ export function Player() {
               onAllMirrorsFailed={() => {
                 if (isAutoFailoverRef.current) {
                   tryNextProvider();
+                }
+              }}
+              onMirrorChange={(mirrorIdx) => {
+                if (isWPActive && wpStore.isHost) {
+                  wpStore.updateRoomState({ mirror: mirrorIdx, timestamp: progressRef.current });
+                }
+              }}
+              onSeek={(time) => {
+                progressRef.current = Math.floor(time);
+                if (isWPActive && wpStore.isHost) {
+                  wpStore.updateRoomState({ timestamp: Math.floor(time) });
                 }
               }}
               onTimeUpdate={(cur, dur) => {
