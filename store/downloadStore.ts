@@ -14,8 +14,14 @@ export interface DownloadItem {
   /** The vidvault URL that opens the quality-picker page */
   downloadUrl: string;
   addedAt: number;
-  /** True local file path for offline playback */
+  /** True local file path for offline playback (single file, or index.m3u8 for HLS) */
   localUri?: string;
+  /** Folder holding HLS segments + playlist — delete this whole dir to remove */
+  folderUri?: string;
+  /** Size of the finished file in bytes (set when the download completes) */
+  sizeBytes?: number;
+  /** Runtime of an HLS download in seconds (from EXTINF sums) */
+  durationSeconds?: number;
   progress?: number;
   status?: 'downloading' | 'completed' | 'error';
 }
@@ -95,4 +101,21 @@ export function buildDownloadKey(params: {
     return `${tmdbId}_tv_s${season}e${episode}`;
   }
   return `${tmdbId}_movie`;
+}
+
+/** Human-readable byte size: "1.24 GB", "843 MB", "500 KB". Empty when 0. */
+export function formatBytes(bytes?: number): string {
+  if (!bytes || bytes <= 0) return '';
+  const gb = bytes / 1024 / 1024 / 1024;
+  if (gb >= 1) return `${gb.toFixed(2)} GB`;
+  const mb = bytes / 1024 / 1024;
+  if (mb >= 1) return `${mb.toFixed(0)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+/** Human-readable runtime from seconds: "43 min". Empty when unknown. */
+export function formatDuration(seconds?: number): string {
+  if (!seconds || seconds <= 0) return '';
+  const totalMin = Math.round(seconds / 60);
+  return `${totalMin} min`;
 }

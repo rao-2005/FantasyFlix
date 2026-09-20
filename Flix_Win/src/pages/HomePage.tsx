@@ -114,13 +114,12 @@ export function HomePage() {
               <div className="hero-aura" />
               <div style={{ position: 'absolute', bottom: 60, left: 40, right: 40 }}>
                 <motion.h1
-                  initial={{ opacity: 0, y: 24 }}
+                  initial={{ opacity: 0, y: 20 }}
                   animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.55, delay: 0.1, ease: [0.22, 1, 0.36, 1] }}
-                  style={{ fontSize: '3rem', marginBottom: 16, display: 'flex', alignItems: 'center' }}
+                  transition={{ duration: 0.5, delay: 0.1, ease: [0.22, 1, 0.36, 1] }}
+                  style={{ fontSize: '3rem', marginBottom: 16, display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}
                 >
                   {heroMovie.title || heroMovie.name}
-                  <span style={{ background: 'var(--accent)', color: 'white', padding: '4px 8px', borderRadius: 8, marginLeft: 16, fontSize: '1rem', fontWeight: 'bold' }}>Test 1</span>
                 </motion.h1>
                 <motion.p
                   initial={{ opacity: 0, y: 18 }}

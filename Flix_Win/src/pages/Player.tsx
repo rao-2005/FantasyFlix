@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from 'framer-motion';
-import { ArrowLeft, ChevronDown, Server, SkipForward, Tv2, Users, LogOut } from 'lucide-react';
+import { ArrowLeft, ChevronDown, MonitorSmartphone, Server, SkipForward, Tv2, Users, LogOut } from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { fetchMovieDetails } from '../api/tmdb';
@@ -46,6 +46,10 @@ export function Player() {
   const episode = parseInt(searchParams.get('episode') || '1', 10);
   // Progress (seconds) handed over from another device via continuity transfer
   const resumeProgress = parseInt(searchParams.get('progress') || '0', 10);
+  // Provider (server) handed over from another device — resume on the SAME
+  // server the primary was using (Bug B). Name is the stable cross-device key.
+  const resumeProvider = searchParams.get('provider');
+  const resumeProviderIndex = searchParams.get('providerIndex');
 
   const [showProviders, setShowProviders] = useState(false);
   const [showSeasons, setShowSeasons] = useState(false);
@@ -62,6 +66,41 @@ export function Player() {
   const startBroadcasting = useContinuityStore(s => s.startBroadcasting);
   const updateBroadcast = useContinuityStore(s => s.updateBroadcast);
   const stopBroadcasting = useContinuityStore(s => s.stopBroadcasting);
+  const playbackTakenOver = useContinuityStore(s => s.playbackTakenOver);
+  const takenOverByName = useContinuityStore(s => s.takenOverByName);
+  const clearTakenOver = useContinuityStore(s => s.clearTakenOver);
+
+  // A fresh player screen always starts "not taken over" — clear any stale
+  // flag from a previous supersede so re-entering (e.g. pulling playback back
+  // via the banner) doesn't immediately show the overlay.
+  useEffect(() => { clearTakenOver(); }, [clearTakenOver]);
+
+  // When another device takes over, show the "Now playing on X" notice briefly,
+  // then auto-return to the previous screen so the user isn't stranded here.
+  useEffect(() => {
+    if (!playbackTakenOver) return;
+    const t = setTimeout(() => navigate(-1), 3500);
+    return () => clearTimeout(t);
+  }, [playbackTakenOver, navigate]);
+
+  // ─── Resume on the primary device's server (Bug B) ─────────────────────
+  // Arriving via a continuity takeover: preselect the provider the other
+  // device was using — match by name (stable across devices), fall back to
+  // the provider index. Runs once, after providers have loaded.
+  const hasRestoredProvider = useRef(false);
+  useEffect(() => {
+    if (hasRestoredProvider.current || providers.length === 0) return;
+    if (resumeProvider) {
+      const match = providers.find(p => p.name === resumeProvider);
+      if (match) { selectProvider(match.id); hasRestoredProvider.current = true; return; }
+    }
+    if (resumeProviderIndex !== null) {
+      const idx = parseInt(resumeProviderIndex, 10);
+      if (!Number.isNaN(idx) && providers[idx]) { selectProvider(providers[idx].id); hasRestoredProvider.current = true; return; }
+    }
+    if (resumeProvider || resumeProviderIndex !== null) hasRestoredProvider.current = true;
+  }, [providers, resumeProvider, resumeProviderIndex, selectProvider]);
+
   const [movieTitle, setMovieTitle] = useState('');
   const [posterPath, setPosterPath] = useState('');
 
@@ -354,7 +393,7 @@ export function Player() {
   // Resume from a continuity transfer — append all common resume aliases
   if (resumeProgress > 5) {
     const sep = url.includes('?') ? '&' : '?';
-    url += `${sep}startAt=${resumeProgress}&resumeAt=${resumeProgress}&progress=${resumeProgress}`;
+    url += `${sep}startAt=${resumeProgress}&resumeAt=${resumeProgress}&progress=${resumeProgress}&t=${resumeProgress}&time=${resumeProgress}`;
   }
 
   // Navigate to the same route with updated season/episode params — remounts iframe
@@ -520,12 +559,45 @@ export function Player() {
         </div>
       </div>
 
-      <iframe
-        key={url}
-        src={url}
-        style={{ width: '100%', height: '100%', border: 'none' }}
-        allowFullScreen
-      />
+      {/* Gate the iframe on takeover — unmounting it stops video/audio */}
+      {!playbackTakenOver && (
+        <iframe
+          key={url}
+          src={url}
+          style={{ width: '100%', height: '100%', border: 'none' }}
+          allowFullScreen
+        />
+      )}
+
+      {/* ── Superseded overlay — another device took over playback (Bug A) ── */}
+      {playbackTakenOver && (
+        <div
+          onClick={e => e.stopPropagation()}
+          style={{
+            position: 'absolute', inset: 0, zIndex: 60,
+            display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
+            gap: 18, background: 'rgba(8, 8, 14, 0.96)', textAlign: 'center', padding: 24,
+          }}
+        >
+          <MonitorSmartphone size={48} color="var(--accent)" />
+          <div style={{ fontSize: 20, fontWeight: 700, color: 'white' }}>
+            Now playing on {takenOverByName || 'another device'}
+          </div>
+          <div style={{ fontSize: 14, color: 'var(--text-secondary)', maxWidth: 360 }}>
+            Playback moved to another device. Returning you back…
+          </div>
+          <button
+            onClick={() => navigate(-1)}
+            style={{
+              display: 'flex', alignItems: 'center', gap: 8,
+              background: 'var(--accent)', color: 'white', border: 'none',
+              borderRadius: 24, padding: '12px 24px', fontSize: 15, fontWeight: 700, cursor: 'pointer',
+            }}
+          >
+            <ArrowLeft size={18} /> Back
+          </button>
+        </div>
+      )}
 
       {/* ── "Next Episode" overlay — last minute of a TV episode ── */}
       <AnimatePresence>

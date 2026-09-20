@@ -42,28 +42,6 @@ export default function DeviceGuard({ children }: { children: React.ReactNode })
         setIsReady(true);
         log('Step1: UI unblocked, isReady=true');
 
-        // ── 5G Diagnostic Tests ──
-        log('--- DIAGNOSTIC TESTS START ---');
-        const runTest = async (name: string, url: string) => {
-          const t0 = Date.now();
-          try {
-            log(`TEST: ${name} ...`);
-            const res = await fetch(url, { signal: AbortSignal.timeout ? AbortSignal.timeout(15000) : undefined });
-            const ms = Date.now() - t0;
-            const text = await res.text();
-            log(`TEST: ${name} OK ${res.status} ${ms}ms size=${text.length}`);
-          } catch (e: any) {
-            log(`TEST: ${name} FAIL ${Date.now() - t0}ms: ${e.message}`);
-          }
-        };
-
-        const KEY = '3bd196029e8addf396cb35cbe1692c7c';
-        await runTest('bare_discover', `https://api.themoviedb.org/3/discover/movie?api_key=${KEY}`);
-        await runTest('discover_p1', `https://api.themoviedb.org/3/discover/movie?api_key=${KEY}&page=1`);
-        await runTest('discover_full', `https://api.themoviedb.org/3/discover/movie?api_key=${KEY}&page=1&sort_by=popularity.desc&include_adult=false&include_video=false`);
-        await runTest('bare_trending', `https://api.themoviedb.org/3/trending/all/day?api_key=${KEY}`);
-        log('--- DIAGNOSTIC TESTS END ---');
-
         // ── Step 2: Get device ID ──
         let dId = await AsyncStorage.getItem('auth_device_id');
         let isReinstall = false;

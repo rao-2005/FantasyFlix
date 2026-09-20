@@ -3,7 +3,7 @@
     "name": "FantasyFlix",
     "slug": "MovieRecommendation",
     "version": "1.2.4",
-    "orientation": "portrait",
+    "orientation": "default",
     "icon": "./assets/images/icon.png",
     "scheme": "movierecommendation",
     "userInterfaceStyle": "automatic",

@@ -4,6 +4,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as FileSystem from 'expo-file-system/legacy';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from '../constants/ThemeContext';
+import { formatBytes } from '../store/downloadStore';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 export default function DownloadsFolderScreen() {
@@ -26,12 +27,18 @@ export default function DownloadsFolderScreen() {
       
       const videoFiles = files
         .filter(name => /\.(mp4|mkv|ts|m3u8)$/i.test(name))
-        .map(name => ({
-          name,
-          path: `${folderPath}${name}`
-        }));
-      
-      setDownloads(videoFiles);
+        .map(name => ({ name, path: `${folderPath}${name}` }));
+
+      // Attach each file's byte size for display (best-effort).
+      const withSizes = await Promise.all(videoFiles.map(async (f) => {
+        try {
+          const info = await FileSystem.getInfoAsync(f.path);
+          const size = info.exists && 'size' in info ? (info as any).size : 0;
+          return { ...f, size };
+        } catch { return { ...f, size: 0 }; }
+      }));
+
+      setDownloads(withSizes);
     } catch (e) {
       console.log('Error reading directory:', e);
     }
@@ -74,9 +81,16 @@ export default function DownloadsFolderScreen() {
               >
                 <Ionicons name="play" color="#FFF" size={20} />
               </TouchableOpacity>
-              <Text style={[styles.cardTitle, { color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.bodyMedium }]} numberOfLines={2}>
-                {item.name}
-              </Text>
+              <View style={styles.cardBody}>
+                <Text style={[styles.cardTitle, { color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.bodyMedium }]} numberOfLines={2}>
+                  {item.name}
+                </Text>
+                {!!item.size && (
+                  <Text style={{ fontSize: 11, color: theme.colors.textSecondary, fontFamily: theme.typography.fontFamily.body, marginTop: 2 }}>
+                    {formatBytes(item.size)}
+                  </Text>
+                )}
+              </View>
             </View>
           )}
         />
@@ -132,6 +146,8 @@ const styles = StyleSheet.create({
   },
   cardTitle: {
     fontSize: 15,
+  },
+  cardBody: {
     flex: 1,
   }
 });

@@ -1,3 +1,4 @@
+import { useEffect } from 'react'
 import { HashRouter, Routes, Route, NavLink, useLocation } from 'react-router-dom'
 import { Home, Search, Users, Link2, Clock, Settings } from 'lucide-react'
 import { HomePage } from './pages/HomePage'
@@ -9,6 +10,8 @@ import { LinkDevicesPage } from './pages/LinkDevicesPage'
 import { HistoryPage } from './pages/HistoryPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { ContinuityBanner } from './components/ContinuityBanner'
+import { UpdatePrompt } from './components/ui/UpdatePrompt'
+import { useUpdateStore } from './store/updateStore'
 
 function TopNavbar() {
   const location = useLocation();
@@ -92,8 +95,15 @@ function Layout() {
 }
 
 export default function App() {
+  useEffect(() => {
+    // Initial updater snapshot. The main process owns all further changes and
+    // pushes them over `update:state`, which the store subscribes to at import.
+    void useUpdateStore.getState().refresh();
+  }, []);
+
   return (
     <HashRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <UpdatePrompt />
       <Layout />
     </HashRouter>
   )

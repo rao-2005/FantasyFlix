@@ -1,7 +1,7 @@
 {
   "name": "flix-win",
   "private": true,
-  "version": "1.0.18",
+  "version": "1.0.21",
   "description": "FantasyFlix Desktop",
   "author": "rao-2005",
   "main": "dist-electron/main.js",
@@ -10,18 +10,17 @@
     "build": "vite build && electron-builder",
     "build:web": "vite build",
     "build:win": "vite build && electron-builder --win --x64",
-    "build:win:publish": "vite build && electron-builder --win --x64 --publish always && node scripts/fix-portable-update.js",
+    "build:win:publish": "vite build && electron-builder --win --x64 --publish always",
     "build:mac": "vite build && electron-builder --mac",
     "build:mac:publish": "vite build && electron-builder --mac --publish always",
-    "preview": "vite preview",
-    "fix-portable-update": "node scripts/fix-portable-update.js"
+    "preview": "vite preview"
   },
   "dependencies": {
-    "@cliqz/adblocker-electron": "^1.34.0",
     "@ghostery/adblocker-electron": "^2.18.1",
     "axios": "^1.6.0",
     "cross-fetch": "^4.1.0",
     "electron-log": "^5.4.4",
+    "electron-updater": "^6.8.9",
     "framer-motion": "^10.16.4",
     "lucide-react": "^0.292.0",
     "react": "^18.2.0",
@@ -43,30 +42,20 @@
   "build": {
     "appId": "com.flix.win",
     "productName": "FantasyFlix",
+    "afterPack": "scripts/afterPack.js",
     "directories": {
       "output": "release"
     },
     "files": [
       "dist/**/*",
       "dist-electron/**/*",
-      "package.json",
-      "!node_modules",
-      "node_modules/@ghostery/**",
-      "node_modules/cross-fetch/**",
-      "node_modules/node-fetch/**",
-      "node_modules/electron-updater/**",
-      "node_modules/builder-util-runtime/**",
-      "node_modules/lazy-val/**",
-      "node_modules/semver/**",
-      "node_modules/sax/**",
-      "node_modules/js-yaml/**",
-      "node_modules/argparse/**",
-      "node_modules/lodash.isequal/**",
-      "node_modules/tiny-typed-emitter/**",
-      "node_modules/electron-log/**"
+      "package.json"
     ],
     "asarUnpack": [
-      "node_modules/@ghostery/adblocker-electron/prebuilt/**"
+      "node_modules/@ghostery/adblocker-electron/prebuilt/**",
+      "node_modules/electron-updater/**",
+      "node_modules/builder-util-runtime/**",
+      "node_modules/electron-log/**"
     ],
     "win": {
       "target": [
@@ -84,21 +73,40 @@
       "deleteAppDataOnUninstall": true,
       "artifactName": "FantasyFlix Setup ${version}.exe",
       "uninstallDisplayName": "FantasyFlix",
-      "createDesktopShortcut": true,
+      "createDesktopShortcut": false,
       "createStartMenuShortcut": true,
-      "shortcutName": "FantasyFlix"
+      "shortcutName": "FantasyFlix",
+      "include": "resources/installer.nsh"
     },
     "mac": {
+      "category": "public.app-category.entertainment",
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false,
       "target": [
-        "dmg",
-        "zip"
-      ]
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64"
+          ]
+        }
+      ],
+      "artifactName": "FantasyFlix-${version}-mac-${arch}.${ext}"
+    },
+    "dmg": {
+      "title": "FantasyFlix ${version}",
+      "backgroundColor": "#000000"
     },
     "publish": [
       {
         "provider": "github",
         "owner": "rao-2005",
-        "repo": "fantasyflix",
+        "repo": "FantasyFlix-Releases",
         "releaseType": "release"
       }
     ]

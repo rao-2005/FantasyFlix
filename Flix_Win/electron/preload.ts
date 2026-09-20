@@ -12,28 +12,35 @@ import { ipcRenderer } from 'electron'
   },
 }
 
-// ─── Updater Bridge ──────────────────────────────────────────────────────────
-// Exposes auto-updater controls to the renderer (Settings page).
-;(window as any).updaterBridge = {
-  /** Ask main to check for updates right now. */
-  checkForUpdates: () => ipcRenderer.send('updater:check'),
-
-  /** Quit and install the already-downloaded update immediately. */
-  installNow: () => ipcRenderer.send('updater:install'),
-
-  /** Get the current installed app version string. */
-  getVersion: (): Promise<string> => ipcRenderer.invoke('updater:get-version'),
-
-  /**
-   * Subscribe to update status events pushed from the main process.
-   * Returns an unsubscribe function.
-   */
-  onStatus: (callback: (status: any) => void) => {
-    const handler = (_: any, status: any) => callback(status)
-    ipcRenderer.on('updater:status', handler)
-    return () => ipcRenderer.removeListener('updater:status', handler)
+const updatesAPI = {
+  /** Current updater state */
+  getState: () => ipcRenderer.invoke('update:getState'),
+  /** Force a check now, even if the background check is disabled */
+  check: () => ipcRenderer.invoke('update:check'),
+  checkForUpdates: () => ipcRenderer.invoke('update:check'),
+  /** Download the update the user accepted */
+  download: () => ipcRenderer.invoke('update:download'),
+  /** Restart now and install the downloaded update */
+  install: () => ipcRenderer.invoke('update:install'),
+  installNow: () => ipcRenderer.invoke('update:install'),
+  /** Keep the download but don't restart — it applies when the app is closed */
+  postpone: () => ipcRenderer.invoke('update:postpone'),
+  /** Enable/disable the periodic background check */
+  setAutoCheck: (enabled: boolean) => ipcRenderer.invoke('update:setAutoCheck', enabled),
+  /** Subscribe to updater state changes; returns an unsubscribe function */
+  onState: (callback: (state: any) => void) => {
+    const handler = (_event: any, state: any) => callback(state)
+    ipcRenderer.on('update:state', handler)
+    return () => ipcRenderer.removeListener('update:state', handler)
   },
 }
+
+;(window as any).electronAPI = {
+  ...((window as any).electronAPI || {}),
+  updates: updatesAPI,
+}
+;(window as any).updaterBridge = updatesAPI
+
 
 window.addEventListener('DOMContentLoaded', () => {
   const replaceText = (selector: string, text: string) => {

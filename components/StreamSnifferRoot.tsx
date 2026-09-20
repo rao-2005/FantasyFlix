@@ -19,11 +19,19 @@ const SNIFFER_JS = `
   var captured = [];
   var seen = {};
 
+  function isDecoy(url) {
+    // Reject provider placeholder / preview / ad files (e.g. vidrock's demo-video.mp4)
+    return /demo[-_.]?video|placeholder|dummy|\\/ads?\\/|[-_](sample|preview|intro|trailer|teaser|promo|advert)[-_.]|blank\\.mp4|sample\\.mp4|test\\.mp4|videoplayback\\?quality=small|\\/streaming\\/preview/i.test(url);
+  }
+
   function classify(url) {
     if (!url || typeof url !== 'string') return null;
-    if (/\\.m3u8/i.test(url) || /\\/hls\\//i.test(url) || /master\\.m3u8/i.test(url) || /index\\.m3u8/i.test(url)) return 'hls';
-    if (/\\.mp4/i.test(url) && !/\\.mp4\\.jpg/i.test(url) && !/\\.mp4\\.png/i.test(url)) return 'mp4';
-    return null;
+    var kind = null;
+    if (/\\.m3u8/i.test(url) || /\\/hls\\//i.test(url) || /master\\.m3u8/i.test(url) || /index\\.m3u8/i.test(url)) kind = 'hls';
+    else if (/\\.mp4/i.test(url) && !/\\.mp4\\.jpg/i.test(url) && !/\\.mp4\\.png/i.test(url)) kind = 'mp4';
+    if (!kind) return null;
+    if (isDecoy(url)) return null;
+    return kind;
   }
 
   function record(url, headers) {
@@ -159,9 +167,9 @@ const SNIFFER_JS = `
   var ticks = 0;
   var interval = setInterval(function() {
     ticks++;
-    if (ticks <= 30 && ticks % 3 === 0) nudgePlay();
+    if (ticks <= 60 && ticks % 3 === 0) nudgePlay();
     report();
-    if (ticks > 90) clearInterval(interval);
+    if (ticks > 130) clearInterval(interval);
   }, 500);
 
   document.addEventListener('DOMContentLoaded', function() { setTimeout(nudgePlay, 500); });
@@ -172,12 +180,20 @@ true;
 
 const BROWSER_UA = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36';
 
+/** Reject provider placeholder / preview / ad files (e.g. vidrock's demo-video.mp4) */
+function isDecoyUrl(url: string): boolean {
+  return /demo[-_.]?video|placeholder|dummy|\/ads?\/|[-_](sample|preview|intro|trailer|teaser|promo|advert)[-_.]|blank\.mp4|sample\.mp4|test\.mp4|videoplayback\?quality=small|\/streaming\/preview/i.test(url);
+}
+
 /** Classify a URL at the native (RN) level — used by onShouldStartLoadWithRequest */
 function classifyUrl(url: string): 'hls' | 'mp4' | null {
   if (!url) return null;
-  if (/\.m3u8/i.test(url) || /\/hls\//i.test(url)) return 'hls';
-  if (/\.mp4/i.test(url) && !/\.mp4\.(jpg|png|webp)/i.test(url)) return 'mp4';
-  return null;
+  let kind: 'hls' | 'mp4' | null = null;
+  if (/\.m3u8/i.test(url) || /\/hls\//i.test(url)) kind = 'hls';
+  else if (/\.mp4/i.test(url) && !/\.mp4\.(jpg|png|webp)/i.test(url)) kind = 'mp4';
+  if (!kind) return null;
+  if (isDecoyUrl(url)) return null;
+  return kind;
 }
 
 export default function StreamSnifferRoot() {
@@ -185,15 +201,56 @@ export default function StreamSnifferRoot() {
   const onStreamsFound = useStreamExtractorStore((s) => s.onStreamsFound);
   const onError = useStreamExtractorStore((s) => s.onError);
   const webViewRef = useRef<WebView>(null);
-  // Accumulate streams found via native interception
-  const nativeStreamsRef = useRef<SniffedStream[]>([]);
+
+  // Collected candidates (native + JS), the resolved latch, and the MP4 grace
+  // timer. Refs — must survive re-renders (do NOT reset on every render).
+  const streamsRef = useRef<SniffedStream[]>([]);
   const resolvedRef = useRef(false);
+  const graceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastTargetRef = useRef<string | null>(null);
 
-  if (!targetUrl) return null;
+  // Reset the collector ONLY when the target actually changes.
+  if (targetUrl && targetUrl !== lastTargetRef.current) {
+    lastTargetRef.current = targetUrl;
+    streamsRef.current = [];
+    resolvedRef.current = false;
+    if (graceTimerRef.current) { clearTimeout(graceTimerRef.current); graceTimerRef.current = null; }
+  }
+  if (!targetUrl) { lastTargetRef.current = null; return null; }
 
-  // Reset refs for each new target
-  nativeStreamsRef.current = [];
-  resolvedRef.current = false;
+  // Resolve with the best-ranked candidate: real HLS playlist first (full
+  // segmented stream), then progressive MP4.
+  const finalize = () => {
+    if (resolvedRef.current || streamsRef.current.length === 0) return;
+    resolvedRef.current = true;
+    if (graceTimerRef.current) { clearTimeout(graceTimerRef.current); graceTimerRef.current = null; }
+    const hls = streamsRef.current.filter(s => s.kind === 'hls');
+    const mp4 = streamsRef.current.filter(s => s.kind === 'mp4');
+    console.log('[StreamSniffer] Resolving:', hls.length, 'hls +', mp4.length, 'mp4');
+    onStreamsFound([...hls, ...mp4]);
+  };
+
+  const addCandidates = (list: SniffedStream[]) => {
+    if (resolvedRef.current) return;
+    let added = false;
+    for (const s of list) {
+      if (!s?.url) continue;
+      if (!streamsRef.current.some(x => x.url === s.url)) {
+        streamsRef.current.push(s);
+        added = true;
+        console.log('[StreamSniffer] candidate:', s.kind, s.url.substring(0, 90));
+      }
+    }
+    if (!added) return;
+    // DO NOT finalize on the first HLS. Providers often auto-play a short
+    // preview/teaser stream before the real episode loads a moment later —
+    // locking onto the first one downloads the teaser instead of the episode.
+    // Keep collecting; resolve once no NEW candidate has arrived for a quiet
+    // window, so the real stream has time to appear. Which captured HLS is
+    // the full episode is decided by downloadService's duration ranking.
+    if (graceTimerRef.current) { clearTimeout(graceTimerRef.current); graceTimerRef.current = null; }
+    graceTimerRef.current = setTimeout(finalize, 3500);
+  };
 
   return (
     <View
@@ -226,28 +283,15 @@ export default function StreamSnifferRoot() {
         // This fires for ALL navigations: main frame, iframes, media loads.
         // Catches .m3u8/.mp4 URLs even from cross-origin iframes.
         onShouldStartLoadWithRequest={(request) => {
-          const url = request.url;
-          const kind = classifyUrl(url);
-          if (kind && !resolvedRef.current) {
-            const stream: SniffedStream = { url, kind, headers: undefined };
-            // Deduplicate
-            if (!nativeStreamsRef.current.some(s => s.url === url)) {
-              nativeStreamsRef.current.push(stream);
-              console.log('[StreamSniffer] Native intercept:', kind, url.substring(0, 100));
-              // Resolve immediately — first stream found is enough
-              resolvedRef.current = true;
-              onStreamsFound([...nativeStreamsRef.current]);
-            }
-          }
+          const kind = classifyUrl(request.url);
+          if (kind) addCandidates([{ url: request.url, kind, headers: undefined }]);
           return true; // Allow all loads so the page works normally
         }}
         onMessage={(event: WebViewMessageEvent) => {
           try {
             const data = JSON.parse(event.nativeEvent.data);
-            if (data.type === 'streamSniff' && data.candidates && data.candidates.length > 0 && !resolvedRef.current) {
-              console.log('[StreamSniffer] JS intercept: found', data.candidates.length, 'streams');
-              resolvedRef.current = true;
-              onStreamsFound(data.candidates);
+            if (data.type === 'streamSniff' && Array.isArray(data.candidates) && data.candidates.length > 0) {
+              addCandidates(data.candidates);
             }
           } catch (e) {
             // Ignore non-sniffer messages

@@ -1,4 +1,5 @@
 import { Stack } from 'expo-router';
+import * as ScreenOrientation from 'expo-screen-orientation';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
@@ -23,6 +24,8 @@ import { useAppStore } from '../store/appStore';
 import { useUpdateStore } from '../store/updateStore';
 import { useThemeTransitionStore } from '../store/themeTransitionStore';
 import { ContinuityBanner } from '../components/ui/ContinuityBanner';
+import { TmdbOutageGate } from '../components/ui/TmdbOutageGate';
+import { useTmdbStatusStore } from '../store/tmdbStatusStore';
 import StreamSnifferRoot from '../components/StreamSnifferRoot';
 
 // Keep the splash screen visible while we fetch resources
@@ -95,7 +98,14 @@ function InnerRootLayout() {
   }));
 
   useEffect(() => {
-    // Defer the update check so the home screen's TMDB API calls get the full
+    // Lock the whole app to portrait at runtime. app.json now allows all
+    // orientations (so the video player can force landscape in fullscreen),
+    // so we pin portrait here regardless of the device's auto-rotate setting.
+    // The player switches to landscape on fullscreen and back to portrait on exit.
+    ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => {});
+  }, []);
+
+  useEffect(() => {
     // HTTP connection pool first. The update check triggers Firebase which opens
     // persistent connections that compete with fetch() on cellular networks.
     // 30s delay ensures the home screen, media pages, and search all have time
@@ -110,6 +120,13 @@ function InnerRootLayout() {
     }).catch(console.warn);
 
     return () => clearTimeout(updateTimer);
+  }, []);
+
+  useEffect(() => {
+    // One TMDB health probe on every app launch (restart = re-check). Runs in
+    // parallel with screen loads — never on a timer. If the API is down the
+    // gate covers the app as soon as this returns (≤6s).
+    useTmdbStatusStore.getState().recheck();
   }, []);
 
   const isDark = theme.id !== 'light';
@@ -132,6 +149,8 @@ function InnerRootLayout() {
               <UpdateModal />
               <ContinuityBanner />
               <StreamSnifferRoot />
+              {/* Full-screen blocking gate while TMDB is down (above everything) */}
+              <TmdbOutageGate />
 
               {/* Global Smooth Theme Transition Overlay */}
               <Animated.View

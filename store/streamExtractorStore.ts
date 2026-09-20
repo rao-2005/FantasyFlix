@@ -41,7 +41,10 @@ export const useStreamExtractorStore = create<ExtractorState>((set, get) => ({
         rejectPromise: reject,
       });
 
-      // Auto-timeout after 45s — provider pages can be slow to load + init JS
+      // Auto-timeout after 60s — provider pages can be slow to load + init JS
+      // (ad-heavy pages easily take 40-50s behind interstitial countdowns).
+      // downloadService retries once on timeout, so worst case is ~2 min before
+      // surfacing an error — beats failing on slow-but-working providers.
       setTimeout(() => {
         const state = get();
         if (state.targetUrl === url && state.rejectPromise) {
@@ -49,7 +52,7 @@ export const useStreamExtractorStore = create<ExtractorState>((set, get) => ({
           state.rejectPromise(new Error('Extraction timed out — the provider may be slow or blocking extraction. Try a different provider.'));
           state.clearTarget();
         }
-      }, 45000);
+      }, 60000);
     });
   },
 

@@ -255,6 +255,31 @@ export const fetchTrendingMovies = async (page = 1, signal?: AbortSignal): Promi
 };
 
 
+// ─── TMDB Health Check ───────────────────────────────────────────────────────
+// Distinguishes "TMDB is down" from other detail-fetch failures. Called only
+// on demand (retry press / fresh screen load) — NEVER polled on a timer.
+//
+// Deliberately does NOT go through fetchWithTimeout: that path shares the
+// 3-slot concurrency semaphore, so during an outage the health probe would
+// queue behind every hung data request and take minutes. A direct axios call
+// with a short timeout reports up/down in seconds even when the data fetch
+// pool is saturated.
+
+export const checkTmdbHealth = async (): Promise<boolean> => {
+  try {
+    const res = await axios.get(
+      buildUrl('/configuration'),
+      {
+        timeout: 6_000,
+        validateStatus: () => true,
+      }
+    );
+    return res.status >= 200 && res.status < 500;
+  } catch {
+    return false;
+  }
+};
+
 export const fetchMovieDetails = async (
   id: number,
   type: 'movie' | 'tv' = 'movie',

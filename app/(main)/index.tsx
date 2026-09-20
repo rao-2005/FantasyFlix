@@ -28,6 +28,7 @@ import { useScrollContext } from '../../constants/ScrollContext';
 import { useTheme } from '../../constants/ThemeContext';
 
 import { discoverMovies, fetchGenres, fetchTrendingMovies, Genre, Movie } from '../../api/tmdb';
+import { useTmdbStatusStore } from '../../store/tmdbStatusStore';
 import { LanguageSubPage } from '../../components/movies/LanguageSubPage';
 import { MovieCard } from '../../components/movies/MovieCard';
 import { PlatformSubPage } from '../../components/movies/PlatformSubPage';
@@ -768,12 +769,40 @@ export default function HomeScreen() {
       if (error instanceof Error && error.name === 'AbortError') return;
       console.error('Error loading home data:', error);
     } finally {
-      if (!isRefresh && !isBackground && !isStale()) setLoading(false);
+      if (!isRefresh && !isBackground && !isStale()) {
+        setLoading(false);
+
+        // ── TMDB outage probe (event-driven, never polled) ──────────────────
+        // Only when the initial foreground load produced nothing at all AND
+        // nothing is cached: probe once. If the API is down, the root-layout
+        // gate blocks the whole app. Re-check happens only via the gate's
+        // "Try Again" button or an app restart.
+        if (
+          baseRowsRef.current.trending.length === 0 &&
+          baseRowsRef.current.recommended.length === 0 &&
+          baseRowsRef.current.discover.length === 0
+        ) {
+          const state = useTmdbStatusStore.getState();
+          if (state.status !== 'down') {
+            state.recheck();
+          }
+        }
+      }
     }
   };
 
   const [isFirstLoad, setIsFirstLoad] = useState(true);
   const prevLangIdsRef = useRef(JSON.stringify(selectedLanguageIds));
+
+  // Keep the latest loadData in a ref so recovery always uses current filters
+  const loadDataRef = useRef(loadData);
+  useEffect(() => { loadDataRef.current = loadData; });
+
+  // When TMDB recovers (gate "Try Again" succeeded), reload all home rows
+  useEffect(() => {
+    useTmdbStatusStore.getState().registerRecovery(() => loadDataRef.current(false, false));
+    return () => useTmdbStatusStore.getState().registerRecovery(null);
+  }, []);
 
   useEffect(() => {
     if (hasHydrated) return;
@@ -804,6 +833,11 @@ export default function HomeScreen() {
 
     if (isFirstLoad) {
       loadData();
+      // Probe TMDB health IN PARALLEL with the data load. If the API is down,
+      // the gate appears as soon as this returns (≤6s) — we don't wait for the
+      // home requests (which retry for ~45s during an outage) to drain first.
+      const tmdb = useTmdbStatusStore.getState();
+      if (tmdb.status === 'unknown') tmdb.recheck();
       setIsFirstLoad(false);
     } else if (Platform.OS !== 'web') {
       if (langChanged) {

@@ -1,7 +1,7 @@
 import { Feather, Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
-import React, { useCallback } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Alert,
   FlatList,
@@ -16,7 +16,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { getImageUrl } from '../api/tmdb';
 import { useTheme } from '../constants/ThemeContext';
 import { useAppStore } from '../store/appStore';
-import { DownloadItem, useDownloadStore } from '../store/downloadStore';
+import { DownloadItem, formatBytes, formatDuration, useDownloadStore } from '../store/downloadStore';
 import { EmptyState } from '../components/ui/EmptyState';
 import { AnimatedButton } from '../components/ui/AnimatedButton';
 import { AnimatedCard } from '../components/ui/AnimatedCard';
@@ -27,6 +27,30 @@ export default function DownloadsScreen() {
   const downloads = useDownloadStore((s) => s.downloads);
   const removeDownload = useDownloadStore((s) => s.removeDownload);
   const clearDownloads = useDownloadStore((s) => s.clearDownloads);
+
+  // Downloads started before sizeBytes existed (older builds) have no stored
+  // size. Best-effort backfill: stat the local file once and remember it.
+  const [backfilledSizes, setBackfilledSizes] = useState<Record<string, number>>({});
+  useEffect(() => {
+    let active = true;
+    const missing = downloads.filter(d => d.status === 'completed' && d.localUri && !d.sizeBytes);
+    if (missing.length === 0) return;
+    const FileSystem = require('expo-file-system/legacy');
+    (async () => {
+      const next: Record<string, number> = {};
+      for (const d of missing) {
+        try {
+          const info = await FileSystem.getInfoAsync(d.localUri);
+          if (info.exists && 'size' in info) next[d.key] = (info as any).size;
+        } catch { /* skip unreadable file */ }
+      }
+      if (active) setBackfilledSizes(next);
+    })();
+    return () => { active = false; };
+  }, [downloads]);
+
+  const fileSizeFor = (item: DownloadItem) =>
+    item.sizeBytes || backfilledSizes[item.key];
 
   const handleOpen = useCallback((item: DownloadItem) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
@@ -58,15 +82,19 @@ export default function DownloadsScreen() {
     Alert.alert('Remove Download', 'Remove this item and delete the file from your device?', [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Remove', style: 'destructive', onPress: async () => {
-        // Delete local file if it exists
+        // Delete local file(s). HLS downloads live in a whole folder
+        // (index.m3u8 + segments) — remove the folder; single files remove direct.
         const item = downloads.find(d => d.key === key);
-        if (item?.localUri) {
-          try {
-            const FileSystem = require('expo-file-system/legacy');
+        try {
+          const FileSystem = require('expo-file-system/legacy');
+          if (item?.folderUri) {
+            const info = await FileSystem.getInfoAsync(item.folderUri);
+            if (info.exists) await FileSystem.deleteAsync(item.folderUri, { idempotent: true });
+          } else if (item?.localUri) {
             const info = await FileSystem.getInfoAsync(item.localUri);
             if (info.exists) await FileSystem.deleteAsync(item.localUri, { idempotent: true });
-          } catch (e) { /* ignore cleanup errors */ }
-        }
+          }
+        } catch (e) { /* ignore cleanup errors */ }
         removeDownload(key);
       }},
     ]);
@@ -80,8 +108,10 @@ export default function DownloadsScreen() {
     ]);
   }, [clearDownloads]);
 
-  const renderItem = useCallback(({ item, index }: { item: DownloadItem, index: number }) => (
-    <AnimatedButton
+  const renderItem = useCallback(({ item, index }: { item: DownloadItem, index: number }) => {
+    const sizeB = fileSizeFor(item);
+    const durLabel = item.durationSeconds ? formatDuration(item.durationSeconds) : '';
+    return (    <AnimatedButton
       style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
       onPress={() => handleOpen(item)}
       onLongPress={() => handleDelete(item.key)}
@@ -129,8 +159,13 @@ export default function DownloadsScreen() {
             Download Failed
           </Text>
         )}
+        {item.status === 'completed' && (sizeB > 0 || durLabel) && (
+          <Text style={{ fontSize: 11, color: theme.colors.textMuted, marginTop: 4, fontFamily: theme.typography.fontFamily.bodyMedium }}>
+            {durLabel}{durLabel && sizeB > 0 ? ' · ' : ''}{sizeB > 0 ? formatBytes(sizeB) : ''}
+          </Text>
+        )}
       </View>
-      
+
       <View style={styles.actions}>
         <TouchableOpacity
           onPress={() => handleOpen(item)}
@@ -145,7 +180,8 @@ export default function DownloadsScreen() {
         </TouchableOpacity>
       </View>
     </AnimatedButton>
-  ), [theme, handleOpen, handleDelete]);
+    );
+  }, [theme, handleOpen, handleDelete, fileSizeFor]);
 
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: theme.colors.bg }]} edges={['top']}>

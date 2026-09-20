@@ -1,39 +1,20 @@
 /**
  * SettingsPage — App settings for FantasyFlix (Electron)
  *
- * Update lifecycle:
- *  1. App launches → auto-check fires 2s after window shows (main.ts)
+ * Update lifecycle (new modular updater):
+ *  1. App launches → auto-check fires 12s after ready (updater.ts)
  *  2. If update found  → auto-download starts silently
  *  3. After download   → update installs the NEXT time the user quits + reopens
  *  4. User can also click "Check for Updates" here for a manual check
  *  5. "Restart & Install Now" applies the downloaded update immediately
+ *  6. "Later" suppresses the prompt for the session; background checks run silently
  */
 
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useCallback } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
-import { Settings, RefreshCw, Download, CheckCircle, AlertCircle, Zap, Info } from 'lucide-react'
-
-// ─── Types ────────────────────────────────────────────────────────────────────
-
-type UpdateState =
-  | 'idle'
-  | 'checking'
-  | 'available'
-  | 'not-available'
-  | 'downloading'
-  | 'downloaded'
-  | 'error'
-
-interface UpdateStatus {
-  state: UpdateState
-  version?: string
-  releaseNotes?: string
-  percent?: number
-  bytesPerSecond?: number
-  transferred?: number
-  total?: number
-  message?: string
-}
+import { Settings, RefreshCw, Download, CheckCircle, AlertCircle, Zap, Info, ExternalLink } from 'lucide-react'
+import { useUpdateStore } from '../store/updateStore'
+import type { UpdateState, UpdateStatus, UpdateProgress } from '../types/electron'
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -68,12 +49,15 @@ function VersionBadge({ version }: { version: string }) {
   )
 }
 
-function StatusCard({ status, onCheck, onInstall }: {
-  status: UpdateStatus
+function StatusCard({ state, onCheck, onInstall, onPostpone, onDownload }: {
+  state: UpdateState
   onCheck: () => void
   onInstall: () => void
+  onPostpone: () => void
+  onDownload: () => void
 }) {
-  const s = status.state
+  const s = state.status
+  const p = state.progress
 
   const iconEl = () => {
     if (s === 'checking') return (
@@ -81,58 +65,82 @@ function StatusCard({ status, onCheck, onInstall }: {
         <RefreshCw size={22} color="#a78bfa" />
       </motion.div>
     )
-    if (s === 'not-available') return <CheckCircle size={22} color="#34d399" />
+    if (s === 'up-to-date') return <CheckCircle size={22} color="#34d399" />
     if (s === 'available') return <Download size={22} color="#60a5fa" />
     if (s === 'downloading') return (
       <motion.div animate={{ rotate: 360 }} transition={{ repeat: Infinity, duration: 1.5, ease: 'linear' }}>
         <Download size={22} color="#60a5fa" />
       </motion.div>
     )
-    if (s === 'downloaded') return <Zap size={22} color="#fbbf24" />
+    if (s === 'extracting') return (
+      <motion.div animate={{ rotate: 360 }} transition={{ repeat: Infinity, duration: 1.5, ease: 'linear' }}>
+        <Download size={22} color="#a78bfa" />
+      </motion.div>
+    )
+    if (s === 'ready') return <Zap size={22} color="#fbbf24" />
     if (s === 'error') return <AlertCircle size={22} color="#f87171" />
+    if (s === 'unsupported') return <Info size={22} color="var(--text-secondary)" />
     return <RefreshCw size={22} color="var(--text-secondary)" />
   }
 
   const headline = () => {
     if (s === 'checking') return 'Checking for updates…'
-    if (s === 'not-available') return `You're up to date`
-    if (s === 'available') return `Update available — v${status.version}`
-    if (s === 'downloading') return `Downloading update… ${status.percent ?? 0}%`
-    if (s === 'downloaded') return `Update ready — v${status.version}`
+    if (s === 'up-to-date') return `You're up to date`
+    if (s === 'available') return state.installMode === 'manual'
+      ? `Update available — v${state.latestVersion}`
+      : `Update available — v${state.latestVersion}`
+    if (s === 'downloading') return `Downloading update… ${p ? `${Math.round(p.percent)}%` : ''}`
+    if (s === 'extracting') return 'Extracting update…'
+    if (s === 'ready') return `Update ready — v${state.latestVersion}`
     if (s === 'error') return 'Update check failed'
+    if (s === 'unsupported') return 'Updates not available'
     return 'Check for updates'
   }
 
   const subline = () => {
-    if (s === 'not-available' && status.version) return `FantasyFlix ${status.version} is the latest version.`
-    if (s === 'available') return 'Downloading automatically in the background…'
-    if (s === 'downloading' && status.bytesPerSecond != null && status.total != null) {
-      return `${formatBytes(status.transferred ?? 0)} / ${formatBytes(status.total)} · ${formatSpeed(status.bytesPerSecond)}`
-    }
-    if (s === 'downloaded') return 'The update has been downloaded. Restart now to install, or it will install automatically next time you reopen the app.'
-    if (s === 'error') return status.message ?? 'An unknown error occurred.'
-    if (s === 'idle') return 'Click to check if a new version is available.'
+    if (s === 'up-to-date' && state.currentVersion)
+      return `FantasyFlix v${state.currentVersion} is the latest version.`
+    if (s === 'available' && state.installMode === 'manual')
+      return state.manualReason ?? 'Download it from the releases page.'
+    if (s === 'available')
+      return 'Downloading automatically in the background…'
+    if (s === 'downloading' && p?.bytesPerSecond != null && p?.total != null)
+      return `${formatBytes(p.transferred)} / ${formatBytes(p.total)} · ${formatSpeed(p.bytesPerSecond)}`
+    if (s === 'extracting')
+      return 'Unpacking the new version…'
+    if (s === 'ready')
+      return 'The update is ready. Restart now to install, or it will install automatically next time you open the app.'
+    if (s === 'error')
+      return state.error ?? 'An unknown error occurred.'
+    if (s === 'idle')
+      return 'Click to check if a new version is available.'
+    if (s === 'unsupported')
+      return state.isDev ? 'Updates are disabled in development mode.' : 'Your platform does not support automatic updates.'
     return null
   }
 
   const accentColor = {
     idle: 'rgba(255,255,255,0.06)',
     checking: 'rgba(139,92,246,0.08)',
-    'not-available': 'rgba(52,211,153,0.08)',
+    'up-to-date': 'rgba(52,211,153,0.08)',
     available: 'rgba(96,165,250,0.08)',
     downloading: 'rgba(96,165,250,0.08)',
-    downloaded: 'rgba(251,191,36,0.08)',
+    extracting: 'rgba(139,92,246,0.08)',
+    ready: 'rgba(251,191,36,0.08)',
     error: 'rgba(248,113,113,0.08)',
+    unsupported: 'rgba(255,255,255,0.04)',
   }[s]
 
   const borderColor = {
     idle: 'rgba(255,255,255,0.06)',
     checking: 'rgba(139,92,246,0.2)',
-    'not-available': 'rgba(52,211,153,0.2)',
+    'up-to-date': 'rgba(52,211,153,0.2)',
     available: 'rgba(96,165,250,0.2)',
     downloading: 'rgba(96,165,250,0.2)',
-    downloaded: 'rgba(251,191,36,0.3)',
+    extracting: 'rgba(139,92,246,0.2)',
+    ready: 'rgba(251,191,36,0.3)',
     error: 'rgba(248,113,113,0.2)',
+    unsupported: 'rgba(255,255,255,0.06)',
   }[s]
 
   return (
@@ -171,7 +179,7 @@ function StatusCard({ status, onCheck, onInstall }: {
 
       {/* Download progress bar */}
       <AnimatePresence>
-        {s === 'downloading' && (
+        {(s === 'downloading' || s === 'extracting') && (
           <motion.div
             initial={{ opacity: 0, scaleY: 0 }}
             animate={{ opacity: 1, scaleY: 1 }}
@@ -181,7 +189,7 @@ function StatusCard({ status, onCheck, onInstall }: {
             <motion.div
               style={{ height: '100%', background: 'linear-gradient(90deg, #3b82f6, #8b5cf6)', borderRadius: 3 }}
               initial={{ width: '0%' }}
-              animate={{ width: `${status.percent ?? 0}%` }}
+              animate={{ width: s === 'extracting' ? '100%' : `${p?.percent ?? 0}%` }}
               transition={{ ease: 'easeOut', duration: 0.3 }}
             />
           </motion.div>
@@ -190,7 +198,7 @@ function StatusCard({ status, onCheck, onInstall }: {
 
       {/* Action buttons */}
       <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-        {(s === 'idle' || s === 'not-available' || s === 'error') && (
+        {(s === 'idle' || s === 'up-to-date' || s === 'error') && (
           <button
             onClick={onCheck}
             style={{
@@ -207,22 +215,73 @@ function StatusCard({ status, onCheck, onInstall }: {
             <RefreshCw size={14} /> Check for Updates
           </button>
         )}
-        {s === 'downloaded' && (
+        {s === 'available' && state.installMode === 'manual' && state.releaseUrl && (
           <button
-            onClick={onInstall}
+            onClick={() => window.open(state.releaseUrl!, '_blank')}
             style={{
               display: 'flex', alignItems: 'center', gap: 6,
-              background: 'rgba(251,191,36,0.2)',
-              border: '1px solid rgba(251,191,36,0.4)',
-              color: '#fbbf24', padding: '8px 20px',
-              borderRadius: 10, fontSize: 13, fontWeight: 700,
+              background: 'rgba(96,165,250,0.2)',
+              border: '1px solid rgba(96,165,250,0.35)',
+              color: '#60a5fa', padding: '8px 20px',
+              borderRadius: 10, fontSize: 13, fontWeight: 600,
               cursor: 'pointer', transition: 'all 0.15s',
             }}
-            onMouseEnter={e => (e.currentTarget.style.background = 'rgba(251,191,36,0.35)')}
-            onMouseLeave={e => (e.currentTarget.style.background = 'rgba(251,191,36,0.2)')}
+            onMouseEnter={e => (e.currentTarget.style.background = 'rgba(96,165,250,0.35)')}
+            onMouseLeave={e => (e.currentTarget.style.background = 'rgba(96,165,250,0.2)')}
           >
-            <Zap size={14} /> Restart & Install Now
+            <ExternalLink size={14} /> Download from GitHub
           </button>
+        )}
+        {s === 'available' && state.installMode !== 'manual' && (
+          <button
+            onClick={onDownload}
+            style={{
+              display: 'flex', alignItems: 'center', gap: 6,
+              background: 'rgba(96,165,250,0.2)',
+              border: '1px solid rgba(96,165,250,0.35)',
+              color: '#60a5fa', padding: '8px 20px',
+              borderRadius: 10, fontSize: 13, fontWeight: 600,
+              cursor: 'pointer', transition: 'all 0.15s',
+            }}
+            onMouseEnter={e => (e.currentTarget.style.background = 'rgba(96,165,250,0.35)')}
+            onMouseLeave={e => (e.currentTarget.style.background = 'rgba(96,165,250,0.2)')}
+          >
+            <Download size={14} /> Download Update Now
+          </button>
+        )}
+        {s === 'ready' && (
+          <>
+            <button
+              onClick={onInstall}
+              style={{
+                display: 'flex', alignItems: 'center', gap: 6,
+                background: 'rgba(251,191,36,0.2)',
+                border: '1px solid rgba(251,191,36,0.4)',
+                color: '#fbbf24', padding: '8px 20px',
+                borderRadius: 10, fontSize: 13, fontWeight: 700,
+                cursor: 'pointer', transition: 'all 0.15s',
+              }}
+              onMouseEnter={e => (e.currentTarget.style.background = 'rgba(251,191,36,0.35)')}
+              onMouseLeave={e => (e.currentTarget.style.background = 'rgba(251,191,36,0.2)')}
+            >
+              <Zap size={14} /> Restart &amp; Install Now
+            </button>
+            <button
+              onClick={onPostpone}
+              style={{
+                display: 'flex', alignItems: 'center', gap: 6,
+                background: 'rgba(255,255,255,0.06)',
+                border: '1px solid rgba(255,255,255,0.1)',
+                color: 'var(--text-secondary)', padding: '8px 16px',
+                borderRadius: 10, fontSize: 13, fontWeight: 500,
+                cursor: 'pointer', transition: 'all 0.15s',
+              }}
+              onMouseEnter={e => (e.currentTarget.style.background = 'rgba(255,255,255,0.1)')}
+              onMouseLeave={e => (e.currentTarget.style.background = 'rgba(255,255,255,0.06)')}
+            >
+              Later
+            </button>
+          </>
         )}
       </div>
     </motion.div>
@@ -231,41 +290,52 @@ function StatusCard({ status, onCheck, onInstall }: {
 
 // ─── Main Page ────────────────────────────────────────────────────────────────
 
+const DEFAULT_STATE: UpdateState = {
+  status: 'idle',
+  currentVersion: '…',
+  latestVersion: null,
+  releaseNotes: null,
+  releaseUrl: null,
+  progress: null,
+  error: null,
+  lastCheckedAt: null,
+  autoCheck: true,
+  installMode: 'auto',
+  manualReason: null,
+  platform: '',
+  isDev: false,
+}
+
 export function SettingsPage() {
-  const [version, setVersion] = useState<string>('…')
-  const [status, setStatus] = useState<UpdateStatus>({ state: 'idle' })
+  const state = useUpdateStore((s) => s.state)
+  const checking = useUpdateStore((s) => s.checking)
+  const check = useUpdateStore((s) => s.check)
+  const download = useUpdateStore((s) => s.download)
+  const install = useUpdateStore((s) => s.install)
+  const postpone = useUpdateStore((s) => s.postpone)
+  const refresh = useUpdateStore((s) => s.refresh)
 
-  // ── Resolve app version ──────────────────────────────────────────────────
   useEffect(() => {
-    const bridge = (window as any).updaterBridge
-    if (bridge?.getVersion) {
-      bridge.getVersion().then((v: string) => setVersion(v)).catch(() => {})
-    } else {
-      // Fallback in dev without Electron
-      setVersion('dev')
-    }
-  }, [])
+    void refresh()
+  }, [refresh])
 
-  // ── Subscribe to updater status events ──────────────────────────────────
-  // The auto-check might have already fired before this page mounted;
-  // if main sends a new event the component will update immediately.
-  useEffect(() => {
-    const bridge = (window as any).updaterBridge
-    if (!bridge?.onStatus) return
-    const unsub = bridge.onStatus((s: UpdateStatus) => setStatus(s))
-    return unsub
-  }, [])
+  const updateState = state ?? DEFAULT_STATE
 
   const handleCheck = useCallback(() => {
-    setStatus({ state: 'checking' })
-    const bridge = (window as any).updaterBridge
-    bridge?.checkForUpdates?.()
-  }, [])
+    void check()
+  }, [check])
 
   const handleInstall = useCallback(() => {
-    const bridge = (window as any).updaterBridge
-    bridge?.installNow?.()
-  }, [])
+    void install()
+  }, [install])
+
+  const handlePostpone = useCallback(() => {
+    void postpone()
+  }, [postpone])
+
+  const handleDownload = useCallback(() => {
+    void download()
+  }, [download])
 
   return (
     <motion.div
@@ -284,7 +354,7 @@ export function SettingsPage() {
       <Section title="Updates" icon={<Download size={16} />}>
         {/* Current version */}
         <Row label="Current Version">
-          <VersionBadge version={version} />
+          <VersionBadge version={updateState.currentVersion} />
         </Row>
 
         <Row label="Update Behaviour">
@@ -294,8 +364,14 @@ export function SettingsPage() {
         </Row>
 
         {/* Live update status card */}
-        <div style={{ marginTop: 4 }}>
-          <StatusCard status={status} onCheck={handleCheck} onInstall={handleInstall} />
+        <div style={{ margin: '4px 16px 16px' }}>
+          <StatusCard
+            state={updateState}
+            onCheck={handleCheck}
+            onInstall={handleInstall}
+            onPostpone={handlePostpone}
+            onDownload={handleDownload}
+          />
         </div>
       </Section>
 

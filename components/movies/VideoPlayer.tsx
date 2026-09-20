@@ -17,6 +17,7 @@ import {
 } from 'react-native';
 import Animated from 'react-native-reanimated';
 import WebView from 'react-native-webview';
+import * as ScreenOrientation from 'expo-screen-orientation';
 import { Image } from 'expo-image';
 
 import { fetchAnilistId } from '../../api/anilist';
@@ -140,6 +141,52 @@ const INJECTED_JS_MINIMAL = `
   })();
   true;
 `;
+
+/**
+ * Detects when the embedded player enters/exits fullscreen and relays it to RN
+ * so we can force landscape orientation. Runs in ALL frames (the <video> lives
+ * inside the provider iframe), which works because injectedJavaScriptForMainFrameOnly
+ * is false, so window.ReactNativeWebView is available in every frame.
+ * Covers both the HTML5 Fullscreen API (Android + most players) and the iOS
+ * native <video> fullscreen events (which fire on the element and don't bubble).
+ */
+const FULLSCREEN_JS = `
+  (function() {
+    var lastFs = null;
+    function post(v) {
+      if (v === lastFs) return;
+      lastFs = v;
+      try {
+        window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'FULLSCREEN', value: v }));
+      } catch(_) {}
+    }
+    function isDocFs() {
+      return !!(document.fullscreenElement || document.webkitFullscreenElement ||
+                document.mozFullScreenElement || document.msFullscreenElement ||
+                document.webkitIsFullScreen);
+    }
+    function onChange() { post(isDocFs()); }
+    document.addEventListener('fullscreenchange', onChange, true);
+    document.addEventListener('webkitfullscreenchange', onChange, true);
+    document.addEventListener('mozfullscreenchange', onChange, true);
+    document.addEventListener('MSFullscreenChange', onChange, true);
+
+    // iOS native <video> fullscreen fires on the element and does not bubble.
+    function bindVideo(v) {
+      if (v.__fsBound) return;
+      v.__fsBound = true;
+      v.addEventListener('webkitbeginfullscreen', function(){ post(true); });
+      v.addEventListener('webkitendfullscreen', function(){ post(false); });
+    }
+    function scan() {
+      var vids = document.querySelectorAll('video');
+      for (var i = 0; i < vids.length; i++) bindVideo(vids[i]);
+    }
+    scan();
+    setInterval(scan, 1500);
+  })();
+  true;
+`;
 interface Season {
   season_number: number;
   episode_count: number;
@@ -162,6 +209,10 @@ interface VideoPlayerProps {
   initialEpisode?: number;
   /** Progress (seconds) from another device via continuity transfer */
   resumeProgress?: number;
+  /** Provider NAME from another device via continuity transfer (Bug B — resume on the same server) */
+  resumeProvider?: string;
+  /** Provider index fallback from another device via continuity transfer */
+  resumeProviderIndex?: number;
 }
 
 export function VideoPlayer({
@@ -177,6 +228,8 @@ export function VideoPlayer({
   initialSeason,
   initialEpisode,
   resumeProgress: resumeProgressProp,
+  resumeProvider,
+  resumeProviderIndex,
 }: VideoPlayerProps) {
   const providers = useProviderStore(s => s.providers);
   const selectedId = useProviderStore(s => s.selectedProviderId);
@@ -190,6 +243,9 @@ export function VideoPlayer({
   const startBroadcasting = useContinuityStore(s => s.startBroadcasting);
   const updateBroadcast = useContinuityStore(s => s.updateBroadcast);
   const stopBroadcasting = useContinuityStore(s => s.stopBroadcasting);
+  const playbackTakenOver = useContinuityStore(s => s.playbackTakenOver);
+  const takenOverByName = useContinuityStore(s => s.takenOverByName);
+  const clearTakenOver = useContinuityStore(s => s.clearTakenOver);
 
   const router = useRouter();
 
@@ -309,22 +365,48 @@ export function VideoPlayer({
     }
   }, [selectedId]);
 
-  // Pre-select provider on mount
+  // Clear any stale supersede flag on mount (see markTakenOver / stopBroadcasting guard).
+  // Done as a mount effect (not in the Back handler) so unmount cleanup still sees the flag.
+  useEffect(() => { clearTakenOver(); }, [clearTakenOver]);
+
+  // When another device takes over, show the "Now playing on X" notice briefly,
+  // then auto-return to the previous screen (home/search) so the user isn't stranded.
+  useEffect(() => {
+    if (!playbackTakenOver) return;
+    const t = setTimeout(() => {
+      if (router.canGoBack()) router.back();
+    }, 3500);
+    return () => clearTimeout(t);
+  }, [playbackTakenOver, router]);
+
+  // Pre-select provider on mount.
+  // Priority: takeover transfer param (resumeProvider by name, then resumeProviderIndex),
+  // then the current title's history item.
   const hasRestoredProvider = useRef(false);
   useEffect(() => {
-    if (!hasRestoredProvider.current && providers.length > 0) {
-      const item = getHistoryItem(tmdbId);
-      if (item && item.selectedProvider) {
-        const match = providers.find(p => p.name === item.selectedProvider);
-        if (match) {
-          selectProvider(match.id);
-        } else if (item.selectedProviderIndex !== undefined && providers[item.selectedProviderIndex]) {
-          selectProvider(providers[item.selectedProviderIndex].id);
-        }
-      }
-      hasRestoredProvider.current = true;
+    if (hasRestoredProvider.current || providers.length === 0) return;
+
+    if (resumeProvider) {
+      const match = providers.find(p => p.name === resumeProvider);
+      if (match) { selectProvider(match.id); hasRestoredProvider.current = true; return; }
     }
-  }, [providers, tmdbId, getHistoryItem, selectProvider]);
+    if (resumeProviderIndex !== undefined && providers[resumeProviderIndex]) {
+      selectProvider(providers[resumeProviderIndex].id);
+      hasRestoredProvider.current = true;
+      return;
+    }
+
+    const item = getHistoryItem(tmdbId);
+    if (item && item.selectedProvider) {
+      const match = providers.find(p => p.name === item.selectedProvider);
+      if (match) {
+        selectProvider(match.id);
+      } else if (item.selectedProviderIndex !== undefined && providers[item.selectedProviderIndex]) {
+        selectProvider(providers[item.selectedProviderIndex].id);
+      }
+    }
+    hasRestoredProvider.current = true;
+  }, [providers, tmdbId, getHistoryItem, selectProvider, resumeProvider, resumeProviderIndex]);
 
   // Fetch TV season data
   useEffect(() => {
@@ -490,11 +572,11 @@ export function VideoPlayer({
 
     let url = buildEmbedUrl(template, { tmdbId, imdbId, malId, anilistId, season, episode });
 
-    // Append resume position using all common aliases
+    // Append resume position using all common aliases used by embed providers
     if (resumeAt > 5) {
       const t = Math.floor(resumeAt);
       const sep = url.includes('?') ? '&' : '?';
-      url += `${sep}startAt=${t}&resumeAt=${t}&progress=${t}`;
+      url += `${sep}startAt=${t}&resumeAt=${t}&progress=${t}&t=${t}&time=${t}`;
     }
     return url;
   }, [selectedProvider, mediaType, tmdbId, imdbId, season, episode, resumeAt]);
@@ -555,12 +637,37 @@ export function VideoPlayer({
   }, [continuityLinked, embedUrl, tmdbId, mediaType, season, episode, selectedId]);
 
   // ─── Handlers ──────────────────────────────────────────────────────────────
+
+  // Force landscape when the player goes fullscreen, restore portrait on exit.
+  const applyFullscreen = useCallback(async (fs: boolean) => {
+    try {
+      await ScreenOrientation.lockAsync(
+        fs
+          ? ScreenOrientation.OrientationLock.LANDSCAPE
+          : ScreenOrientation.OrientationLock.PORTRAIT_UP
+      );
+    } catch { /* orientation lock unsupported on this platform */ }
+  }, []);
+
+  // Safety: if we unmount (navigate away) while fullscreen, snap back to portrait.
+  useEffect(() => {
+    return () => {
+      ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => {});
+    };
+  }, []);
+
   const handleMessage = useCallback((event: any) => {
     try {
       const raw = event.nativeEvent.data;
       const data = typeof raw === 'string' ? JSON.parse(raw) : raw;
 
-      // If we receive ANY valid JSON message from the iframe, it means the player has 
+      // Fullscreen enter/exit from the embedded player → force orientation.
+      if (data?.type === 'FULLSCREEN') {
+        applyFullscreen(!!data.value);
+        return;
+      }
+
+      // If we receive ANY valid JSON message from the iframe, it means the player has
       // initialized its JS and is active. Dismiss the loading overlay immediately.
       setIsLoading(false);
 
@@ -623,7 +730,7 @@ export function VideoPlayer({
         }
       }
     } catch { /* non-JSON or unrelated messages */ }
-  }, [tmdbId, season, episode, saveCurrentProgress]);
+  }, [tmdbId, season, episode, saveCurrentProgress, applyFullscreen]);
 
 
 
@@ -683,21 +790,19 @@ export function VideoPlayer({
         } catch(_) {}
       });
 
-      // 2. Aggressive Ad Blocking
+      // 2. Popup blocking only (lighter on iOS — no broad DOM hiding that
+      //    tends to nuke player controls / cause blank screens)
       window.open = function() { console.log('Blocked window.open'); return null; };
       window.alert = function() { return true; };
-      
-      // Inject CSS - targeting known ad containers and overlays
+
+      // Inject CSS - narrow, explicit ad containers ONLY (no wildcard pop/banner)
       const style = document.createElement('style');
       style.innerHTML = \`
-        #popunder, .ad, .ads, [id*="popunder"], [class*="popunder"],
+        #popunder, .ads, [id*="popunder"], [class*="popunder"],
         [id*="pop-under"], [class*="pop-under"],
         .overlay-ads, #overlay-ads, [id*="overlay-ads"],
-        iframe[src*="ads"], iframe[src*="googleads"],
-        div[class*="pop"], div[id*="pop"],
-        [class*="banner"], [id*="banner"],
-        .modal-ads, #modal-ads { 
-          display: none !important; 
+        iframe[src*="ads"], iframe[src*="googleads"] {
+          display: none !important;
           pointer-events: none !important;
           visibility: hidden !important;
           width: 0 !important;
@@ -707,29 +812,8 @@ export function VideoPlayer({
       \`;
       document.head.appendChild(style);
 
-      // 3. Prevent link hijacking and popup clicks
-      document.addEventListener('click', function(e) {
-        const target = e.target.closest('a');
-        if (target) {
-          const href = target.getAttribute('href');
-          // If it's an external link (different from player domain) or target blank, block it
-          if (href && (href.startsWith('http') || href.startsWith('//'))) {
-            try {
-              const url = new URL(href, window.location.href);
-              if (url.hostname !== window.location.hostname && !url.hostname.includes('vaplayer')) {
-                e.preventDefault();
-                e.stopPropagation();
-                return false;
-              }
-            } catch(err) {}
-          }
-          if (target.target === '_blank') {
-            target.target = '_self';
-          }
-        }
-      }, true);
-      
-      // Periodically scrub for new ad elements
+      // 3. Neutralize new-tab links (no click interception — that broke
+      //    legit player buttons on iOS)
       setInterval(() => {
         document.querySelectorAll('a[target="_blank"]').forEach(a => a.target = "_self");
       }, 2000);
@@ -747,18 +831,19 @@ export function VideoPlayer({
       {/* ── Player Frame ── */}
       <View style={[styles.playerFrame, { borderColor }]}>
 
-        {!hasError && embedUrl ? (
+        {!hasError && embedUrl && !playbackTakenOver ? (
           <WebView
             key={`${playerKey}_${embedUrl}`}
             ref={webViewRef}
             source={{ uri: embedUrl }}
             style={styles.webView}
             injectedJavaScript={
-              useLightInjection
+              (useLightInjection
                 ? iOSInjectedJS
                 : Platform.OS === 'ios'
                   ? (isAdBlockEnabled ? iOSInjectedJS : INJECTED_JS_MINIMAL)
                   : (isAdBlockEnabled ? INJECTED_JS : INJECTED_JS_MINIMAL)
+              ) + FULLSCREEN_JS
             }
             onMessage={handleMessage}
             onLoadStart={() => setIsLoading(true)}
@@ -865,6 +950,23 @@ export function VideoPlayer({
             >
               <Ionicons name="refresh" size={15} color={accentColor} />
               <Text style={[styles.retryText, { color: accentColor }]}>Retry</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
+        {/* Superseded — another linked device took over playback */}
+        {playbackTakenOver && (
+          <View style={styles.overlay}>
+            <Ionicons name="phone-portrait-outline" size={44} color={accentColor} />
+            <Text style={styles.takeoverTitle}>Now playing on {takenOverByName || 'another device'}</Text>
+            <Text style={styles.errSub}>Playback moved to another device. Returning you back…</Text>
+            <TouchableOpacity
+              onPress={() => router.back()}
+              style={[styles.retryBtn, { borderColor: accentColor }]}
+              activeOpacity={0.7}
+            >
+              <Ionicons name="arrow-back" size={15} color={accentColor} />
+              <Text style={[styles.retryText, { color: accentColor }]}>Back</Text>
             </TouchableOpacity>
           </View>
         )}
@@ -1096,6 +1198,14 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontFamily: Theme.typography.fontFamily.bold,
     marginTop: 6,
+  },
+  takeoverTitle: {
+    color: 'white',
+    fontSize: 17,
+    fontFamily: Theme.typography.fontFamily.bold,
+    marginTop: 8,
+    textAlign: 'center',
+    paddingHorizontal: 24,
   },
   errSub: {
     color: 'rgba(255,255,255,0.35)',

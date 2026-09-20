@@ -30,6 +30,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { BlurView } from 'expo-blur';
 import { fetchMovieDetails, getImageUrl } from '../../api/tmdb';
+import { useTmdbStatusStore } from '../../store/tmdbStatusStore';
 import { VideoPlayer, PLAYER_HEIGHT } from '../../components/movies/VideoPlayer';
 import { Skeleton } from '../../components/ui/Skeleton';
 import { Theme } from '../../constants/theme';
@@ -84,13 +85,15 @@ const ThemeTransitionOverlay = ({ isDark }: { isDark: boolean }) => {
 // ─── Screen ───────────────────────────────────────────────────────────────────
 
 export default function MediaDetailsScreen() {
-  const { 
-    id, 
-    type, 
-    initialSeason, 
+  const {
+    id,
+    type,
+    initialSeason,
     initialEpisode,
     autoPlay,
     resumeProgress,
+    resumeProvider,
+    resumeProviderIndex,
   } = useLocalSearchParams();
   
   const [season, setSeason] = useState(initialSeason ? parseInt(initialSeason as string) : 1);
@@ -161,7 +164,15 @@ export default function MediaDetailsScreen() {
         setMovie(data);
       } else {
         if (!controller.signal.aborted) {
-          setError('Unable to load details. Please check your internet connection.');
+          // Probe once on failure — the root-layout outage gate takes over
+          // when TMDB is down. No polling; recheck only via Try Again/restart.
+          const tmdb = useTmdbStatusStore.getState();
+          const healthy = await tmdb.recheck();
+          if (!healthy) {
+            setError('TMDB is currently down. Tap Try Again to re-check.');
+          } else {
+            setError('Unable to load details. Please check your internet connection.');
+          }
         }
       }
     } catch (err) {
@@ -436,6 +447,8 @@ export default function MediaDetailsScreen() {
               initialSeason={season}
               initialEpisode={episode}
               resumeProgress={resumeProgress ? parseInt(resumeProgress as string) : undefined}
+              resumeProvider={resumeProvider as string | undefined}
+              resumeProviderIndex={resumeProviderIndex ? parseInt(resumeProviderIndex as string) : undefined}
             />
           </Animated.View>
         ) : (

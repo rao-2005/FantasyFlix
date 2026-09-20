@@ -77,6 +77,9 @@ const PAIRING_CODE_TTL_MS = 10 * 60_000;
 /** Heartbeat interval when broadcasting */
 const HEARTBEAT_MS = 10_000;
 
+/** How often a broadcasting device checks whether it was superseded */
+const TAKEOVER_WATCH_MS = 3_000;
+
 // ─── Types ──────────────────────────────────────────────────────────────────
 
 export interface PlaybackState {
@@ -125,6 +128,10 @@ interface ContinuityState extends ContinuityPersistedState {
   isLanMode: boolean;
   lanServerUrl: string | null;
 
+  // Takeover (ephemeral) — set when another device supersedes our playback
+  playbackTakenOver: boolean;
+  takenOverByName: string | null;
+
   // Actions — Pairing
   createGroup: () => Promise<string>; // returns 6-digit pairing code
   joinGroup: (code: string) => Promise<boolean>;
@@ -143,6 +150,10 @@ interface ContinuityState extends ContinuityPersistedState {
   // Actions — Transfer
   takeOverPlayback: () => RemotePlayback | null;
   dismissRemote: () => void;
+
+  // Actions — Takeover (this device superseded by another)
+  markTakenOver: (byName?: string) => void;
+  clearTakenOver: () => void;
 }
 
 // ─── Interval refs (outside store to avoid stale closures) ──────────────────
@@ -152,6 +163,11 @@ let _pollInterval: ReturnType<typeof setInterval> | null = null;
 let _lanCheckInterval: ReturnType<typeof setInterval> | null = null;
 let _peerWaitInterval: ReturnType<typeof setInterval> | null = null;
 let _currentPlayback: PlaybackState | null = null;
+
+/** Watches the group doc while broadcasting, to detect another device taking over */
+let _takeoverWatchInterval: ReturnType<typeof setInterval> | null = null;
+/** Latched true once we've seen our OWN claim land in activeDeviceId (avoids false takeover on a stale pre-write value) */
+let _confirmedOwnership = false;
 
 /** Group created locally but not yet joined by a peer (NOT persisted / linked) */
 let _pendingGroupId: string | null = null;
@@ -177,6 +193,13 @@ const stopHeartbeat = () => {
   if (_heartbeatInterval) {
     clearInterval(_heartbeatInterval);
     _heartbeatInterval = null;
+  }
+};
+
+const stopTakeoverWatch = () => {
+  if (_takeoverWatchInterval) {
+    clearInterval(_takeoverWatchInterval);
+    _takeoverWatchInterval = null;
   }
 };
 
@@ -285,6 +308,8 @@ export const useContinuityStore = create<ContinuityState>()(
       isBroadcasting: false,
       isLanMode: false,
       lanServerUrl: null,
+      playbackTakenOver: false,
+      takenOverByName: null,
 
       // ──────────────────────────────────────────────────────────────────────
       // PAIRING
@@ -297,8 +322,9 @@ export const useContinuityStore = create<ContinuityState>()(
         if (prevGroup) {
           stopHeartbeat();
           stopPoll();
+          stopTakeoverWatch();
           _currentPlayback = null;
-          set({ deviceGroupId: null, isLinked: false, remoteDeviceName: null, linkedDevices: [], remotePlaying: null, isDismissed: false, isBroadcasting: false, isLanMode: false, lanServerUrl: null });
+          set({ deviceGroupId: null, isLinked: false, remoteDeviceName: null, linkedDevices: [], remotePlaying: null, isDismissed: false, isBroadcasting: false, isLanMode: false, lanServerUrl: null, playbackTakenOver: false, takenOverByName: null });
         }
 
         const code = generatePairingCode();
@@ -378,8 +404,9 @@ export const useContinuityStore = create<ContinuityState>()(
         if (prevGroup) {
           stopHeartbeat();
           stopPoll();
+          stopTakeoverWatch();
           _currentPlayback = null;
-          set({ deviceGroupId: null, isLinked: false, remoteDeviceName: null, linkedDevices: [], remotePlaying: null, isDismissed: false, isBroadcasting: false, isLanMode: false, lanServerUrl: null });
+          set({ deviceGroupId: null, isLinked: false, remoteDeviceName: null, linkedDevices: [], remotePlaying: null, isDismissed: false, isBroadcasting: false, isLanMode: false, lanServerUrl: null, playbackTakenOver: false, takenOverByName: null });
         }
 
         // Look up the pairing code
@@ -444,6 +471,7 @@ export const useContinuityStore = create<ContinuityState>()(
         stopHeartbeat();
         stopPoll();
         stopPeerWait();
+        stopTakeoverWatch();
         _currentPlayback = null;
         _pendingGroupId = null;
 
@@ -468,6 +496,8 @@ export const useContinuityStore = create<ContinuityState>()(
           isBroadcasting: false,
           isLanMode: false,
           lanServerUrl: null,
+          playbackTakenOver: false,
+          takenOverByName: null,
         });
       },
 
@@ -480,7 +510,8 @@ export const useContinuityStore = create<ContinuityState>()(
         if (!deviceGroupId) return;
 
         _currentPlayback = { ...playback };
-        set({ isBroadcasting: true, remotePlaying: null, isDismissed: false });
+        _confirmedOwnership = false;
+        set({ isBroadcasting: true, remotePlaying: null, isDismissed: false, playbackTakenOver: false, takenOverByName: null });
 
         // Immediately write the first heartbeat
         const payload = {
@@ -521,6 +552,52 @@ export const useContinuityStore = create<ContinuityState>()(
             updatedAt: Date.now(),
           }).catch(console.warn);
         }, HEARTBEAT_MS);
+
+        // ── Takeover watcher (Bug A) ──
+        // While broadcasting, doPoll is inert and the banner isn't polling, so
+        // nothing here would notice another device claiming activeDeviceId.
+        // Poll the group doc directly and hard-stop the moment we're superseded.
+        stopTakeoverWatch();
+        _takeoverWatchInterval = setInterval(async () => {
+          const s = get();
+          if (!s.deviceGroupId || !_currentPlayback) {
+            stopTakeoverWatch();
+            return;
+          }
+          const doc = await getDocument("deviceGroups", s.deviceGroupId);
+          if (!doc.exists || !doc.data || doc.networkError) return;
+          const data = doc.data;
+          if (data.deleted) {
+            // Peer unlinked while we were broadcasting — tear down like doPoll.
+            stopHeartbeat();
+            stopPoll();
+            stopTakeoverWatch();
+            _currentPlayback = null;
+            set({
+              deviceGroupId: null,
+              isLinked: false,
+              remoteDeviceName: null,
+              linkedDevices: [],
+              remotePlaying: null,
+              isDismissed: false,
+              isBroadcasting: false,
+              isLanMode: false,
+              lanServerUrl: null,
+              playbackTakenOver: false,
+              takenOverByName: null,
+            });
+            return;
+          }
+          const aid = data.activeDeviceId as string | null;
+          if (aid === s.deviceId) {
+            // Our own claim has landed — a later change away is now a real takeover.
+            _confirmedOwnership = true;
+            return;
+          }
+          if (_confirmedOwnership && aid && aid !== s.deviceId) {
+            get().markTakenOver((data.activeDeviceName as string) || undefined);
+          }
+        }, TAKEOVER_WATCH_MS);
       },
 
       updateBroadcast: (updates: Partial<PlaybackState>) => {
@@ -530,6 +607,18 @@ export const useContinuityStore = create<ContinuityState>()(
 
       stopBroadcasting: () => {
         stopHeartbeat();
+        stopTakeoverWatch();
+
+        // If another device already took over, it owns the active slot now.
+        // Writing isPlaying:false here would flip the group back to not-playing
+        // and clobber the new owner — so just clean up locally and bail. The
+        // overlay/flag stays until the screen unmounts and calls clearTakenOver.
+        if (get().playbackTakenOver) {
+          _currentPlayback = null;
+          set({ isBroadcasting: false });
+          return;
+        }
+
         const { deviceGroupId } = get();
         const lastProgress = _currentPlayback?.progress;
         const lastDuration = _currentPlayback?.duration;
@@ -618,6 +707,7 @@ export const useContinuityStore = create<ContinuityState>()(
             if (data.deleted) {
               stopHeartbeat();
               stopPoll();
+              stopTakeoverWatch();
               _currentPlayback = null;
               set({
                 deviceGroupId: null,
@@ -629,6 +719,8 @@ export const useContinuityStore = create<ContinuityState>()(
                 isBroadcasting: false,
                 isLanMode: false,
                 lanServerUrl: null,
+                playbackTakenOver: false,
+                takenOverByName: null,
               });
               return;
             }
@@ -757,7 +849,11 @@ export const useContinuityStore = create<ContinuityState>()(
 
         // Tell the LAN host (desktop) to stop its playback broadcast
         if (lanServerUrl) {
-          fetch(`${lanServerUrl}/continuity/transfer`, { method: "POST" }).catch(() => {});
+          fetch(`${lanServerUrl}/continuity/transfer`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ byName: deviceName }),
+          }).catch(() => {});
         }
 
         const playback = { ...remotePlaying };
@@ -767,6 +863,24 @@ export const useContinuityStore = create<ContinuityState>()(
 
       dismissRemote: () => {
         set({ isDismissed: true });
+      },
+
+      markTakenOver: (byName?: string) => {
+        // Another device took over playback. Tear down our broadcast WITHOUT
+        // writing isPlaying:false — the new owner already claimed the slot.
+        stopHeartbeat();
+        stopTakeoverWatch();
+        _currentPlayback = null;
+        set({
+          isBroadcasting: false,
+          playbackTakenOver: true,
+          takenOverByName: byName ?? "another device",
+          remotePlaying: null,
+        });
+      },
+
+      clearTakenOver: () => {
+        set({ playbackTakenOver: false, takenOverByName: null });
       },
     }),
     {

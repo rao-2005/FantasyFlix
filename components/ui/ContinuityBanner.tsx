@@ -74,6 +74,9 @@ export function ContinuityBanner() {
         initialEpisode: playback.episode || 1,
         autoPlay: 'true',
         resumeProgress: playback.progress > 0 ? String(Math.floor(playback.progress)) : undefined,
+        // Resume on the SAME server the primary device was using (Bug B)
+        resumeProvider: playback.provider || undefined,
+        resumeProviderIndex: playback.providerIndex !== undefined ? String(playback.providerIndex) : undefined,
       },
     });
   }, [takeOverPlayback, router]);
@@ -101,11 +104,11 @@ export function ContinuityBanner() {
 
   return (
     <Animated.View
-      entering={SlideInDown.springify().damping(18).stiffness(140)}
-      exiting={SlideOutDown.duration(250)}
+      entering={SlideInDown.duration(280)}
+      exiting={SlideOutDown.duration(220)}
       style={[
         styles.container,
-        { bottom: insets.bottom + 90 }, // above tab bar
+        { bottom: insets.bottom + 76 }, // just above the floating tab bar
       ]}
     >
       <View style={[

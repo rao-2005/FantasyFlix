@@ -52,6 +52,13 @@ export function ContinuityBanner() {
     if (playback.progress > 0) {
       params.set('progress', String(Math.floor(playback.progress)));
     }
+    // Resume on the SAME server the primary device was using (Bug B)
+    if (playback.provider) {
+      params.set('provider', playback.provider);
+    }
+    if (playback.providerIndex !== undefined) {
+      params.set('providerIndex', String(playback.providerIndex));
+    }
 
     navigate(`/play/${playback.mediaType}/${playback.tmdbId}?${params.toString()}`);
   }, [takeOverPlayback, navigate]);
