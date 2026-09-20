@@ -213,7 +213,11 @@ const PLAYER_HTML = `
         pause: function() { video.pause(); },
         seek: function(time) {
           if (typeof time === 'number' && !isNaN(time)) {
-            video.currentTime = time;
+            var wasPlaying = !video.paused;
+            video.currentTime = Math.max(0, time);
+            if (wasPlaying) {
+              video.play().catch(function(){});
+            }
           }
         },
         destroy: function() {
@@ -284,6 +288,13 @@ export function CustomPhonePlayer({
   }, [currentTime]);
 
   const [duration, setDuration] = useState(0);
+  const durationRef = useRef(0);
+  useEffect(() => {
+    durationRef.current = duration;
+  }, [duration]);
+
+  const isScrubbingRef = useRef(false);
+  const scrubValueRef = useRef(0);
   const [buffered, setBuffered] = useState(0);
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -540,10 +551,16 @@ export function CustomPhonePlayer({
         case 'TIME_UPDATE':
           if (mirrorStallTimerRef.current) clearTimeout(mirrorStallTimerRef.current);
           setIsLoading(false);
-          setCurrentTime(data.currentTime || 0);
-          if (data.duration && data.duration > 0) setDuration(data.duration);
-          if (data.buffered) setBuffered(data.buffered);
-          onTimeUpdate?.(data.currentTime, data.duration || duration);
+          if (!isScrubbingRef.current) {
+            setCurrentTime(data.currentTime || 0);
+            currentTimeRef.current = data.currentTime || 0;
+            if (data.duration && data.duration > 0) {
+              setDuration(data.duration);
+              durationRef.current = data.duration;
+            }
+            if (data.buffered) setBuffered(data.buffered);
+            onTimeUpdate?.(data.currentTime, data.duration || duration);
+          }
           break;
         case 'PLAY':
           setIsPlaying(true);
@@ -555,7 +572,9 @@ export function CustomPhonePlayer({
           onPause?.();
           break;
         case 'WAITING':
-          setIsLoading(true);
+          if (!isScrubbingRef.current) {
+            setIsLoading(true);
+          }
           break;
         case 'PLAYING':
           setIsLoading(false);
@@ -599,29 +618,62 @@ export function CustomPhonePlayer({
   // Scrubber touch drag handler
   const [isScrubbing, setIsScrubbing] = useState(false);
   const [scrubValue, setScrubValue] = useState(0);
-  const trackLayoutRef = useRef<{ x: number; width: number }>({ x: 0, width: 1 });
+  const trackLayoutRef = useRef<{ pageX: number; width: number }>({ pageX: 0, width: 1 });
+  const sliderContainerRef = useRef<View>(null);
+
+  const calculateScrubTimeRef = useRef<(evt: GestureResponderEvent) => number>(() => 0);
+  calculateScrubTimeRef.current = (evt: GestureResponderEvent) => {
+    const { width: trackWidth, pageX: trackLeft } = trackLayoutRef.current;
+    if (!trackWidth || trackWidth <= 0) return 0;
+    const pageX = evt.nativeEvent.pageX;
+    const touchX = trackLeft > 0
+      ? Math.max(0, Math.min(trackWidth, pageX - trackLeft))
+      : Math.max(0, Math.min(trackWidth, evt.nativeEvent.locationX));
+    const ratio = touchX / trackWidth;
+    const dur = durationRef.current > 0 ? durationRef.current : 0;
+    return Math.round(ratio * dur);
+  };
 
   const panResponder = useRef(
     PanResponder.create({
       onStartShouldSetPanResponder: () => true,
+      onStartShouldSetPanResponderCapture: () => true,
       onMoveShouldSetPanResponder: () => true,
+      onMoveShouldSetPanResponderCapture: () => true,
+      onPanResponderTerminationRequest: () => false,
       onPanResponderGrant: (evt) => {
+        isScrubbingRef.current = true;
         setIsScrubbing(true);
         clearControlsTimer();
-        const touchX = evt.nativeEvent.locationX;
-        const ratio = Math.max(0, Math.min(1, touchX / trackLayoutRef.current.width));
-        setScrubValue(ratio * duration);
+        sliderContainerRef.current?.measureInWindow((x, _y, width) => {
+          if (width > 0) {
+            trackLayoutRef.current = { pageX: x, width };
+          }
+        });
+        const target = calculateScrubTimeRef.current(evt);
+        console.log('[CustomPhonePlayer] Scrubber grant, target:', target, 'dur:', durationRef.current);
+        scrubValueRef.current = target;
+        setScrubValue(target);
       },
       onPanResponderMove: (evt) => {
-        const touchX = evt.nativeEvent.locationX;
-        const ratio = Math.max(0, Math.min(1, touchX / trackLayoutRef.current.width));
-        setScrubValue(ratio * duration);
+        const target = calculateScrubTimeRef.current(evt);
+        scrubValueRef.current = target;
+        setScrubValue(target);
       },
       onPanResponderRelease: () => {
+        const finalTime = scrubValueRef.current;
+        console.log('[CustomPhonePlayer] Scrubber released, seeking to:', finalTime);
+        isScrubbingRef.current = false;
         setIsScrubbing(false);
-        webViewRef.current?.injectJavaScript(`window.__player?.seek(${scrubValue}); true;`);
-        setCurrentTime(scrubValue);
-        onSeek?.(scrubValue);
+        webViewRef.current?.injectJavaScript(`window.__player?.seek(${finalTime}); true;`);
+        setCurrentTime(finalTime);
+        currentTimeRef.current = finalTime;
+        onSeek?.(finalTime);
+        resetControlsTimer();
+      },
+      onPanResponderTerminate: () => {
+        isScrubbingRef.current = false;
+        setIsScrubbing(false);
         resetControlsTimer();
       },
     })
@@ -664,8 +716,15 @@ export function CustomPhonePlayer({
       </View>
 
       {/* Double-tap Seek Zones (Transparent Overlays) */}
-      <View style={[StyleSheet.absoluteFillObject, { zIndex: 10 }]} pointerEvents="box-none">
-        <View style={styles.touchGrid} pointerEvents="box-none">
+      <View
+        style={[
+          StyleSheet.absoluteFillObject,
+          { zIndex: 10 },
+          showControls ? { top: 70, bottom: 120 } : null,
+        ]}
+        pointerEvents={showControls ? 'none' : 'box-none'}
+      >
+        <View style={styles.touchGrid} pointerEvents={showControls ? 'none' : 'box-none'}>
           <Pressable
             style={styles.touchZone}
             pointerEvents="auto"
@@ -719,7 +778,9 @@ export function CustomPhonePlayer({
         <View style={styles.centerOverlay} pointerEvents="none">
           <ActivityIndicator size="large" color={accentColor} />
           <Text style={styles.loadingText}>
-            {streamUrls.length > 1 ? `Loading Mirror ${currentMirrorIndex + 1}…` : 'Buffering…'}
+            {currentTimeRef.current > 0 || durationRef.current > 0
+              ? 'Buffering…'
+              : (streamUrls.length > 1 ? `Loading Mirror ${currentMirrorIndex + 1}…` : 'Buffering…')}
           </Text>
         </View>
       )}
@@ -747,6 +808,12 @@ export function CustomPhonePlayer({
       {/* ── ON-SCREEN CONTROLS OVERLAY ── */}
       {showControls && (
         <View style={styles.controlsLayer} pointerEvents="box-none">
+          {/* Background tap-to-dismiss surface */}
+          <Pressable
+            style={StyleSheet.absoluteFillObject}
+            onPress={() => setShowControls(false)}
+          />
+
           {/* Top Bar */}
           <View
             style={[
@@ -855,16 +922,20 @@ export function CustomPhonePlayer({
 
               {/* Progress Slider Track */}
               <View
+                ref={sliderContainerRef}
                 style={styles.sliderContainer}
+                hitSlop={{ top: 15, bottom: 15, left: 10, right: 10 }}
                 onLayout={e => {
-                  trackLayoutRef.current = {
-                    x: e.nativeEvent.layout.x,
-                    width: e.nativeEvent.layout.width,
-                  };
+                  trackLayoutRef.current.width = e.nativeEvent.layout.width;
+                  sliderContainerRef.current?.measureInWindow((x, _y, width) => {
+                    if (width > 0) {
+                      trackLayoutRef.current = { pageX: x, width };
+                    }
+                  });
                 }}
                 {...panResponder.panHandlers}
               >
-                <View style={styles.sliderTrack}>
+                <View style={styles.sliderTrack} pointerEvents="none">
                   {/* Buffer progress */}
                   <View style={[styles.sliderBuffered, { width: `${Math.min(100, bufferedProgress)}%` }]} />
                   {/* Active progress */}
@@ -884,6 +955,7 @@ export function CustomPhonePlayer({
                       backgroundColor: accentColor,
                     },
                   ]}
+                  pointerEvents="none"
                 />
               </View>
 
@@ -1367,7 +1439,7 @@ const styles = StyleSheet.create({
   },
   sliderContainer: {
     flex: 1,
-    height: 30,
+    height: 38,
     justifyContent: 'center',
     position: 'relative',
   },
@@ -1396,7 +1468,7 @@ const styles = StyleSheet.create({
     width: 14,
     height: 14,
     borderRadius: 7,
-    top: 8,
+    top: 12,
     borderWidth: 2,
     borderColor: '#FFF',
   },
