@@ -89,7 +89,7 @@ export function SearchPage() {
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.4 }}
       className="page-content"
-      style={{ marginTop: 60 }}
+      style={{ marginTop: 100 }}
     >
       <form onSubmit={handleSubmit} style={{ marginBottom: 32, position: 'relative' }}>
         {/* Search input wrapper */}
@@ -132,9 +132,10 @@ export function SearchPage() {
                 onClick={handleClear}
                 style={{
                   position: 'absolute',
-                  right: 14,
-                  top: '50%',
-                  transform: 'translateY(-50%)',
+                  right: 16,
+                  top: 0,
+                  bottom: 0,
+                  margin: 'auto 0',
                   background: 'rgba(255,255,255,0.1)',
                   border: 'none',
                   borderRadius: '50%',

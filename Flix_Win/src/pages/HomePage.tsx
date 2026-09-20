@@ -93,7 +93,7 @@ export function HomePage() {
     >
       {/* Hero Section */}
       {heroMovie && (
-        <div style={{ position: 'relative', width: '100%', height: '60vh', minHeight: 400, overflow: 'hidden', marginTop: 60 }}>
+        <div style={{ position: 'relative', width: '100%', height: '60vh', minHeight: 400, overflow: 'hidden', marginTop: 100 }}>
           <AnimatePresence mode="wait">
             <motion.div
               key={heroMovie.id}
@@ -108,7 +108,7 @@ export function HomePage() {
               <img
                 src={`https://image.tmdb.org/t/p/w1280${heroMovie.backdrop_path}`}
                 decoding="async"
-                style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                style={{ width: '100%', height: '100%', objectFit: 'cover', objectPosition: 'center 15%' }}
                 alt={heroMovie.title || heroMovie.name}
               />
               <div className="hero-aura" />
@@ -179,7 +179,7 @@ export function HomePage() {
         </div>
       )}
 
-      <div style={{ padding: '0 40px', marginTop: trending.length === 0 ? 80 : 0 }}>
+      <div style={{ padding: '0 40px', marginTop: trending.length === 0 ? 120 : 0 }}>
         <MovieRow title="Trending Now" movies={trendingRow} loading={trending.length === 0} index={0} />
         <MovieRow title="Recommended For You" movies={recommended} loading={recommended.length === 0} index={1} />
         <MovieRow title="Discover" movies={discover} loading={discover.length === 0} index={2} />

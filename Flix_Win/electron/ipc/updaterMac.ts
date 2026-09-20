@@ -298,8 +298,10 @@ export function downloadRelease(
     const partPath = `${destZipPath}.part`;
     const hash = crypto.createHash('sha256');
     let transferred = 0;
-    let lastTickAt = Date.now();
+    const downloadStartTime = Date.now();
+    let lastTickAt = downloadStartTime;
     let lastTickBytes = 0;
+    let smoothedBps = 0;
     let settled = false;
     let stallTimer: NodeJS.Timeout | null = null;
 
@@ -365,14 +367,23 @@ export function downloadRelease(
         }
 
         const now = Date.now();
-        if (now - lastTickAt >= 400) {
+        if (now - lastTickAt >= 300) {
           const elapsed = now - lastTickAt;
+          const bytesDelta = transferred - lastTickBytes;
+          const instantBps = elapsed > 0 ? Math.round((bytesDelta * 1000) / elapsed) : 0;
+          if (instantBps > 0) {
+            smoothedBps = smoothedBps > 0 ? Math.round(0.7 * smoothedBps + 0.3 * instantBps) : instantBps;
+          }
+          const overallElapsed = (now - downloadStartTime) / 1000;
+          const overallBps = overallElapsed > 0 ? Math.round(transferred / overallElapsed) : 0;
+          const bytesPerSecond = smoothedBps > 0 ? smoothedBps : overallBps;
+
           try {
             onProgress({
               percent: total > 0 ? Math.min(100, (transferred / total) * 100) : 0,
               transferred,
               total,
-              bytesPerSecond: Math.round(((transferred - lastTickBytes) * 1000) / elapsed),
+              bytesPerSecond,
             });
           } catch (err: any) {
             log.warn('[Updater/mac] Progress callback threw:', err?.message ?? err);

@@ -10,22 +10,24 @@
  *  6. "Later" suppresses the prompt for the session; background checks run silently
  */
 
-import { useEffect, useCallback } from 'react'
+import { useEffect, useCallback, useRef } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
-import { Settings, RefreshCw, Download, CheckCircle, AlertCircle, Zap, Info, ExternalLink } from 'lucide-react'
+import { Settings, RefreshCw, Download, CheckCircle, AlertCircle, Zap, Info, ExternalLink, Loader2 } from 'lucide-react'
 import { useUpdateStore } from '../store/updateStore'
 import type { UpdateState, UpdateStatus, UpdateProgress } from '../types/electron'
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
 function formatBytes(bytes: number) {
-  if (bytes < 1024) return `${bytes} B`
+  if (!bytes || isNaN(bytes) || bytes <= 0) return '0 B'
+  if (bytes < 1024) return `${Math.round(bytes)} B`
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
 function formatSpeed(bps: number) {
-  if (bps < 1024) return `${bps} B/s`
+  if (!bps || isNaN(bps) || bps <= 0) return ''
+  if (bps < 1024) return `${Math.round(bps)} B/s`
   if (bps < 1024 * 1024) return `${(bps / 1024).toFixed(0)} KB/s`
   return `${(bps / (1024 * 1024)).toFixed(1)} MB/s`
 }
@@ -59,23 +61,59 @@ function StatusCard({ state, onCheck, onInstall, onPostpone, onDownload }: {
   const s = state.status
   const p = state.progress
 
+  const totalBytes = p?.total ?? 0
+  const transferredBytes = (p?.transferred && p.transferred > 0)
+    ? p.transferred
+    : totalBytes > 0 && (p?.percent ?? 0) > 0
+      ? Math.round(((p?.percent ?? 0) / 100) * totalBytes)
+      : (p?.transferred ?? 0)
+
+  // Frontend rolling speed measurement in case OS/electron emits 0 or intermittent ticks
+  const speedTrackerRef = useRef<{ lastBytes: number; lastTime: number; calculatedSpeed: number }>({
+    lastBytes: 0,
+    lastTime: 0,
+    calculatedSpeed: 0,
+  })
+
+  useEffect(() => {
+    if (s !== 'downloading') {
+      speedTrackerRef.current = { lastBytes: 0, lastTime: 0, calculatedSpeed: 0 }
+      return
+    }
+
+    const now = Date.now()
+    if (speedTrackerRef.current.lastTime > 0 && transferredBytes > speedTrackerRef.current.lastBytes) {
+      const dt = (now - speedTrackerRef.current.lastTime) / 1000
+      const db = transferredBytes - speedTrackerRef.current.lastBytes
+      if (dt >= 0.25 && db > 0) {
+        const instantSpeed = db / dt
+        speedTrackerRef.current.calculatedSpeed = speedTrackerRef.current.calculatedSpeed > 0
+          ? Math.round(0.7 * speedTrackerRef.current.calculatedSpeed + 0.3 * instantSpeed)
+          : Math.round(instantSpeed)
+        speedTrackerRef.current.lastBytes = transferredBytes
+        speedTrackerRef.current.lastTime = now
+      }
+    } else if (speedTrackerRef.current.lastTime === 0 && transferredBytes > 0) {
+      speedTrackerRef.current.lastBytes = transferredBytes
+      speedTrackerRef.current.lastTime = now
+    }
+  }, [s, transferredBytes])
+
+  const activeSpeed = (p?.bytesPerSecond && p.bytesPerSecond > 0)
+    ? p.bytesPerSecond
+    : speedTrackerRef.current.calculatedSpeed
+
   const iconEl = () => {
     if (s === 'checking') return (
-      <motion.div animate={{ rotate: 360 }} transition={{ repeat: Infinity, duration: 1, ease: 'linear' }}>
-        <RefreshCw size={22} color="#a78bfa" />
-      </motion.div>
+      <Loader2 size={22} color="#a78bfa" className="animate-spin" />
     )
     if (s === 'up-to-date') return <CheckCircle size={22} color="#34d399" />
     if (s === 'available') return <Download size={22} color="#60a5fa" />
     if (s === 'downloading') return (
-      <motion.div animate={{ rotate: 360 }} transition={{ repeat: Infinity, duration: 1.5, ease: 'linear' }}>
-        <Download size={22} color="#60a5fa" />
-      </motion.div>
+      <Loader2 size={22} color="#60a5fa" className="animate-spin" />
     )
     if (s === 'extracting') return (
-      <motion.div animate={{ rotate: 360 }} transition={{ repeat: Infinity, duration: 1.5, ease: 'linear' }}>
-        <Download size={22} color="#a78bfa" />
-      </motion.div>
+      <Loader2 size={22} color="#a78bfa" className="animate-spin" />
     )
     if (s === 'ready') return <Zap size={22} color="#fbbf24" />
     if (s === 'error') return <AlertCircle size={22} color="#f87171" />
@@ -104,8 +142,16 @@ function StatusCard({ state, onCheck, onInstall, onPostpone, onDownload }: {
       return state.manualReason ?? 'Download it from the releases page.'
     if (s === 'available')
       return 'Downloading automatically in the background…'
-    if (s === 'downloading' && p?.bytesPerSecond != null && p?.total != null)
-      return `${formatBytes(p.transferred)} / ${formatBytes(p.total)} · ${formatSpeed(p.bytesPerSecond)}`
+    if (s === 'downloading') {
+      const speedPart = activeSpeed > 0 ? ` · ${formatSpeed(activeSpeed)}` : ''
+      if (totalBytes > 0) {
+        return `${formatBytes(transferredBytes)} / ${formatBytes(totalBytes)}${speedPart}`
+      }
+      if (transferredBytes > 0) {
+        return `${formatBytes(transferredBytes)}${speedPart}`
+      }
+      return 'Downloading update in the background…'
+    }
     if (s === 'extracting')
       return 'Unpacking the new version…'
     if (s === 'ready')
@@ -342,7 +388,7 @@ export function SettingsPage() {
       initial={{ opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
       className="page-content"
-      style={{ marginTop: 60, maxWidth: 680, marginLeft: 'auto', marginRight: 'auto', paddingBottom: 60 }}
+      style={{ marginTop: 100, maxWidth: 680, marginLeft: 'auto', marginRight: 'auto', paddingBottom: 60 }}
     >
       {/* Page header */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 32 }}>

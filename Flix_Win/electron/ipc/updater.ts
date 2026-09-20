@@ -237,13 +237,21 @@ async function getUpdater(): Promise<any> {
   });
 
   updater.on('download-progress', (p: any) => {
+    const percent = Number(p?.percent ?? 0);
+    const total = Number(p?.total ?? 0);
+    let transferred = Number(p?.transferred ?? 0);
+    if ((!transferred || transferred <= 0) && percent > 0 && total > 0) {
+      transferred = Math.round((percent / 100) * total);
+    }
+    const bytesPerSecond = Number(p?.bytesPerSecond ?? 0);
+
     patch({
       status: 'downloading',
       progress: {
-        percent: Number(p?.percent ?? 0),
-        transferred: Number(p?.transferred ?? 0),
-        total: Number(p?.total ?? 0),
-        bytesPerSecond: Number(p?.bytesPerSecond ?? 0),
+        percent,
+        transferred,
+        total,
+        bytesPerSecond,
       },
     });
   });
@@ -344,7 +352,14 @@ async function downloadMacRelease(release: mac.MacRelease): Promise<void> {
           error: null,
         });
       }
-      await mac.downloadRelease(release, zipPath, handle, (progress) => patch({ progress }));
+      await mac.downloadRelease(release, zipPath, handle, (progress) => {
+        const total = progress.total || release.assetSize || 0;
+        let transferred = progress.transferred;
+        if ((!transferred || transferred <= 0) && progress.percent > 0 && total > 0) {
+          transferred = Math.round((progress.percent / 100) * total);
+        }
+        patch({ progress: { ...progress, total, transferred } });
+      });
       lastError = null;
       break; // success — exit retry loop
     } catch (err: any) {

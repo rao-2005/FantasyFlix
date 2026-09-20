@@ -15,6 +15,7 @@ export function MediaDetails() {
   const [episode, setEpisode] = useState(1);
   const [showSeasonPicker, setShowSeasonPicker] = useState(false);
   const [showEpisodePicker, setShowEpisodePicker] = useState(false);
+  const [isExpanded, setIsExpanded] = useState(false);
   
   const wpStore = useWatchPartyStore();
   const selectedProviderId = useProviderStore(s => s.selectedProviderId);
@@ -40,10 +41,10 @@ export function MediaDetails() {
   }, [id, mediaType]);
 
   if (!movie) return (
-    <div className="page-content" style={{ marginTop: 60 }}>
+    <div className="page-content" style={{ marginTop: 100 }}>
       <div className="skeleton-tile" style={{ width: '100%', height: '40vh', borderRadius: 16 }} />
       <div style={{ display: 'flex', gap: 32, marginTop: 24 }}>
-        <div className="skeleton-tile" style={{ width: 300, height: 450, borderRadius: 16 }} />
+        <div className="skeleton-tile" style={{ width: 250, height: 375, borderRadius: 16 }} />
         <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 16, paddingTop: 40 }}>
           <div className="skeleton-tile" style={{ width: '50%', height: 44, borderRadius: 10 }} />
           <div className="skeleton-tile" style={{ width: '30%', height: 20, borderRadius: 8 }} />
@@ -57,6 +58,8 @@ export function MediaDetails() {
   const episodes: any[] = movie.seasons?.find((s: any) => s.season_number === season)?.episode_count
     ? Array.from({ length: movie.seasons.find((s: any) => s.season_number === season).episode_count }, (_, i) => i + 1)
     : Array.from({ length: 20 }, (_, i) => i + 1);
+
+  const isLongOverview = (movie.overview || '').length > 180;
 
   const handlePlay = () => {
     if (mediaType === 'tv') {
@@ -72,14 +75,14 @@ export function MediaDetails() {
       animate={{ opacity: 1 }}
       className="media-details"
     >
-      <div style={{ position: 'relative', width: '100%', height: '50vh', minHeight: 300 }}>
+      <div style={{ position: 'relative', width: '100%', height: '48vh', minHeight: 320, marginTop: 100 }}>
         <motion.img
           src={`https://image.tmdb.org/t/p/w1280${movie.backdrop_path}`}
           decoding="async"
           initial={{ scale: 1.05, opacity: 0 }}
           animate={{ scale: 1, opacity: 1 }}
           transition={{ duration: 0.8, ease: [0.22, 1, 0.36, 1] }}
-          style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+          style={{ width: '100%', height: '100%', objectFit: 'cover', objectPosition: 'center 20%' }}
         />
         <div style={{
           position: 'absolute', inset: 0,
@@ -92,124 +95,176 @@ export function MediaDetails() {
           whileHover={{ scale: 1.1, backgroundColor: 'rgba(0,0,0,0.7)' }}
           whileTap={{ scale: 0.92 }}
           onClick={() => navigate(-1)}
-          style={{ position: 'absolute', top: 100, left: 40, background: 'rgba(0,0,0,0.5)', border: 'none', borderRadius: '50%', width: 40, height: 40, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'white', cursor: 'pointer', WebkitAppRegion: 'no-drag' } as any}
+          style={{ position: 'absolute', top: 24, left: 40, background: 'rgba(0,0,0,0.5)', border: 'none', borderRadius: '50%', width: 40, height: 40, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'white', cursor: 'pointer', WebkitAppRegion: 'no-drag' } as any}
         >
           <ArrowLeft size={24} />
         </motion.button>
       </div>
 
-      <div style={{ padding: '0 40px', marginTop: -60, position: 'relative', zIndex: 10, display: 'flex', gap: 32 }}>
+      <div style={{ padding: '0 40px', marginTop: -80, position: 'relative', zIndex: 10, display: 'flex', gap: 32, paddingBottom: 60 }}>
         <motion.img
           src={`https://image.tmdb.org/t/p/w500${movie.poster_path}`}
           initial={{ opacity: 0, y: 32, scale: 0.96 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
           transition={{ duration: 0.6, delay: 0.15, ease: [0.22, 1, 0.36, 1] }}
-          style={{ width: 300, height: 450, objectFit: 'cover', borderRadius: 16, boxShadow: '0 12px 36px rgba(0,0,0,0.6), 0 0 32px rgba(139,92,246,0.12)', flexShrink: 0 }}
+          style={{ width: 250, height: 375, objectFit: 'cover', borderRadius: 16, boxShadow: '0 12px 36px rgba(0,0,0,0.6), 0 0 32px rgba(139,92,246,0.12)', flexShrink: 0 }}
         />
         <motion.div
           initial={{ opacity: 0, y: 24 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.55, delay: 0.25, ease: [0.22, 1, 0.36, 1] }}
-          style={{ flex: 1, paddingTop: 60 }}
+          style={{ flex: 1, paddingTop: 28 }}
         >
-          <h1 style={{ fontSize: '3rem', marginBottom: 8, fontWeight: 'bold' }}>{movie.title || movie.name}</h1>
-          <div style={{ display: 'flex', gap: 16, color: 'var(--text-secondary)', marginBottom: 24, fontSize: '1.1rem', alignItems: 'center' }}>
+          <h1 style={{ fontSize: '2.5rem', marginBottom: 8, fontWeight: 'bold', lineHeight: 1.2 }}>{movie.title || movie.name}</h1>
+          <div style={{ display: 'flex', gap: 16, color: 'var(--text-secondary)', marginBottom: 20, fontSize: '1rem', alignItems: 'center' }}>
             <span>{movie.release_date?.substring(0, 4) || movie.first_air_date?.substring(0, 4)}</span>
             {movie.runtime && <span>{movie.runtime} min</span>}
             {mediaType === 'tv' && totalSeasons && <span>{totalSeasons} Season{totalSeasons > 1 ? 's' : ''}</span>}
             <span>⭐ {movie.vote_average?.toFixed(1)}/10</span>
           </div>
-          <p style={{ fontSize: '1.1rem', lineHeight: 1.6, color: 'var(--text-color)', marginBottom: 32, maxWidth: 800 }}>
-            {movie.overview}
-          </p>
 
-          {/* Season/Episode pickers for TV */}
-          {mediaType === 'tv' && (
-            <div style={{ display: 'flex', gap: 12, marginBottom: 28 }}>
-              {/* Season picker */}
-              <div style={{ position: 'relative' }}>
-                <button
-                  onClick={() => { setShowSeasonPicker(v => !v); setShowEpisodePicker(false); }}
-                  style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 20px', borderRadius: 12, background: 'rgba(255,255,255,0.1)', border: '1px solid rgba(255,255,255,0.2)', color: 'white', cursor: 'pointer', fontSize: 15, fontWeight: 500 }}
-                >
-                  Season {season}
-                  <ChevronDown size={16} />
-                </button>
-                <AnimatePresence>
-                  {showSeasonPicker && (
-                    <motion.div
-                      initial={{ opacity: 0, y: 8 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, y: 8 }}
-                      style={{ position: 'absolute', bottom: '110%', left: 0, background: 'rgba(20,20,20,0.97)', border: '1px solid rgba(255,255,255,0.12)', borderRadius: 12, padding: 8, zIndex: 50, maxHeight: 280, overflowY: 'auto', minWidth: 140, backdropFilter: 'blur(16px)' }}
-                    >
-                      {Array.from({ length: totalSeasons }, (_, i) => i + 1).map(s => (
-                        <button
-                          key={s}
-                          onClick={() => { setSeason(s); setEpisode(1); setShowSeasonPicker(false); }}
-                          style={{ display: 'block', width: '100%', padding: '10px 16px', textAlign: 'left', background: s === season ? 'rgba(139,92,246,0.25)' : 'transparent', border: 'none', color: s === season ? 'var(--accent)' : 'white', cursor: 'pointer', borderRadius: 8, fontSize: 14, fontWeight: s === season ? 700 : 400 }}
-                        >
-                          Season {s}
-                        </button>
-                      ))}
-                    </motion.div>
-                  )}
-                </AnimatePresence>
-              </div>
-
-              {/* Episode picker */}
-              <div style={{ position: 'relative' }}>
-                <button
-                  onClick={() => { setShowEpisodePicker(v => !v); setShowSeasonPicker(false); }}
-                  style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 20px', borderRadius: 12, background: 'rgba(255,255,255,0.1)', border: '1px solid rgba(255,255,255,0.2)', color: 'white', cursor: 'pointer', fontSize: 15, fontWeight: 500 }}
-                >
-                  Episode {episode}
-                  <ChevronDown size={16} />
-                </button>
-                <AnimatePresence>
-                  {showEpisodePicker && (
-                    <motion.div
-                      initial={{ opacity: 0, y: 8 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, y: 8 }}
-                      style={{ position: 'absolute', bottom: '110%', left: 0, background: 'rgba(20,20,20,0.97)', border: '1px solid rgba(255,255,255,0.12)', borderRadius: 12, padding: 8, zIndex: 50, maxHeight: 280, overflowY: 'auto', minWidth: 140, backdropFilter: 'blur(16px)' }}
-                    >
-                      {episodes.map(ep => (
-                        <button
-                          key={ep}
-                          onClick={() => { setEpisode(ep); setShowEpisodePicker(false); }}
-                          style={{ display: 'block', width: '100%', padding: '10px 16px', textAlign: 'left', background: ep === episode ? 'rgba(139,92,246,0.25)' : 'transparent', border: 'none', color: ep === episode ? 'var(--accent)' : 'white', cursor: 'pointer', borderRadius: 8, fontSize: 14, fontWeight: ep === episode ? 700 : 400 }}
-                        >
-                          Episode {ep}
-                        </button>
-                      ))}
-                    </motion.div>
-                  )}
-                </AnimatePresence>
-              </div>
-            </div>
-          )}
-
-          <div style={{ display: 'flex', gap: 16 }}>
+          {/* Action Row — Play Now, Watch Party & TV Pickers in the beginning so user doesn't have to scroll */}
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 14, marginBottom: 20 }}>
             <motion.button
               whileHover={{ scale: 1.04 }}
               whileTap={{ scale: 0.96 }}
               className="btn-primary"
               onClick={handlePlay}
-              style={{ padding: '16px 40px', fontSize: 18, borderRadius: 30, backgroundColor: 'var(--accent)', color: 'white', border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 12, fontWeight: 'bold', boxShadow: '0 4px 14px rgba(139, 92, 246, 0.4)' }}
+              style={{
+                padding: '14px 36px',
+                fontSize: 17,
+                borderRadius: 30,
+                backgroundColor: 'var(--accent)',
+                color: 'white',
+                border: 'none',
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 10,
+                fontWeight: 'bold',
+                boxShadow: '0 4px 14px rgba(139, 92, 246, 0.4)',
+              }}
             >
-              <Play fill="white" size={24} />
-              {mediaType === 'tv' ? `Play S${season}:E${episode}` : 'Watch Now'}
+              <Play fill="white" size={20} />
+              {mediaType === 'tv' ? `Play S${season}:E${episode}` : 'Play Now'}
             </motion.button>
             <motion.button
               whileHover={{ scale: 1.04, backgroundColor: 'rgba(255,255,255,0.16)' }}
               whileTap={{ scale: 0.96 }}
               onClick={handleWatchParty}
-              style={{ padding: '16px 32px', fontSize: 18, borderRadius: 30, backgroundColor: 'rgba(255,255,255,0.1)', color: 'white', border: '1px solid rgba(255,255,255,0.2)', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 12, fontWeight: 'bold' }}
+              style={{
+                padding: '14px 28px',
+                fontSize: 17,
+                borderRadius: 30,
+                backgroundColor: 'rgba(255,255,255,0.1)',
+                color: 'white',
+                border: '1px solid rgba(255,255,255,0.2)',
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 10,
+                fontWeight: 'bold',
+              }}
             >
-              <Users size={24} /> Watch Party
+              <Users size={20} /> Watch Party
             </motion.button>
+
+            {/* Season/Episode pickers for TV right alongside action buttons */}
+            {mediaType === 'tv' && (
+              <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+                {/* Season picker */}
+                <div style={{ position: 'relative' }}>
+                  <button
+                    onClick={() => { setShowSeasonPicker(v => !v); setShowEpisodePicker(false); }}
+                    style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 18px', borderRadius: 12, background: 'rgba(255,255,255,0.1)', border: '1px solid rgba(255,255,255,0.2)', color: 'white', cursor: 'pointer', fontSize: 14, fontWeight: 500 }}
+                  >
+                    Season {season}
+                    <ChevronDown size={15} />
+                  </button>
+                  <AnimatePresence>
+                    {showSeasonPicker && (
+                      <motion.div
+                        initial={{ opacity: 0, y: 8 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0, y: 8 }}
+                        style={{ position: 'absolute', top: '110%', left: 0, background: 'rgba(20,20,20,0.97)', border: '1px solid rgba(255,255,255,0.12)', borderRadius: 12, padding: 8, zIndex: 50, maxHeight: 240, overflowY: 'auto', minWidth: 140, backdropFilter: 'blur(16px)', boxShadow: '0 8px 24px rgba(0,0,0,0.5)' }}
+                      >
+                        {Array.from({ length: totalSeasons }, (_, i) => i + 1).map(s => (
+                          <button
+                            key={s}
+                            onClick={() => { setSeason(s); setEpisode(1); setShowSeasonPicker(false); }}
+                            style={{ display: 'block', width: '100%', padding: '8px 14px', textAlign: 'left', background: s === season ? 'rgba(139,92,246,0.25)' : 'transparent', border: 'none', color: s === season ? 'var(--accent)' : 'white', cursor: 'pointer', borderRadius: 8, fontSize: 13, fontWeight: s === season ? 700 : 400 }}
+                          >
+                            Season {s}
+                          </button>
+                        ))}
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+                </div>
+
+                {/* Episode picker */}
+                <div style={{ position: 'relative' }}>
+                  <button
+                    onClick={() => { setShowEpisodePicker(v => !v); setShowSeasonPicker(false); }}
+                    style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 18px', borderRadius: 12, background: 'rgba(255,255,255,0.1)', border: '1px solid rgba(255,255,255,0.2)', color: 'white', cursor: 'pointer', fontSize: 14, fontWeight: 500 }}
+                  >
+                    Episode {episode}
+                    <ChevronDown size={15} />
+                  </button>
+                  <AnimatePresence>
+                    {showEpisodePicker && (
+                      <motion.div
+                        initial={{ opacity: 0, y: 8 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0, y: 8 }}
+                        style={{ position: 'absolute', top: '110%', left: 0, background: 'rgba(20,20,20,0.97)', border: '1px solid rgba(255,255,255,0.12)', borderRadius: 12, padding: 8, zIndex: 50, maxHeight: 240, overflowY: 'auto', minWidth: 140, backdropFilter: 'blur(16px)', boxShadow: '0 8px 24px rgba(0,0,0,0.5)' }}
+                      >
+                        {episodes.map(ep => (
+                          <button
+                            key={ep}
+                            onClick={() => { setEpisode(ep); setShowEpisodePicker(false); }}
+                            style={{ display: 'block', width: '100%', padding: '8px 14px', textAlign: 'left', background: ep === episode ? 'rgba(139,92,246,0.25)' : 'transparent', border: 'none', color: ep === episode ? 'var(--accent)' : 'white', cursor: 'pointer', borderRadius: 8, fontSize: 13, fontWeight: ep === episode ? 700 : 400 }}
+                          >
+                            Episode {ep}
+                          </button>
+                        ))}
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+                </div>
+              </div>
+            )}
           </div>
+
+          {/* Truncated overview with Read more toggle */}
+          {movie.overview && (
+            <div style={{ maxWidth: 800 }}>
+              <p style={{ fontSize: '1rem', lineHeight: 1.6, color: 'rgba(255,255,255,0.85)', margin: 0 }}>
+                {isLongOverview && !isExpanded ? `${movie.overview.slice(0, 180).trim()}…` : movie.overview}
+                {isLongOverview && (
+                  <button
+                    onClick={() => setIsExpanded(!isExpanded)}
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      color: 'var(--accent)',
+                      fontWeight: 600,
+                      fontSize: '0.95rem',
+                      cursor: 'pointer',
+                      marginLeft: 8,
+                      padding: 0,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      textDecoration: 'underline',
+                    }}
+                  >
+                    {isExpanded ? 'Show less' : 'Read more'}
+                  </button>
+                )}
+              </p>
+            </div>
+          )}
         </motion.div>
       </div>
     </motion.div>

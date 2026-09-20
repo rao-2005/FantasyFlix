@@ -39,8 +39,8 @@ export function WatchPartyPage() {
       animate={{ opacity: 1, y: 0 }}
       className="page-content"
       style={{
-        marginTop: 60,
-        minHeight: 'calc(100vh - 100px)',
+        marginTop: 100,
+        minHeight: 'calc(100vh - 140px)',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',

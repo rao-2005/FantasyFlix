@@ -78,13 +78,67 @@ export function Player() {
   // via the banner) doesn't immediately show the overlay.
   useEffect(() => { clearTakenOver(); }, [clearTakenOver]);
 
+  // Fullscreen management at root player level so switching servers,
+  // seasons, episodes, or creating rooms doesn't exit fullscreen mode.
+  const playerContainerRef = useRef<HTMLDivElement>(null);
+  const [isFullscreen, setIsFullscreen] = useState(!!document.fullscreenElement);
+  const shouldBeFullscreenRef = useRef(false);
+
+  const toggleFullscreen = useCallback(() => {
+    if (!document.fullscreenElement) {
+      const el = playerContainerRef.current || document.documentElement;
+      el.requestFullscreen()
+        .then(() => {
+          shouldBeFullscreenRef.current = true;
+          setIsFullscreen(true);
+        })
+        .catch((err) => {
+          console.warn('Failed to enter fullscreen:', err);
+        });
+    } else {
+      shouldBeFullscreenRef.current = false;
+      document.exitFullscreen()
+        .then(() => {
+          setIsFullscreen(false);
+        })
+        .catch((err) => {
+          console.warn('Failed to exit fullscreen:', err);
+        });
+    }
+  }, []);
+
+  const handleBack = useCallback(() => {
+    shouldBeFullscreenRef.current = false;
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+    }
+    navigate(-1);
+  }, [navigate]);
+
+  useEffect(() => {
+    const onFsChange = () => {
+      const isFs = !!document.fullscreenElement;
+      setIsFullscreen(isFs);
+      if (!isFs) {
+        shouldBeFullscreenRef.current = false;
+      }
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      if (document.fullscreenElement) {
+        document.exitFullscreen().catch(() => {});
+      }
+    };
+  }, []);
+
   // When another device takes over, show the "Now playing on X" notice briefly,
   // then auto-return to the previous screen so the user isn't stranded here.
   useEffect(() => {
     if (!playbackTakenOver) return;
-    const t = setTimeout(() => navigate(-1), 3500);
+    const t = setTimeout(() => handleBack(), 3500);
     return () => clearTimeout(t);
-  }, [playbackTakenOver, navigate]);
+  }, [playbackTakenOver, handleBack]);
 
   // ─── Resume on the primary device's server (Bug B) ─────────────────────
   // Arriving via a continuity takeover: preselect the provider the other
@@ -191,11 +245,15 @@ export function Player() {
   // (phone → laptop → phone) never loses the position.
   const progressRef = useRef(resumeProgress);
   const durationRef = useRef(0);
+  const lastBroadcastTimeRef = useRef(0);
+  const lastBroadcastProgressRef = useRef(0);
 
   // Reset captured position when the media / episode changes
   useEffect(() => {
     progressRef.current = resumeProgress;
     durationRef.current = 0;
+    lastBroadcastTimeRef.current = 0;
+    lastBroadcastProgressRef.current = resumeProgress;
   }, [id, mediaType, season, episode]);
 
   // ─── Watch Party sync ──────────────────────────────────────────────────
@@ -450,19 +508,25 @@ export function Player() {
       duration: durationRef.current,
     });
 
-    // Push live progress into the broadcast every 10s (heartbeat then
-    // writes it to Firebase + the LAN server)
+    // Fallback broadcast interval (every 3s)
     const continuityInterval = setInterval(() => {
       updateBroadcast({
         progress: progressRef.current,
         duration: durationRef.current,
         season: mediaType === 'tv' ? season : undefined,
         episode: mediaType === 'tv' ? episode : undefined,
+        isPlaying: true,
       });
-    }, 10_000);
+    }, 3_000);
 
     return () => {
       clearInterval(continuityInterval);
+      // Flush final progress immediately before stopping broadcast
+      updateBroadcast({
+        progress: progressRef.current,
+        duration: durationRef.current,
+        isPlaying: false,
+      }, true);
       stopBroadcasting();
     };
   }, [continuityLinked, movieTitle, id, mediaType, season, episode, selectedProviderId]);
@@ -490,7 +554,10 @@ export function Player() {
     !isExtracting;
 
   const headerRightContent = (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 10, WebkitAppRegion: 'no-drag' } as any}>
+    <div
+      style={{ display: 'flex', alignItems: 'center', gap: 10, WebkitAppRegion: 'no-drag' } as any}
+      onClick={(e) => e.stopPropagation()}
+    >
       {/* Season picker (TV only) */}
       {mediaType === 'tv' && (
         <div style={{ position: 'relative' }}>
@@ -618,6 +685,7 @@ export function Player() {
 
   return (
     <motion.div
+      ref={playerContainerRef}
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       style={{ width: '100%', height: '100vh', backgroundColor: 'black', position: 'relative' }}
@@ -646,7 +714,7 @@ export function Player() {
           {/* Left: back + current info */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
             <button
-              onClick={() => navigate(-1)}
+              onClick={handleBack}
               style={{ background: 'transparent', border: 'none', color: 'white', cursor: 'pointer', WebkitAppRegion: 'no-drag' } as any}
             >
               <ArrowLeft size={32} />
@@ -687,14 +755,32 @@ export function Player() {
               streamUrls={streamUrls}
               title={`${movieTitle}${mediaType === 'tv' ? ` — S${season}:E${episode}` : ''}`}
               subtitles={subtitles}
-              onBack={() => navigate(-1)}
+              onBack={handleBack}
               headerRight={headerRightContent}
               initialTime={resumeProgress > 5 ? resumeProgress : progressRef.current}
               hasNextEpisode={hasNextEpisode}
               onNextEpisode={gotoNextEpisode}
+              isFullscreen={isFullscreen}
+              onToggleFullscreen={toggleFullscreen}
               onTimeUpdate={(cur, dur) => {
                 progressRef.current = Math.floor(cur);
                 durationRef.current = Math.floor(dur);
+
+                // Continuity live update — push to LAN immediately (1.5s throttle or instant on seek)
+                if (continuityLinked) {
+                  const now = Date.now();
+                  const timeDiff = Math.abs(cur - lastBroadcastProgressRef.current);
+                  if (now - lastBroadcastTimeRef.current >= 1500 || timeDiff >= 3) {
+                    lastBroadcastTimeRef.current = now;
+                    lastBroadcastProgressRef.current = cur;
+                    updateBroadcast({
+                      progress: Math.floor(cur),
+                      duration: Math.floor(dur),
+                      isPlaying: true,
+                    }, timeDiff >= 3);
+                  }
+                }
+
                 if (isWPActive && wpStore.isHost) {
                   if (!wpStore.isPlaying || Math.abs(wpStore.timestamp - cur) > 5) {
                     wpStore.updateRoomState({ timestamp: cur, isPlaying: true });
@@ -702,16 +788,37 @@ export function Player() {
                 }
               }}
               onPlay={() => {
+                if (continuityLinked) {
+                  updateBroadcast({
+                    progress: progressRef.current,
+                    duration: durationRef.current,
+                    isPlaying: true,
+                  }, true);
+                }
                 if (isWPActive && wpStore.isHost) {
                   wpStore.updateRoomState({ timestamp: progressRef.current, isPlaying: true });
                 }
               }}
               onPause={() => {
+                if (continuityLinked) {
+                  updateBroadcast({
+                    progress: progressRef.current,
+                    duration: durationRef.current,
+                    isPlaying: false,
+                  }, true);
+                }
                 if (isWPActive && wpStore.isHost) {
                   wpStore.updateRoomState({ timestamp: progressRef.current, isPlaying: false });
                 }
               }}
               onEnded={() => {
+                if (continuityLinked) {
+                  updateBroadcast({
+                    progress: progressRef.current,
+                    duration: durationRef.current,
+                    isPlaying: false,
+                  }, true);
+                }
                 if (mediaType === 'tv' && hasNextEpisode) {
                   gotoNextEpisode();
                 }
@@ -836,7 +943,7 @@ export function Player() {
             Playback moved to another device. Returning you back…
           </div>
           <button
-            onClick={() => navigate(-1)}
+            onClick={handleBack}
             style={{
               display: 'flex', alignItems: 'center', gap: 8,
               background: 'var(--accent)', color: 'white', border: 'none',

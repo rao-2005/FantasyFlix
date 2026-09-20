@@ -620,18 +620,24 @@ export function VideoPlayer({
       duration: durationRef.current || 0,
     });
 
-    // Update continuity with progress every 10s (offset from the 5s save interval)
+    // Update continuity with progress every 3s
     const continuityInterval = setInterval(() => {
       updateBroadcast({
         progress: localProgressRef.current,
         duration: durationRef.current || 0,
         season: mediaType === 'tv' ? season : undefined,
         episode: mediaType === 'tv' ? episode : undefined,
+        isPlaying: true,
       });
-    }, 10_000);
+    }, 3_000);
 
     return () => {
       clearInterval(continuityInterval);
+      updateBroadcast({
+        progress: localProgressRef.current,
+        duration: durationRef.current || 0,
+        isPlaying: false,
+      }, true);
       stopBroadcasting();
     };
   }, [continuityLinked, embedUrl, tmdbId, mediaType, season, episode, selectedId]);

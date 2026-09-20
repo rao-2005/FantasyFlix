@@ -102,6 +102,8 @@ export interface CustomVideoPlayerProps {
   onEnded?: () => void;
   onNextEpisode?: () => void;
   hasNextEpisode?: boolean;
+  isFullscreen?: boolean;
+  onToggleFullscreen?: () => void;
 }
 
 const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2];
@@ -119,6 +121,8 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   onEnded,
   onNextEpisode,
   hasNextEpisode,
+  isFullscreen: propIsFullscreen,
+  onToggleFullscreen,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -137,9 +141,25 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   const [volume, setVolume] = useState(1);
   const [isMuted, setIsMuted] = useState(false);
   const [playbackSpeed, setPlaybackSpeed] = useState(1);
-  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(
+    () => !!document.fullscreenElement || !!propIsFullscreen
+  );
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    const onFsChange = () => {
+      setIsFullscreen(!!document.fullscreenElement);
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  useEffect(() => {
+    if (propIsFullscreen !== undefined) {
+      setIsFullscreen(propIsFullscreen);
+    }
+  }, [propIsFullscreen]);
 
   // Quality levels
   const [qualities, setQualities] = useState<Array<{ height: number; level: number }>>([]);
@@ -537,6 +557,11 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   };
 
   const toggleFullscreen = () => {
+    if (onToggleFullscreen) {
+      onToggleFullscreen();
+      triggerControls();
+      return;
+    }
     const container = containerRef.current;
     if (!container) return;
     if (!document.fullscreenElement) {

@@ -65,20 +65,20 @@ const getDeviceName = (): string => {
 const STALE_THRESHOLD_MS = 45_000;
 
 /** Polling intervals */
-const LAN_POLL_MS = 2_000;
-const FIREBASE_POLL_MS = 15_000;
+const LAN_POLL_MS = 1_000;
+const FIREBASE_POLL_MS = 3_000;
 
 /** How often the pending device checks whether a peer joined */
-const PEER_WAIT_POLL_MS = 3_000;
+const PEER_WAIT_POLL_MS = 2_000;
 
 /** Pairing code lifetime */
 const PAIRING_CODE_TTL_MS = 10 * 60_000;
 
 /** Heartbeat interval when broadcasting */
-const HEARTBEAT_MS = 10_000;
+const HEARTBEAT_MS = 3_000;
 
 /** How often a broadcasting device checks whether it was superseded */
-const TAKEOVER_WATCH_MS = 3_000;
+const TAKEOVER_WATCH_MS = 2_000;
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -93,6 +93,7 @@ export interface PlaybackState {
   providerIndex?: number;
   progress: number;
   duration: number;
+  isPlaying?: boolean;
 }
 
 export interface RemotePlayback extends PlaybackState {
@@ -140,7 +141,7 @@ interface ContinuityState extends ContinuityPersistedState {
 
   // Actions — Playback broadcasting
   startBroadcasting: (playback: PlaybackState) => void;
-  updateBroadcast: (updates: Partial<PlaybackState>) => void;
+  updateBroadcast: (updates: Partial<PlaybackState>, immediate?: boolean) => void;
   stopBroadcasting: () => void;
 
   // Actions — Polling
@@ -163,6 +164,7 @@ let _pollInterval: ReturnType<typeof setInterval> | null = null;
 let _lanCheckInterval: ReturnType<typeof setInterval> | null = null;
 let _peerWaitInterval: ReturnType<typeof setInterval> | null = null;
 let _currentPlayback: PlaybackState | null = null;
+let _lastFirebaseWriteTime = 0;
 
 /** Watches the group doc while broadcasting, to detect another device taking over */
 let _takeoverWatchInterval: ReturnType<typeof setInterval> | null = null;
@@ -509,8 +511,9 @@ export const useContinuityStore = create<ContinuityState>()(
         const { deviceGroupId, deviceId, deviceName } = get();
         if (!deviceGroupId) return;
 
-        _currentPlayback = { ...playback };
+        _currentPlayback = { ...playback, isPlaying: true };
         _confirmedOwnership = false;
+        _lastFirebaseWriteTime = Date.now();
         set({ isBroadcasting: true, remotePlaying: null, isDismissed: false, playbackTakenOver: false, takenOverByName: null });
 
         // Immediately write the first heartbeat
@@ -542,15 +545,20 @@ export const useContinuityStore = create<ContinuityState>()(
             stopHeartbeat();
             return;
           }
-          mergeDocument("deviceGroups", state.deviceGroupId, {
-            progress: _currentPlayback.progress,
-            duration: _currentPlayback.duration,
-            season: _currentPlayback.season ?? null,
-            episode: _currentPlayback.episode ?? null,
-            provider: _currentPlayback.provider,
-            isPlaying: true,
-            updatedAt: Date.now(),
-          }).catch(console.warn);
+          const now = Date.now();
+          if (now - _lastFirebaseWriteTime >= 2800) {
+            _lastFirebaseWriteTime = now;
+            mergeDocument("deviceGroups", state.deviceGroupId, {
+              progress: _currentPlayback.progress,
+              duration: _currentPlayback.duration,
+              season: _currentPlayback.season ?? null,
+              episode: _currentPlayback.episode ?? null,
+              provider: _currentPlayback.provider,
+              providerIndex: _currentPlayback.providerIndex ?? null,
+              isPlaying: _currentPlayback.isPlaying ?? true,
+              updatedAt: now,
+            }).catch(console.warn);
+          }
         }, HEARTBEAT_MS);
 
         // ── Takeover watcher (Bug A) ──
@@ -600,9 +608,26 @@ export const useContinuityStore = create<ContinuityState>()(
         }, TAKEOVER_WATCH_MS);
       },
 
-      updateBroadcast: (updates: Partial<PlaybackState>) => {
+      updateBroadcast: (updates: Partial<PlaybackState>, immediate: boolean = false) => {
         if (!_currentPlayback) return;
         _currentPlayback = { ..._currentPlayback, ...updates };
+        const now = Date.now();
+        const isPlaying = updates.isPlaying !== undefined ? updates.isPlaying : (_currentPlayback.isPlaying ?? true);
+
+        const { deviceGroupId } = get();
+        if (deviceGroupId && (immediate || now - _lastFirebaseWriteTime >= 3000)) {
+          _lastFirebaseWriteTime = now;
+          mergeDocument("deviceGroups", deviceGroupId, {
+            progress: _currentPlayback.progress,
+            duration: _currentPlayback.duration,
+            season: _currentPlayback.season ?? null,
+            episode: _currentPlayback.episode ?? null,
+            provider: _currentPlayback.provider,
+            providerIndex: _currentPlayback.providerIndex ?? null,
+            isPlaying,
+            updatedAt: now,
+          }).catch(console.warn);
+        }
       },
 
       stopBroadcasting: () => {
@@ -630,8 +655,8 @@ export const useContinuityStore = create<ContinuityState>()(
         if (deviceGroupId) {
           mergeDocument("deviceGroups", deviceGroupId, {
             isPlaying: false,
-            ...(lastProgress ? { progress: lastProgress } : {}),
-            ...(lastDuration ? { duration: lastDuration } : {}),
+            ...(lastProgress !== undefined ? { progress: lastProgress } : {}),
+            ...(lastDuration !== undefined ? { duration: lastDuration } : {}),
             updatedAt: Date.now(),
           }).catch(console.warn);
         }

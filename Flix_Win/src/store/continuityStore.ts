@@ -73,12 +73,12 @@ const getLocalIp = (): string | null => {
 };
 
 const STALE_THRESHOLD_MS = 45_000;
-const LAN_POLL_MS = 2_000;
-const FIREBASE_POLL_MS = 15_000;
-const PEER_WAIT_POLL_MS = 3_000;
+const LAN_POLL_MS = 1_000;
+const FIREBASE_POLL_MS = 3_000;
+const PEER_WAIT_POLL_MS = 2_000;
 const PAIRING_CODE_TTL_MS = 10 * 60_000;
-const HEARTBEAT_MS = 10_000;
-const TAKEOVER_WATCH_MS = 3_000;
+const HEARTBEAT_MS = 3_000;
+const TAKEOVER_WATCH_MS = 2_000;
 const LAN_PORT = 47847;
 
 // ─── Types ──────────────────────────────────────────────────────────────────
@@ -94,6 +94,7 @@ export interface PlaybackState {
   providerIndex?: number;
   progress: number;
   duration: number;
+  isPlaying?: boolean;
 }
 
 export interface RemotePlayback extends PlaybackState {
@@ -136,7 +137,7 @@ interface ContinuityState {
 
   // Actions — Playback broadcasting
   startBroadcasting: (playback: PlaybackState) => void;
-  updateBroadcast: (updates: Partial<PlaybackState>) => void;
+  updateBroadcast: (updates: Partial<PlaybackState>, immediate?: boolean) => void;
   stopBroadcasting: () => void;
 
   // Actions — Polling
@@ -159,6 +160,7 @@ let _pollInterval: ReturnType<typeof setInterval> | null = null;
 let _lanCheckInterval: ReturnType<typeof setInterval> | null = null;
 let _peerWaitInterval: ReturnType<typeof setInterval> | null = null;
 let _currentPlayback: PlaybackState | null = null;
+let _lastFirebaseWriteTime = 0;
 
 /** Watches the group doc while broadcasting, to detect another device taking over */
 let _takeoverWatchInterval: ReturnType<typeof setInterval> | null = null;
@@ -507,8 +509,9 @@ export const useContinuityStore = create<ContinuityState>()(
         const { deviceGroupId, deviceId, deviceName } = get();
         if (!deviceGroupId) return;
 
-        _currentPlayback = { ...playback };
+        _currentPlayback = { ...playback, isPlaying: true };
         _confirmedOwnership = false;
+        _lastFirebaseWriteTime = Date.now();
         set({ isBroadcasting: true, remotePlaying: null, isDismissed: false, playbackTakenOver: false, takenOverByName: null });
 
         const payload = {
@@ -531,7 +534,7 @@ export const useContinuityStore = create<ContinuityState>()(
         // Write to Firebase
         mergeDocument('deviceGroups', deviceGroupId, payload).catch(console.warn);
 
-        // Update LAN server state
+        // Update LAN server state instantly via IPC
         updateLanServerState(payload);
 
         stopHeartbeat();
@@ -539,18 +542,24 @@ export const useContinuityStore = create<ContinuityState>()(
           const state = get();
           if (!state.deviceGroupId || !_currentPlayback) { stopHeartbeat(); return; }
 
-          const update = {
-            progress: _currentPlayback.progress,
-            duration: _currentPlayback.duration,
-            season: _currentPlayback.season ?? null,
-            episode: _currentPlayback.episode ?? null,
-            provider: _currentPlayback.provider,
-            isPlaying: true,
-            updatedAt: Date.now(),
-          };
+          const now = Date.now();
+          // Write to Firestore during regular playback every 3s
+          if (now - _lastFirebaseWriteTime >= 2800) {
+            _lastFirebaseWriteTime = now;
+            const update = {
+              progress: _currentPlayback.progress,
+              duration: _currentPlayback.duration,
+              season: _currentPlayback.season ?? null,
+              episode: _currentPlayback.episode ?? null,
+              provider: _currentPlayback.provider,
+              providerIndex: _currentPlayback.providerIndex ?? null,
+              isPlaying: _currentPlayback.isPlaying ?? true,
+              updatedAt: now,
+            };
 
-          mergeDocument('deviceGroups', state.deviceGroupId, update).catch(console.warn);
-          updateLanServerState(update);
+            mergeDocument('deviceGroups', state.deviceGroupId, update).catch(console.warn);
+            updateLanServerState(update);
+          }
         }, HEARTBEAT_MS);
 
         // ── Takeover watcher (Bug A) ──
@@ -604,16 +613,34 @@ export const useContinuityStore = create<ContinuityState>()(
         }, TAKEOVER_WATCH_MS);
       },
 
-      updateBroadcast: (updates: Partial<PlaybackState>) => {
+      updateBroadcast: (updates: Partial<PlaybackState>, immediate: boolean = false) => {
         if (!_currentPlayback) return;
         _currentPlayback = { ..._currentPlayback, ...updates };
-        // Keep the LAN server's live state fresh so mobile's 2s LAN poll
-        // sees progress without waiting for the 10s heartbeat.
+        const now = Date.now();
+        const isPlaying = updates.isPlaying !== undefined ? updates.isPlaying : (_currentPlayback.isPlaying ?? true);
+
+        // Instant LAN server state update via IPC (<1ms)
         updateLanServerState({
-          progress: _currentPlayback.progress,
-          duration: _currentPlayback.duration,
-          updatedAt: Date.now(),
+          ..._currentPlayback,
+          isPlaying,
+          updatedAt: now,
         });
+
+        // Fast Firebase flush (immediate on seek/pause/play or throttled to every 3s)
+        const { deviceGroupId } = get();
+        if (deviceGroupId && (immediate || now - _lastFirebaseWriteTime >= 3000)) {
+          _lastFirebaseWriteTime = now;
+          mergeDocument('deviceGroups', deviceGroupId, {
+            progress: _currentPlayback.progress,
+            duration: _currentPlayback.duration,
+            season: _currentPlayback.season ?? null,
+            episode: _currentPlayback.episode ?? null,
+            provider: _currentPlayback.provider,
+            providerIndex: _currentPlayback.providerIndex ?? null,
+            isPlaying,
+            updatedAt: now,
+          }).catch(console.warn);
+        }
       },
 
       stopBroadcasting: () => {
@@ -639,8 +666,8 @@ export const useContinuityStore = create<ContinuityState>()(
         // Keep final progress so a takeover right after close still resumes
         const update = {
           isPlaying: false,
-          ...(lastProgress ? { progress: lastProgress } : {}),
-          ...(lastDuration ? { duration: lastDuration } : {}),
+          ...(lastProgress !== undefined ? { progress: lastProgress } : {}),
+          ...(lastDuration !== undefined ? { duration: lastDuration } : {}),
           updatedAt: Date.now(),
         };
         if (deviceGroupId) {

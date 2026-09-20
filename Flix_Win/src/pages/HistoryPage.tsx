@@ -63,7 +63,7 @@ export function HistoryPage() {
       initial={{ opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
       className="page-content"
-      style={{ marginTop: 60, maxWidth: 900, marginLeft: 'auto', marginRight: 'auto' }}
+      style={{ marginTop: 100, maxWidth: 900, marginLeft: 'auto', marginRight: 'auto' }}
     >
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 24 }}>
         <h1 style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 0 }}>

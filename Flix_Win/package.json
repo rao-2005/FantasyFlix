@@ -1,7 +1,7 @@
 {
   "name": "flix-win",
   "private": true,
-  "version": "1.0.22",
+  "version": "1.0.23",
   "description": "FantasyFlix Desktop",
   "author": "rao-2005",
   "main": "dist-electron/main.js",
@@ -72,7 +72,7 @@
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "deleteAppDataOnUninstall": true,
-      "artifactName": "FantasyFlix Setup ${version}.exe",
+      "artifactName": "FantasyFlix-Setup-${version}.exe",
       "uninstallDisplayName": "FantasyFlix",
       "createDesktopShortcut": false,
       "createStartMenuShortcut": true,
