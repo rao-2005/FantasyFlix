@@ -215,6 +215,8 @@ interface VideoPlayerProps {
   resumeProvider?: string;
   /** Provider index fallback from another device via continuity transfer */
   resumeProviderIndex?: number;
+  isFullscreen?: boolean;
+  onFullscreenChange?: (isFullscreen: boolean) => void;
 }
 
 export function VideoPlayer({
@@ -232,6 +234,8 @@ export function VideoPlayer({
   resumeProgress: resumeProgressProp,
   resumeProvider,
   resumeProviderIndex,
+  isFullscreen: isFullscreenProp,
+  onFullscreenChange,
 }: VideoPlayerProps) {
   const providers = useProviderStore(s => s.providers);
   const selectedId = useProviderStore(s => s.selectedProviderId);
@@ -256,6 +260,8 @@ export function VideoPlayer({
   const [seasonData, setSeasonData] = useState<any>(null);
   const [notReleased, setNotReleased] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
+  const [isCustomPlayerFullscreen, setIsCustomPlayerFullscreen] = useState(false);
+  const isFs = isFullscreenProp || isCustomPlayerFullscreen;
 
   // Watch Party states
   const wpStore = useWatchPartyStore();
@@ -890,9 +896,15 @@ export function VideoPlayer({
     : "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36";
 
   return (
-    <View style={styles.root}>
+    <View style={isFs ? styles.fullscreenRoot : styles.root}>
       {/* ── Player Frame ── */}
-      <View style={[styles.playerFrame, { borderColor }]}>
+      <View
+        style={
+          isFs
+            ? styles.fullscreenPlayerFrame
+            : [styles.playerFrame, { borderColor }]
+        }
+      >
 
         {isCustomPlayerActive && vaStreamData?.streamUrls ? (
           <CustomPhonePlayer
@@ -955,6 +967,10 @@ export function VideoPlayer({
               if (isWPActive && wpStore.isHost) {
                 wpStore.updateRoomState({ mirror: mirrorIdx });
               }
+            }}
+            onFullscreenChange={(fs) => {
+              setIsCustomPlayerFullscreen(fs);
+              onFullscreenChange?.(fs);
             }}
             onAllMirrorsFailed={() => {
               setFallbackToWebPlayer(true);
@@ -1171,7 +1187,8 @@ export function VideoPlayer({
       </View>
 
       {/* ── Controls Bar ── */}
-      <View style={[styles.controlsBar, { backgroundColor: bg, borderColor }]}>
+      {!isFs && (
+        <View style={[styles.controlsBar, { backgroundColor: bg, borderColor }]}>
 
         <View style={styles.wpBar}>
           <Text style={[styles.wpLabel, { color: textColor }]}>Watch Party</Text>
@@ -1261,6 +1278,7 @@ export function VideoPlayer({
           })}
         </ScrollView>
       </View>
+      )}
 
       {/* Watch Party In-App Dialog */}
       <AppDialog
@@ -1366,6 +1384,13 @@ const styles = StyleSheet.create({
   root: {
     width: '100%',
   },
+  fullscreenRoot: {
+    ...StyleSheet.absoluteFillObject,
+    width: '100%',
+    height: '100%',
+    backgroundColor: '#000',
+    zIndex: 999999,
+  },
 
   // Player
   playerFrame: {
@@ -1374,6 +1399,13 @@ const styles = StyleSheet.create({
     backgroundColor: '#000',
     overflow: 'hidden',
     borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  fullscreenPlayerFrame: {
+    ...StyleSheet.absoluteFillObject,
+    width: '100%',
+    height: '100%',
+    backgroundColor: '#000',
+    zIndex: 999999,
   },
   webView: {
     flex: 1,

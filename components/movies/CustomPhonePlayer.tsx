@@ -4,6 +4,7 @@ import {
   Text,
   StyleSheet,
   TouchableOpacity,
+  Pressable,
   Dimensions,
   Platform,
   ActivityIndicator,
@@ -51,6 +52,7 @@ export interface CustomPhonePlayerProps {
   onSeek?: (time: number) => void;
   onMirrorChange?: (index: number) => void;
   onAllMirrorsFailed?: () => void;
+  onFullscreenChange?: (isFullscreen: boolean) => void;
   // Watch Party props
   isWPActive?: boolean;
   isWPHost?: boolean;
@@ -259,6 +261,7 @@ export function CustomPhonePlayer({
   onSeek,
   onMirrorChange,
   onAllMirrorsFailed,
+  onFullscreenChange,
   isWPActive = false,
   isWPHost = false,
   targetIsPlaying,
@@ -330,15 +333,19 @@ export function CustomPhonePlayer({
   // Handle Fullscreen toggle
   const toggleFullscreen = useCallback(async () => {
     const next = !isFullscreen;
+    console.log('[CustomPhonePlayer] toggleFullscreen called, next:', next);
     setIsFullscreen(next);
+    onFullscreenChange?.(next);
     try {
       if (next) {
         await ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.LANDSCAPE);
       } else {
         await ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP);
       }
-    } catch {}
-  }, [isFullscreen]);
+    } catch (e) {
+      console.warn('[CustomPhonePlayer] ScreenOrientation lock error:', e);
+    }
+  }, [isFullscreen, onFullscreenChange]);
 
   // Handle hardware back on Android in fullscreen
   useEffect(() => {
@@ -564,6 +571,7 @@ export function CustomPhonePlayer({
 
   // Tap handler (detects single tap for controls, double tap for -10s / +10s seek)
   const handleTouchZone = (side: 'left' | 'right') => {
+    console.log('[CustomPhonePlayer] handleTouchZone pressed on side:', side);
     const now = Date.now();
     const last = lastTapRef.current;
 
@@ -578,6 +586,7 @@ export function CustomPhonePlayer({
           // Single tap confirmed -> toggle controls
           lastTapRef.current = null;
           setShowControls(prev => {
+            console.log('[CustomPhonePlayer] Toggling showControls from', prev, 'to', !prev);
             if (!prev) resetControlsTimer();
             else clearControlsTimer();
             return !prev;
@@ -626,48 +635,45 @@ export function CustomPhonePlayer({
   const activeProgress = isScrubbing ? (scrubValue / (duration || 1)) * 100 : (currentTime / (duration || 1)) * 100;
   const bufferedProgress = (buffered / (duration || 1)) * 100;
 
-  const playerDisplayHeight = isFullscreen ? SCREEN_WIDTH : DEFAULT_PLAYER_HEIGHT;
-
   return (
     <View
       style={[
         styles.root,
-        isFullscreen
-          ? [styles.fullscreenRoot, { width: SCREEN_HEIGHT, height: SCREEN_WIDTH }]
-          : { width: SCREEN_WIDTH, height: playerDisplayHeight },
+        isFullscreen ? styles.fullscreenRoot : styles.inlineRoot,
       ]}
     >
       <StatusBar hidden={isFullscreen} />
 
       {/* WebView Video Engine */}
-      <WebView
-        ref={webViewRef}
-        source={{ html: PLAYER_HTML, baseUrl: 'https://nextgencloudfabric.com' }}
-        style={styles.videoEngine}
-        allowsInlineMediaPlayback={true}
-        mediaPlaybackRequiresUserAction={false}
-        allowsFullscreenVideo={false}
-        scrollEnabled={false}
-        bounces={false}
-        onMessage={handleMessage}
-        originWhitelist={['*']}
-        javaScriptEnabled={true}
-        domStorageEnabled={true}
-        androidLayerType="hardware"
-        androidHardwareAccelerationDisabled={false}
-      />
+      <View style={styles.videoEngine} pointerEvents="none">
+        <WebView
+          ref={webViewRef}
+          source={{ html: PLAYER_HTML, baseUrl: 'https://nextgencloudfabric.com' }}
+          style={StyleSheet.absoluteFillObject}
+          allowsInlineMediaPlayback={true}
+          mediaPlaybackRequiresUserAction={false}
+          allowsFullscreenVideo={false}
+          scrollEnabled={false}
+          bounces={false}
+          onMessage={handleMessage}
+          originWhitelist={['*']}
+          javaScriptEnabled={true}
+          domStorageEnabled={true}
+          androidLayerType="hardware"
+        />
+      </View>
 
       {/* Double-tap Seek Zones (Transparent Overlays) */}
-      <View style={StyleSheet.absoluteFillObject} pointerEvents="box-none">
-        <View style={styles.touchGrid}>
-          <TouchableOpacity
+      <View style={[StyleSheet.absoluteFillObject, { zIndex: 10 }]} pointerEvents="box-none">
+        <View style={styles.touchGrid} pointerEvents="box-none">
+          <Pressable
             style={styles.touchZone}
-            activeOpacity={1}
+            pointerEvents="auto"
             onPress={() => handleTouchZone('left')}
           />
-          <TouchableOpacity
+          <Pressable
             style={styles.touchZone}
-            activeOpacity={1}
+            pointerEvents="auto"
             onPress={() => handleTouchZone('right')}
           />
         </View>
@@ -920,7 +926,11 @@ export function CustomPhonePlayer({
               <View style={{ flex: 1 }} />
 
               {/* Fullscreen Toggle */}
-              <TouchableOpacity style={styles.bottomActionBtn} onPress={toggleFullscreen}>
+              <TouchableOpacity
+                style={styles.bottomActionBtn}
+                onPress={toggleFullscreen}
+                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}
+              >
                 <Ionicons name={isFullscreen ? 'contract' : 'expand'} size={18} color="#FFF" />
               </TouchableOpacity>
             </View>
@@ -1150,12 +1160,15 @@ const styles = StyleSheet.create({
   root: {
     backgroundColor: '#000',
     overflow: 'hidden',
-    position: 'relative',
+  },
+  inlineRoot: {
+    width: '100%',
+    height: '100%',
   },
   fullscreenRoot: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
+    ...StyleSheet.absoluteFillObject,
+    width: '100%',
+    height: '100%',
     zIndex: 99999,
   },
   videoEngine: {
@@ -1163,11 +1176,13 @@ const styles = StyleSheet.create({
     backgroundColor: '#000',
   },
   touchGrid: {
-    flex: 1,
+    ...StyleSheet.absoluteFillObject,
     flexDirection: 'row',
   },
   touchZone: {
     flex: 1,
+    height: '100%',
+    backgroundColor: 'transparent',
   },
   centerOverlay: {
     ...StyleSheet.absoluteFillObject,
@@ -1268,6 +1283,8 @@ const styles = StyleSheet.create({
     ...StyleSheet.absoluteFillObject,
     justifyContent: 'space-between',
     backgroundColor: 'rgba(0,0,0,0.38)',
+    zIndex: 100,
+    elevation: 20,
   },
   topBar: {
     flexDirection: 'row',

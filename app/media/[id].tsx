@@ -122,6 +122,7 @@ export default function MediaDetailsScreen() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [isPlaying, setIsPlaying] = useState(autoPlay === 'true');
+  const [isPlayerFullscreen, setIsPlayerFullscreen] = useState(false);
   const [isOverviewExpanded, setIsOverviewExpanded] = useState(false);
 
   const isFavorite     = useAppStore(state => state.isFavorite(Number(id)));
@@ -338,8 +339,9 @@ export default function MediaDetailsScreen() {
       )}
 
       {/* ── Floating nav bar ── */}
-      <Animated.View
-        entering={FadeInUp.delay(100)}
+      {!isPlayerFullscreen && (
+        <Animated.View
+          entering={FadeInUp.delay(100)}
         style={{
           position: 'absolute',
           top: 0,
@@ -421,37 +423,50 @@ export default function MediaDetailsScreen() {
           </TouchableOpacity>
         </View>
       </Animated.View>
+      )}
+
+      {/* ── Main Media Area (Player outside ScrollView for true fullscreen) ── */}
+      {isPlaying && (
+        <View
+          style={
+            isPlayerFullscreen
+              ? styles.fullscreenPlayerWrapper
+              : [styles.inlinePlayerWrapper, { marginTop: insets.top + 60 }]
+          }
+        >
+          <VideoPlayer 
+            tmdbId={movie.id} 
+            imdbId={movie.imdb_id || movie.external_ids?.imdb_id}
+            mediaType={type as 'movie' | 'tv'}
+            isAnime={isAnime}
+            seasons={movie.seasons}
+            isDark={isDark}
+            accentColor={theme.colors.accent}
+            title={movie.title || movie.name || 'Untitled'}
+            posterPath={movie.poster_path}
+            initialSeason={season}
+            initialEpisode={episode}
+            resumeProgress={resumeProgress ? parseInt(resumeProgress as string) : undefined}
+            resumeProvider={resumeProvider as string | undefined}
+            resumeProviderIndex={resumeProviderIndex ? parseInt(resumeProviderIndex as string) : undefined}
+            isFullscreen={isPlayerFullscreen}
+            onFullscreenChange={setIsPlayerFullscreen}
+          />
+        </View>
+      )}
 
       {/* ── Scrollable content ── */}
       <Animated.ScrollView
         scrollEventThrottle={16}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{ paddingBottom: 120 }}
+        style={isPlayerFullscreen ? { display: 'none' } : { flex: 1 }}
       >
-        {/* Spacer so the content starts below nav bar */}
-        <View style={{ height: isPlaying ? insets.top + 64 : insets.top + 80 }} />
+        {/* Spacer so the content starts below nav bar when not playing */}
+        {!isPlaying && <View style={{ height: insets.top + 80 }} />}
 
-        {/* ── Main Media Area (Poster or Player) ── */}
-        {isPlaying ? (
-          <Animated.View entering={FadeInDown.delay(80)}>
-            <VideoPlayer 
-              tmdbId={movie.id} 
-              imdbId={movie.imdb_id || movie.external_ids?.imdb_id}
-              mediaType={type as 'movie' | 'tv'}
-              isAnime={isAnime}
-              seasons={movie.seasons}
-              isDark={isDark}
-              accentColor={theme.colors.accent}
-              title={movie.title || movie.name || 'Untitled'}
-              posterPath={movie.poster_path}
-              initialSeason={season}
-              initialEpisode={episode}
-              resumeProgress={resumeProgress ? parseInt(resumeProgress as string) : undefined}
-              resumeProvider={resumeProvider as string | undefined}
-              resumeProviderIndex={resumeProviderIndex ? parseInt(resumeProviderIndex as string) : undefined}
-            />
-          </Animated.View>
-        ) : (
+        {/* ── Poster when NOT playing ── */}
+        {!isPlaying && (
           <Animated.View entering={FadeInDown.delay(80)}>
             <View style={{ alignItems: 'center', marginTop: 0, marginBottom: 0, paddingHorizontal: 40 }}>
               <AnimatedExpoImage
@@ -771,5 +786,15 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontFamily: Theme.typography.fontFamily.regular,
     textAlign: 'center',
+  },
+  fullscreenPlayerWrapper: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: '#000',
+    zIndex: 999999,
+  },
+  inlinePlayerWrapper: {
+    width: '100%',
+    backgroundColor: '#000',
+    zIndex: 10,
   },
 });
