@@ -1,7 +1,7 @@
 {
   "name": "flix-win",
   "private": true,
-  "version": "1.0.21",
+  "version": "1.0.22",
   "description": "FantasyFlix Desktop",
   "author": "rao-2005",
   "main": "dist-electron/main.js",
@@ -22,6 +22,7 @@
     "electron-log": "^5.4.4",
     "electron-updater": "^6.8.9",
     "framer-motion": "^10.16.4",
+    "hls.js": "^1.7.3",
     "lucide-react": "^0.292.0",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",

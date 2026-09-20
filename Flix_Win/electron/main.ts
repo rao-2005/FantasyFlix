@@ -11,6 +11,7 @@ import log from './ipc/logger'
 import { ElectronBlocker } from '@ghostery/adblocker-electron'
 import fetch from 'cross-fetch'
 import { setupUpdaterIPC, handleBeforeQuit, teardownUpdater } from './ipc/updater'
+import { setupVaPlayerIPC } from './ipc/vaplayerExtractor'
 
 // ─── GPU / Video Performance (critical for smooth playback on Windows) ───────
 // These must be set before app 'ready' fires.
@@ -253,6 +254,7 @@ app.whenReady().then(() => {
   // Register updater IPC BEFORE creating the window so the renderer never
   // calls an unregistered channel.
   setupUpdaterIPC()
+  setupVaPlayerIPC()
 
   createWindow()
 

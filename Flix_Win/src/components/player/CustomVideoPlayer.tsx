@@ -1,0 +1,1416 @@
+import React, { useEffect, useRef, useState, useCallback } from 'react';
+import Hls from 'hls.js';
+import {
+  Play,
+  Pause,
+  Volume2,
+  VolumeX,
+  Maximize,
+  Minimize,
+  RotateCcw,
+  RotateCw,
+  Settings,
+  Layers,
+  Loader2,
+  AlertTriangle,
+  RefreshCw,
+  ArrowLeft,
+  Subtitles,
+  Check,
+} from 'lucide-react';
+import { AnimatePresence, motion } from 'framer-motion';
+import { fetchSubtitleContent } from '../../api/vaplayerApi';
+
+export interface SubtitleCue {
+  start: number;
+  end: number;
+  text: string;
+}
+
+function parseSubtitles(content: string): SubtitleCue[] {
+  if (!content) return [];
+  const normalized = content.replace(/\r\n|\r/g, '\n');
+  const blocks = normalized.split(/\n\s*\n/);
+  const cues: SubtitleCue[] = [];
+
+  for (const block of blocks) {
+    const lines = block.trim().split('\n');
+    if (lines.length === 0) continue;
+
+    let timeLineIdx = -1;
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].includes('-->')) {
+        timeLineIdx = i;
+        break;
+      }
+    }
+
+    if (timeLineIdx === -1) continue;
+
+    const timeLine = lines[timeLineIdx];
+    const match = timeLine.match(/(?:(\d{1,2}):)?(\d{2}):(\d{2})[,.](\d{3})\s*-->\s*(?:(\d{1,2}):)?(\d{2}):(\d{2})[,.](\d{3})/);
+    if (!match) continue;
+
+    const parseTime = (h?: string, m?: string, s?: string, ms?: string) => {
+      const hours = h ? parseInt(h, 10) : 0;
+      const mins = m ? parseInt(m, 10) : 0;
+      const secs = s ? parseInt(s, 10) : 0;
+      const millis = ms ? parseInt(ms, 10) : 0;
+      return hours * 3600 + mins * 60 + secs + millis / 1000;
+    };
+
+    const start = parseTime(match[1], match[2], match[3], match[4]);
+    const end = parseTime(match[5], match[6], match[7], match[8]);
+    const text = lines.slice(timeLineIdx + 1).join('\n').trim();
+
+    if (text) {
+      cues.push({ start, end, text });
+    }
+  }
+  return cues;
+}
+
+function convertToWebVttBlobUrl(content: string): string {
+  let text = content.replace(/\r\n|\r/g, '\n');
+  if (!text.trim().startsWith('WEBVTT')) {
+    text = 'WEBVTT\n\n' + text;
+  }
+  text = text.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2');
+  const blob = new Blob([text], { type: 'text/vtt' });
+  return URL.createObjectURL(blob);
+}
+
+function sanitizeSubtitleHtml(raw: string): string {
+  if (!raw) return '';
+  return raw
+    .replace(/<font[^>]*>/gi, '')
+    .replace(/<\/font>/gi, '')
+    .replace(/<(?!\/?(i|b|em|u)\b)[^>]+>/gi, '');
+}
+
+export interface CustomVideoPlayerProps {
+  streamUrls: string[];
+  title?: string;
+  initialTime?: number;
+  thumbnailsUrl?: string;
+  subtitles?: Array<{ label?: string; lang?: string; file?: string; url?: string }>;
+  onBack?: () => void;
+  headerRight?: React.ReactNode;
+  onTimeUpdate?: (currentTime: number, duration: number) => void;
+  onPlay?: () => void;
+  onPause?: () => void;
+  onEnded?: () => void;
+  onNextEpisode?: () => void;
+  hasNextEpisode?: boolean;
+}
+
+const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2];
+
+export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
+  streamUrls,
+  title,
+  initialTime = 0,
+  subtitles = [],
+  onBack,
+  headerRight,
+  onTimeUpdate,
+  onPlay,
+  onPause,
+  onEnded,
+  onNextEpisode,
+  hasNextEpisode,
+}) => {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const hlsRef = useRef<Hls | null>(null);
+  const progressHoverRef = useRef<HTMLDivElement>(null);
+
+  // Stream mirror selection
+  const [currentStreamIndex, setCurrentStreamIndex] = useState(0);
+  const activeStreamUrl = streamUrls[currentStreamIndex] || streamUrls[0];
+
+  // Playback state
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [buffered, setBuffered] = useState(0);
+  const [volume, setVolume] = useState(1);
+  const [isMuted, setIsMuted] = useState(false);
+  const [playbackSpeed, setPlaybackSpeed] = useState(1);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isLoading, setIsLoading] = useState(true);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  // Quality levels
+  const [qualities, setQualities] = useState<Array<{ height: number; level: number }>>([]);
+  const [currentQuality, setCurrentQuality] = useState<number>(-1); // -1 is Auto
+
+  // Controls overlay visibility
+  const [showControls, setShowControls] = useState(true);
+  const hideControlsTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Menu toggles
+  const [showSettingsMenu, setShowSettingsMenu] = useState(false);
+  const [showServerMenu, setShowServerMenu] = useState(false);
+  const [showSubtitlesMenu, setShowSubtitlesMenu] = useState(false);
+  const [selectedSubtitle, setSelectedSubtitle] = useState<number>(-1);
+  const [subtitleSearch, setSubtitleSearch] = useState('');
+
+  // Subtitle cue parsing & active caption state
+  const [cues, setCues] = useState<SubtitleCue[]>([]);
+  const cuesRef = useRef<SubtitleCue[]>([]);
+  cuesRef.current = cues;
+  const [activeCaption, setActiveCaption] = useState<string | null>(null);
+  const [trackBlobUrl, setTrackBlobUrl] = useState<string | null>(null);
+
+  // Auto-select first English subtitle when available
+  useEffect(() => {
+    if (subtitles && subtitles.length > 0 && selectedSubtitle === -1) {
+      const engIdx = subtitles.findIndex((s) => s.label?.toLowerCase().includes('english'));
+      if (engIdx >= 0) {
+        setSelectedSubtitle(engIdx);
+      }
+    }
+  }, [subtitles]);
+
+  // Load and parse subtitle tracks whenever selection changes
+  useEffect(() => {
+    let isCancelled = false;
+
+    if (selectedSubtitle < 0 || !subtitles || !subtitles[selectedSubtitle]) {
+      setCues([]);
+      setActiveCaption(null);
+      if (trackBlobUrl) {
+        URL.revokeObjectURL(trackBlobUrl);
+        setTrackBlobUrl(null);
+      }
+      return;
+    }
+
+    const sub = subtitles[selectedSubtitle];
+    const subUrl = sub.url || sub.file;
+    if (!subUrl) return;
+
+    fetchSubtitleContent(subUrl).then((rawText) => {
+      if (isCancelled || !rawText) return;
+
+      const parsed = parseSubtitles(rawText);
+      setCues(parsed);
+
+      try {
+        const vttBlobUrl = convertToWebVttBlobUrl(rawText);
+        setTrackBlobUrl(vttBlobUrl);
+      } catch (err) {
+        console.warn('[Subtitles] Failed to build WebVTT blob:', err);
+      }
+
+      // Check current time immediately
+      if (videoRef.current) {
+        const t = videoRef.current.currentTime;
+        const match = parsed.find((c) => t >= c.start && t <= c.end);
+        setActiveCaption(match ? match.text : null);
+      }
+    });
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [selectedSubtitle, subtitles]);
+
+  // Sync HTML5 video text tracks display
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    for (let i = 0; i < video.textTracks.length; i++) {
+      video.textTracks[i].mode = 'hidden';
+    }
+  }, [trackBlobUrl, selectedSubtitle]);
+
+  // Double-tap and keyboard seek visual indicators with automatic fade-out
+  const [seekFeedback, setSeekFeedback] = useState<{ side: 'left' | 'right'; id: number } | null>(null);
+  const seekTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const triggerSeekFeedback = useCallback((side: 'left' | 'right') => {
+    if (seekTimerRef.current) clearTimeout(seekTimerRef.current);
+    setSeekFeedback({ side, id: Date.now() });
+    seekTimerRef.current = setTimeout(() => {
+      setSeekFeedback(null);
+    }, 650);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (seekTimerRef.current) clearTimeout(seekTimerRef.current);
+    };
+  }, []);
+
+  // Formatted time string
+  const formatTime = (secs: number) => {
+    if (isNaN(secs) || secs < 0) return '00:00';
+    const h = Math.floor(secs / 3600);
+    const m = Math.floor((secs % 3600) / 60);
+    const s = Math.floor(secs % 60);
+    const mm = m < 10 ? `0${m}` : `${m}`;
+    const ss = s < 10 ? `0${s}` : `${s}`;
+    if (h > 0) {
+      return `${h}:${mm}:${ss}`;
+    }
+    return `${mm}:${ss}`;
+  };
+
+  // Reset controls timer
+  const triggerControls = useCallback(() => {
+    setShowControls(true);
+    if (hideControlsTimer.current) clearTimeout(hideControlsTimer.current);
+    hideControlsTimer.current = setTimeout(() => {
+      if (videoRef.current && !videoRef.current.paused) {
+        setShowControls(false);
+        setShowSettingsMenu(false);
+        setShowServerMenu(false);
+        setShowSubtitlesMenu(false);
+      }
+    }, 2800);
+  }, []);
+
+  const initialTimeRef = useRef(initialTime);
+
+  // Initialize Hls.js
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !activeStreamUrl) return;
+
+    setIsLoading(true);
+    setErrorMessage(null);
+
+    if (hlsRef.current) {
+      hlsRef.current.destroy();
+      hlsRef.current = null;
+    }
+
+    if (Hls.isSupported()) {
+      const hls = new Hls({
+        enableWorker: true,
+        lowLatencyMode: false,
+        backBufferLength: 60,
+        fragLoadingMaxRetry: 4,
+        manifestLoadingMaxRetry: 4,
+        levelLoadingMaxRetry: 4,
+        xhrSetup: (xhr) => {
+          xhr.withCredentials = false;
+        },
+      });
+      hlsRef.current = hls;
+
+      hls.loadSource(activeStreamUrl);
+      hls.attachMedia(video);
+
+      hls.on(Hls.Events.MANIFEST_PARSED, (_event, data) => {
+        setIsLoading(false);
+        const mappedQualities = data.levels.map((lvl, index) => ({
+          height: lvl.height,
+          level: index,
+        }));
+        // Remove duplicates and sort descending
+        const uniqueQualities = mappedQualities
+          .filter((v, i, a) => a.findIndex((t) => t.height === v.height) === i)
+          .sort((a, b) => b.height - a.height);
+        setQualities(uniqueQualities);
+
+        if (initialTimeRef.current > 5) {
+          video.currentTime = initialTimeRef.current;
+          initialTimeRef.current = 0;
+        }
+
+        const playPromise = video.play();
+        if (playPromise !== undefined) {
+          playPromise
+            .then(() => {
+              setIsPlaying(true);
+              setIsLoading(false);
+            })
+            .catch((err) => {
+              console.log('[Player] Autoplay unmuted was restricted, waiting for user click:', err.message);
+              setIsPlaying(false);
+              setIsLoading(false);
+            });
+        }
+      });
+
+      hls.on(Hls.Events.FRAG_BUFFERED, () => {
+        setIsLoading(false);
+      });
+
+      hls.on(Hls.Events.LEVEL_SWITCHED, (_event, data) => {
+        setCurrentQuality(data.level);
+      });
+
+      hls.on(Hls.Events.ERROR, (_event, data) => {
+        console.warn('[HLS Error]', data.details, data.fatal ? '(FATAL)' : '');
+        if (data.fatal) {
+          switch (data.type) {
+            case Hls.ErrorTypes.NETWORK_ERROR:
+              console.warn('[HLS] Network error encountered, attempting recovery');
+              hls.startLoad();
+              break;
+            case Hls.ErrorTypes.MEDIA_ERROR:
+              console.warn('[HLS] Media error encountered, attempting recovery');
+              hls.recoverMediaError();
+              break;
+            default:
+              console.error('[HLS] Fatal unrecoverable error:', data);
+              hls.destroy();
+              if (streamUrls.length > currentStreamIndex + 1) {
+                console.info('[HLS] Automatically switching to next stream server');
+                setCurrentStreamIndex((prev) => prev + 1);
+              } else {
+                setErrorMessage('Playback error. Please try selecting another server.');
+              }
+              break;
+          }
+        }
+      });
+    } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+      // Native HLS (Safari/macOS fallback)
+      video.src = activeStreamUrl;
+      if (initialTimeRef.current > 5) {
+        video.currentTime = initialTimeRef.current;
+        initialTimeRef.current = 0;
+      }
+      video.play().catch(() => setIsPlaying(false));
+    } else {
+      setErrorMessage('HLS playback is not supported in this browser.');
+    }
+
+    return () => {
+      if (hlsRef.current) {
+        hlsRef.current.destroy();
+        hlsRef.current = null;
+      }
+    };
+  }, [activeStreamUrl, streamUrls, currentStreamIndex]);
+
+  // Video event handlers
+  const handleTimeUpdate = () => {
+    const video = videoRef.current;
+    if (!video) return;
+    if (isLoading && video.currentTime > 0) {
+      setIsLoading(false);
+    }
+    const cur = video.currentTime;
+    setCurrentTime(cur);
+    setDuration(video.duration || 0);
+
+    // Sync active caption from parsed cues
+    if (cuesRef.current.length > 0) {
+      const match = cuesRef.current.find((c) => cur >= c.start && cur <= c.end);
+      setActiveCaption(match ? match.text : null);
+    } else {
+      setActiveCaption(null);
+    }
+
+    if (video.buffered.length > 0) {
+      for (let i = video.buffered.length - 1; i >= 0; i--) {
+        if (video.buffered.start(i) <= cur) {
+          setBuffered(video.buffered.end(i));
+          break;
+        }
+      }
+    }
+
+    onTimeUpdate?.(cur, video.duration || 0);
+  };
+
+  const togglePlay = () => {
+    const video = videoRef.current;
+    if (!video) return;
+    if (video.paused) {
+      video.play();
+      setIsPlaying(true);
+      onPlay?.();
+    } else {
+      video.pause();
+      setIsPlaying(false);
+      onPause?.();
+    }
+    triggerControls();
+  };
+
+  const seek = (seconds: number) => {
+    const video = videoRef.current;
+    if (!video) return;
+    const nextTime = Math.max(0, Math.min(video.duration || 0, video.currentTime + seconds));
+    video.currentTime = nextTime;
+    triggerControls();
+  };
+
+  const setProgressPercent = (percent: number) => {
+    const video = videoRef.current;
+    if (!video || !video.duration) return;
+    video.currentTime = percent * video.duration;
+    triggerControls();
+  };
+
+  const toggleMute = () => {
+    const video = videoRef.current;
+    if (!video) return;
+    const next = !isMuted;
+    video.muted = next;
+    setIsMuted(next);
+    triggerControls();
+  };
+
+  const changeVolume = (val: number) => {
+    const video = videoRef.current;
+    if (!video) return;
+    const clamped = Math.max(0, Math.min(1, val));
+    video.volume = clamped;
+    setVolume(clamped);
+    if (clamped === 0) {
+      setIsMuted(true);
+      video.muted = true;
+    } else if (isMuted) {
+      setIsMuted(false);
+      video.muted = false;
+    }
+    triggerControls();
+  };
+
+  const toggleFullscreen = () => {
+    const container = containerRef.current;
+    if (!container) return;
+    if (!document.fullscreenElement) {
+      container.requestFullscreen().catch(() => {});
+      setIsFullscreen(true);
+    } else {
+      document.exitFullscreen().catch(() => {});
+      setIsFullscreen(false);
+    }
+    triggerControls();
+  };
+
+  // Keyboard Shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      // Don't intercept if user is typing in an input
+      if (['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement)?.tagName)) return;
+
+      switch (e.key.toLowerCase()) {
+        case ' ':
+        case 'k':
+          e.preventDefault();
+          togglePlay();
+          break;
+        case 'arrowleft':
+        case 'j':
+          e.preventDefault();
+          seek(-10);
+          triggerSeekFeedback('left');
+          break;
+        case 'arrowright':
+        case 'l':
+          e.preventDefault();
+          seek(10);
+          triggerSeekFeedback('right');
+          break;
+        case 'arrowup':
+          e.preventDefault();
+          changeVolume(volume + 0.05);
+          break;
+        case 'arrowdown':
+          e.preventDefault();
+          changeVolume(volume - 0.05);
+          break;
+        case 'f':
+          e.preventDefault();
+          toggleFullscreen();
+          break;
+        case 'm':
+          e.preventDefault();
+          toggleMute();
+          break;
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [volume, isMuted, isPlaying]);
+
+  // Double-click to seek left / right, single click center to play/pause
+  const handleVideoClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement).closest('.player-controls')) return;
+
+    if (e.detail === 2) {
+      const rect = containerRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const x = e.clientX - rect.left;
+      if (x < rect.width * 0.35) {
+        seek(-10);
+        triggerSeekFeedback('left');
+      } else if (x > rect.width * 0.65) {
+        seek(10);
+        triggerSeekFeedback('right');
+      } else {
+        toggleFullscreen();
+      }
+    } else if (e.detail === 1) {
+      togglePlay();
+    }
+  };
+
+  const progressPercent = duration > 0 ? (currentTime / duration) * 100 : 0;
+  const bufferPercent = duration > 0 ? (buffered / duration) * 100 : 0;
+
+  return (
+    <div
+      ref={containerRef}
+      onMouseMove={triggerControls}
+      onClick={handleVideoClick}
+      style={{
+        width: '100%',
+        height: '100%',
+        backgroundColor: '#000',
+        position: 'relative',
+        overflow: 'hidden',
+        cursor: showControls ? 'default' : 'none',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        userSelect: 'none',
+      }}
+    >
+      {/* ── VIDEO TAG ── */}
+      <video
+        ref={videoRef}
+        onTimeUpdate={handleTimeUpdate}
+        onPlay={() => {
+          setIsPlaying(true);
+          onPlay?.();
+        }}
+        onPause={() => {
+          setIsPlaying(false);
+          onPause?.();
+        }}
+        onEnded={() => {
+          setIsPlaying(false);
+          onEnded?.();
+        }}
+        onWaiting={() => setIsLoading(true)}
+        onPlaying={() => setIsLoading(false)}
+        onCanPlay={() => setIsLoading(false)}
+        onLoadedData={() => setIsLoading(false)}
+        playsInline
+        crossOrigin="anonymous"
+        style={{
+          width: '100%',
+          height: '100%',
+          objectFit: 'contain',
+        }}
+      >
+        {trackBlobUrl && (
+          <track
+            key={trackBlobUrl}
+            src={trackBlobUrl}
+            kind="subtitles"
+            srcLang={subtitles[selectedSubtitle]?.lang || 'en'}
+            label={subtitles[selectedSubtitle]?.label || 'Subtitles'}
+            default
+          />
+        )}
+      </video>
+
+      {/* ── CUSTOM CAPTION / SUBTITLE OVERLAY ── */}
+      <div
+        style={{
+          position: 'absolute',
+          bottom: showControls ? '104px' : '44px',
+          left: 0,
+          right: 0,
+          display: 'flex',
+          justifyContent: 'center',
+          alignItems: 'center',
+          pointerEvents: 'none',
+          zIndex: 14,
+          transition: 'bottom 0.22s cubic-bezier(0.4, 0, 0.2, 1)',
+        }}
+      >
+        <AnimatePresence>
+          {activeCaption && (
+            <motion.div
+              initial={{ opacity: 0, y: 4 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 4 }}
+              transition={{ duration: 0.12 }}
+              style={{
+                maxWidth: '85%',
+                textAlign: 'center',
+              }}
+            >
+              <div
+                style={{
+                  display: 'inline-block',
+                  background: 'rgba(0, 0, 0, 0.82)',
+                  color: '#ffffff',
+                  fontSize: '1.24rem',
+                  fontWeight: 600,
+                  lineHeight: 1.42,
+                  padding: '6px 14px',
+                  borderRadius: '7px',
+                  textShadow: '0 2px 4px rgba(0, 0, 0, 0.95)',
+                  whiteSpace: 'pre-line',
+                  boxShadow: '0 4px 14px rgba(0, 0, 0, 0.55)',
+                }}
+                dangerouslySetInnerHTML={{ __html: sanitizeSubtitleHtml(activeCaption) }}
+              />
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
+
+      {/* ── SUBTITLES / CAPTIONS CUE STYLING ── */}
+      <style>{`
+        video::cue {
+          background-color: rgba(0, 0, 0, 0.78) !important;
+          color: #ffffff !important;
+          font-size: 1.18rem !important;
+          font-weight: 600 !important;
+          line-height: 1.4 !important;
+          text-shadow: 0 2px 4px rgba(0, 0, 0, 0.95) !important;
+          border-radius: 6px !important;
+          padding: 4px 10px !important;
+        }
+      `}</style>
+
+      {/* ── LOADING SPINNER ── */}
+      <AnimatePresence>
+        {isLoading && !errorMessage && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            style={{
+              position: 'absolute',
+              inset: 0,
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 12,
+              background: 'rgba(0,0,0,0.4)',
+              zIndex: 15,
+              pointerEvents: 'none',
+            }}
+          >
+            <Loader2 className="animate-spin" size={48} color="var(--accent, #8b5cf6)" />
+            <span style={{ fontSize: 13, color: 'rgba(255,255,255,0.7)', fontWeight: 500 }}>
+              Buffering stream…
+            </span>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* ── ERROR DISPLAY ── */}
+      {errorMessage && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            position: 'absolute',
+            inset: 0,
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 16,
+            background: 'rgba(10,10,15,0.92)',
+            zIndex: 25,
+            padding: 24,
+            textAlign: 'center',
+          }}
+        >
+          <AlertTriangle size={48} color="#ef4444" />
+          <div style={{ color: '#fff', fontSize: 18, fontWeight: 700 }}>Stream Unreachable</div>
+          <div style={{ color: 'rgba(255,255,255,0.6)', fontSize: 14, maxWidth: 400 }}>
+            {errorMessage}
+          </div>
+          <div style={{ display: 'flex', gap: 12 }}>
+            <button
+              onClick={() => {
+                setErrorMessage(null);
+                setCurrentStreamIndex((prev) => (prev + 1) % Math.max(1, streamUrls.length));
+              }}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                background: 'var(--accent, #8b5cf6)',
+                color: '#fff',
+                border: 'none',
+                borderRadius: 20,
+                padding: '10px 20px',
+                fontSize: 14,
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              <RefreshCw size={15} /> Switch Mirror / Retry
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ── DOUBLE TAP / KEYBOARD SEEK FEEDBACK INDICATOR ── */}
+      <AnimatePresence>
+        {seekFeedback && (
+          <motion.div
+            key={seekFeedback.id}
+            initial={{ opacity: 0, scale: 0.65 }}
+            animate={{ opacity: 1, scale: 1 }}
+            exit={{ opacity: 0, scale: 0.8 }}
+            transition={{ duration: 0.2 }}
+            style={{
+              position: 'absolute',
+              top: '42%',
+              left: seekFeedback.side === 'left' ? '18%' : undefined,
+              right: seekFeedback.side === 'right' ? '18%' : undefined,
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 4,
+              width: 76,
+              height: 76,
+              borderRadius: '50%',
+              background: 'rgba(0, 0, 0, 0.72)',
+              border: '1px solid rgba(255, 255, 255, 0.18)',
+              backdropFilter: 'blur(8px)',
+              boxShadow: '0 8px 24px rgba(0, 0, 0, 0.6)',
+              color: '#fff',
+              zIndex: 20,
+              pointerEvents: 'none',
+            }}
+          >
+            {seekFeedback.side === 'left' ? <RotateCcw size={28} /> : <RotateCw size={28} />}
+            <span style={{ fontSize: 12, fontWeight: 700 }}>
+              {seekFeedback.side === 'left' ? '-10s' : '+10s'}
+            </span>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* ── OVERLAY CONTROLS ── */}
+      <AnimatePresence>
+        {showControls && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.2 }}
+            className="player-controls"
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              position: 'absolute',
+              inset: 0,
+              display: 'flex',
+              flexDirection: 'column',
+              justifyContent: 'space-between',
+              background:
+                'linear-gradient(to bottom, rgba(0,0,0,0.7) 0%, rgba(0,0,0,0) 25%, rgba(0,0,0,0) 65%, rgba(0,0,0,0.85) 100%)',
+              padding: isFullscreen ? '24px 28px' : '52px 28px 24px 28px',
+              zIndex: 10,
+              pointerEvents: 'auto',
+            }}
+          >
+            {/* Top Bar (Back Button, Title, Server Mirrors & Header Right Controls) */}
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                width: '100%',
+                paddingTop: isFullscreen ? 4 : 8,
+                WebkitAppRegion: 'no-drag',
+              } as any}
+            >
+              {/* Left: Back button + Title */}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+                {onBack && (
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onBack();
+                    }}
+                    title="Back"
+                    aria-label="Back"
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 8,
+                      background: 'rgba(255,255,255,0.12)',
+                      border: '1px solid rgba(255,255,255,0.2)',
+                      padding: '8px 16px',
+                      borderRadius: 20,
+                      color: '#fff',
+                      cursor: 'pointer',
+                      fontSize: 14,
+                      fontWeight: 500,
+                      backdropFilter: 'blur(8px)',
+                      transition: 'all 0.15s ease',
+                    }}
+                    onMouseEnter={(e) => {
+                      e.currentTarget.style.background = 'rgba(255,255,255,0.22)';
+                      e.currentTarget.style.transform = 'scale(1.03)';
+                    }}
+                    onMouseLeave={(e) => {
+                      e.currentTarget.style.background = 'rgba(255,255,255,0.12)';
+                      e.currentTarget.style.transform = 'scale(1)';
+                    }}
+                  >
+                    <ArrowLeft size={18} />
+                    <span>Back</span>
+                  </button>
+                )}
+                <div style={{ color: '#fff', fontSize: 16, fontWeight: 600, textShadow: '0 2px 4px rgba(0,0,0,0.7)' }}>
+                  {title}
+                </div>
+              </div>
+
+              {/* Right: Server selector pill + Header Right controls */}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                {streamUrls.length > 1 && (
+                  <div style={{ position: 'relative' }}>
+                    <button
+                      onClick={() => {
+                        setShowServerMenu((v) => !v);
+                        setShowSettingsMenu(false);
+                        setShowSubtitlesMenu(false);
+                      }}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        background: 'rgba(255,255,255,0.12)',
+                        border: '1px solid rgba(255,255,255,0.2)',
+                        padding: '8px 16px',
+                        borderRadius: 20,
+                        color: '#fff',
+                        fontSize: 14,
+                        fontWeight: 500,
+                        cursor: 'pointer',
+                        backdropFilter: 'blur(8px)',
+                      }}
+                    >
+                      <Layers size={14} /> Mirror {currentStreamIndex + 1}
+                    </button>
+
+                    <AnimatePresence>
+                      {showServerMenu && (
+                        <motion.div
+                          initial={{ opacity: 0, y: -6 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={{ opacity: 0, y: -6 }}
+                          style={{
+                            position: 'absolute',
+                            top: 44,
+                            right: 0,
+                            background: 'rgba(18,18,24,0.98)',
+                            border: '1px solid rgba(255,255,255,0.15)',
+                            borderRadius: 12,
+                            padding: 6,
+                            minWidth: 140,
+                            zIndex: 50,
+                            boxShadow: '0 8px 24px rgba(0,0,0,0.6)',
+                          }}
+                        >
+                          {streamUrls.map((_, idx) => (
+                            <button
+                              key={idx}
+                              onClick={() => {
+                                setCurrentStreamIndex(idx);
+                                setShowServerMenu(false);
+                              }}
+                              style={{
+                                display: 'block',
+                                width: '100%',
+                                padding: '8px 12px',
+                                textAlign: 'left',
+                                background: currentStreamIndex === idx ? 'rgba(139,92,246,0.2)' : 'transparent',
+                                color: currentStreamIndex === idx ? 'var(--accent, #8b5cf6)' : '#fff',
+                                border: 'none',
+                                borderRadius: 6,
+                                fontSize: 13,
+                                fontWeight: currentStreamIndex === idx ? 600 : 400,
+                                cursor: 'pointer',
+                              }}
+                            >
+                              Mirror {idx + 1} {currentStreamIndex === idx ? '✓' : ''}
+                            </button>
+                          ))}
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
+                  </div>
+                )}
+
+                {headerRight}
+              </div>
+            </div>
+
+            {/* Bottom Bar: Timeline + Controls */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {/* Timeline Scrubber */}
+              <div
+                ref={progressHoverRef}
+                onClick={(e) => {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const clickPercent = (e.clientX - rect.left) / rect.width;
+                  setProgressPercent(clickPercent);
+                }}
+                style={{
+                  width: '100%',
+                  height: 6,
+                  backgroundColor: 'rgba(255,255,255,0.2)',
+                  borderRadius: 4,
+                  cursor: 'pointer',
+                  position: 'relative',
+                  transition: 'height 0.15s ease',
+                }}
+                onMouseEnter={(e) => {
+                  e.currentTarget.style.height = '10px';
+                }}
+                onMouseLeave={(e) => {
+                  e.currentTarget.style.height = '6px';
+                }}
+              >
+                {/* Buffered Bar */}
+                <div
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    bottom: 0,
+                    left: 0,
+                    width: `${bufferPercent}%`,
+                    backgroundColor: 'rgba(255,255,255,0.35)',
+                    borderRadius: 4,
+                  }}
+                />
+                {/* Current Playback Progress */}
+                <div
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    bottom: 0,
+                    left: 0,
+                    width: `${progressPercent}%`,
+                    backgroundColor: 'var(--accent, #8b5cf6)',
+                    borderRadius: 4,
+                  }}
+                />
+                {/* Scrubber Knob */}
+                <div
+                  style={{
+                    position: 'absolute',
+                    top: '50%',
+                    left: `${progressPercent}%`,
+                    transform: 'translate(-50%, -50%)',
+                    width: 14,
+                    height: 14,
+                    borderRadius: '50%',
+                    backgroundColor: '#fff',
+                    boxShadow: '0 1px 4px rgba(0,0,0,0.6)',
+                  }}
+                />
+              </div>
+
+              {/* Control Buttons Row */}
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                {/* Left controls: Play, Skip, Volume, Time */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+                  <button
+                    onClick={togglePlay}
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      color: '#fff',
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                    }}
+                  >
+                    {isPlaying ? <Pause size={24} /> : <Play size={24} />}
+                  </button>
+
+                  <button
+                    onClick={() => seek(-10)}
+                    title="Rewind 10s (J)"
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      color: 'rgba(255,255,255,0.85)',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <RotateCcw size={20} />
+                  </button>
+
+                  <button
+                    onClick={() => seek(10)}
+                    title="Forward 10s (L)"
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      color: 'rgba(255,255,255,0.85)',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <RotateCw size={20} />
+                  </button>
+
+                  {/* Volume group */}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <button
+                      onClick={toggleMute}
+                      style={{
+                        background: 'none',
+                        border: 'none',
+                        color: 'rgba(255,255,255,0.85)',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {isMuted || volume === 0 ? <VolumeX size={20} /> : <Volume2 size={20} />}
+                    </button>
+                    <input
+                      type="range"
+                      min="0"
+                      max="1"
+                      step="0.02"
+                      value={isMuted ? 0 : volume}
+                      onChange={(e) => changeVolume(parseFloat(e.target.value))}
+                      style={{
+                        width: 70,
+                        cursor: 'pointer',
+                        accentColor: 'var(--accent, #8b5cf6)',
+                      }}
+                    />
+                  </div>
+
+                  {/* Time display */}
+                  <div style={{ color: '#fff', fontSize: 13, fontWeight: 500 }}>
+                    <span>{formatTime(currentTime)}</span>
+                    <span style={{ margin: '0 4px', opacity: 0.5 }}>/</span>
+                    <span style={{ opacity: 0.8 }}>{formatTime(duration)}</span>
+                  </div>
+                </div>
+
+                {/* Right controls: Next Episode, Quality/Speed settings, Fullscreen */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+                  {hasNextEpisode && onNextEpisode && (
+                    <button
+                      onClick={onNextEpisode}
+                      style={{
+                        background: 'rgba(255,255,255,0.12)',
+                        border: '1px solid rgba(255,255,255,0.2)',
+                        borderRadius: 16,
+                        padding: '6px 14px',
+                        color: '#fff',
+                        fontSize: 13,
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 6,
+                      }}
+                    >
+                      Next Ep ➔
+                    </button>
+                  )}
+
+                  {/* Subtitles (CC) Button & Menu */}
+                  {subtitles && subtitles.length > 0 && (
+                    <div style={{ position: 'relative' }}>
+                      <button
+                        onClick={() => {
+                          setShowSubtitlesMenu((v) => !v);
+                          setShowSettingsMenu(false);
+                          setShowServerMenu(false);
+                        }}
+                        title="Subtitles / Closed Captions"
+                        style={{
+                          background: selectedSubtitle >= 0 ? 'rgba(139,92,246,0.3)' : 'none',
+                          border: selectedSubtitle >= 0 ? '1px solid var(--accent, #8b5cf6)' : 'none',
+                          borderRadius: 6,
+                          padding: '3px 6px',
+                          color: selectedSubtitle >= 0 ? 'var(--accent, #8b5cf6)' : 'rgba(255,255,255,0.85)',
+                          cursor: 'pointer',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          transition: 'all 0.15s ease',
+                        }}
+                      >
+                        <Subtitles size={20} />
+                      </button>
+
+                      <AnimatePresence>
+                        {showSubtitlesMenu && (
+                          <motion.div
+                            initial={{ opacity: 0, y: 8 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            exit={{ opacity: 0, y: 8 }}
+                            style={{
+                              position: 'absolute',
+                              bottom: 40,
+                              right: 0,
+                              background: 'rgba(18,18,24,0.98)',
+                              border: '1px solid rgba(255,255,255,0.15)',
+                              borderRadius: 12,
+                              padding: 12,
+                              minWidth: 230,
+                              zIndex: 50,
+                              boxShadow: '0 8px 24px rgba(0,0,0,0.6)',
+                            }}
+                          >
+                            <div
+                              style={{
+                                fontSize: 11,
+                                fontWeight: 700,
+                                color: 'rgba(255,255,255,0.4)',
+                                marginBottom: 8,
+                                letterSpacing: '0.05em',
+                              }}
+                            >
+                              SUBTITLES ({subtitles.length})
+                            </div>
+
+                            {/* Quick Search for 6+ languages */}
+                            {subtitles.length > 6 && (
+                              <input
+                                type="text"
+                                placeholder="Search language..."
+                                value={subtitleSearch}
+                                onChange={(e) => setSubtitleSearch(e.target.value)}
+                                onClick={(e) => e.stopPropagation()}
+                                style={{
+                                  width: '100%',
+                                  padding: '6px 10px',
+                                  fontSize: 12,
+                                  borderRadius: 6,
+                                  border: '1px solid rgba(255,255,255,0.15)',
+                                  background: 'rgba(255,255,255,0.06)',
+                                  color: '#fff',
+                                  marginBottom: 8,
+                                  outline: 'none',
+                                }}
+                              />
+                            )}
+
+                            <div style={{ maxHeight: 220, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 2 }}>
+                              {/* Off option */}
+                              <button
+                                onClick={() => {
+                                  setSelectedSubtitle(-1);
+                                  setShowSubtitlesMenu(false);
+                                }}
+                                style={{
+                                  padding: '7px 10px',
+                                  fontSize: 12,
+                                  textAlign: 'left',
+                                  borderRadius: 6,
+                                  border: 'none',
+                                  background: selectedSubtitle === -1 ? 'rgba(139,92,246,0.2)' : 'transparent',
+                                  color: selectedSubtitle === -1 ? 'var(--accent, #8b5cf6)' : '#fff',
+                                  cursor: 'pointer',
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'space-between',
+                                }}
+                              >
+                                <span>Off</span>
+                                {selectedSubtitle === -1 && <Check size={14} />}
+                              </button>
+
+                              {/* Track options */}
+                              {subtitles
+                                .map((sub, idx) => ({ sub, idx }))
+                                .filter(
+                                  ({ sub }) =>
+                                    !subtitleSearch ||
+                                    (sub.label || '').toLowerCase().includes(subtitleSearch.toLowerCase())
+                                )
+                                .map(({ sub, idx }) => (
+                                  <button
+                                    key={sub.url || idx}
+                                    onClick={() => {
+                                      setSelectedSubtitle(idx);
+                                      setShowSubtitlesMenu(false);
+                                    }}
+                                    style={{
+                                      padding: '7px 10px',
+                                      fontSize: 12,
+                                      textAlign: 'left',
+                                      borderRadius: 6,
+                                      border: 'none',
+                                      background: selectedSubtitle === idx ? 'rgba(139,92,246,0.2)' : 'transparent',
+                                      color: selectedSubtitle === idx ? 'var(--accent, #8b5cf6)' : '#fff',
+                                      cursor: 'pointer',
+                                      display: 'flex',
+                                      alignItems: 'center',
+                                      justifyContent: 'space-between',
+                                    }}
+                                  >
+                                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 170 }}>
+                                      {sub.label || `Track ${idx + 1}`}
+                                    </span>
+                                    {selectedSubtitle === idx && <Check size={14} />}
+                                  </button>
+                                ))}
+                            </div>
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
+                    </div>
+                  )}
+
+                  {/* Settings dropdown (Speed & Quality) */}
+                  <div style={{ position: 'relative' }}>
+                    <button
+                      onClick={() => {
+                        setShowSettingsMenu((v) => !v);
+                        setShowServerMenu(false);
+                        setShowSubtitlesMenu(false);
+                      }}
+                      title="Settings"
+                      style={{
+                        background: 'none',
+                        border: 'none',
+                        color: 'rgba(255,255,255,0.85)',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <Settings size={20} />
+                    </button>
+
+                    <AnimatePresence>
+                      {showSettingsMenu && (
+                        <motion.div
+                          initial={{ opacity: 0, y: 8 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={{ opacity: 0, y: 8 }}
+                          style={{
+                            position: 'absolute',
+                            bottom: 40,
+                            right: 0,
+                            background: 'rgba(18,18,24,0.98)',
+                            border: '1px solid rgba(255,255,255,0.15)',
+                            borderRadius: 12,
+                            padding: 12,
+                            minWidth: 180,
+                            zIndex: 50,
+                            boxShadow: '0 8px 24px rgba(0,0,0,0.6)',
+                          }}
+                        >
+                          {/* Speed Header */}
+                          <div style={{ fontSize: 11, fontWeight: 700, color: 'rgba(255,255,255,0.4)', marginBottom: 6 }}>
+                            SPEED
+                          </div>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 12 }}>
+                            {SPEED_OPTIONS.map((spd) => (
+                              <button
+                                key={spd}
+                                onClick={() => {
+                                  if (videoRef.current) {
+                                    videoRef.current.playbackRate = spd;
+                                    setPlaybackSpeed(spd);
+                                  }
+                                }}
+                                style={{
+                                  padding: '4px 8px',
+                                  fontSize: 12,
+                                  borderRadius: 6,
+                                  border: 'none',
+                                  background: playbackSpeed === spd ? 'var(--accent, #8b5cf6)' : 'rgba(255,255,255,0.08)',
+                                  color: '#fff',
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                {spd}x
+                              </button>
+                            ))}
+                          </div>
+
+                          {/* Quality Header */}
+                          {qualities.length > 0 && (
+                            <>
+                              <div style={{ fontSize: 11, fontWeight: 700, color: 'rgba(255,255,255,0.4)', marginBottom: 6 }}>
+                                QUALITY
+                              </div>
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                                <button
+                                  onClick={() => {
+                                    if (hlsRef.current) hlsRef.current.currentLevel = -1;
+                                    setCurrentQuality(-1);
+                                    setShowSettingsMenu(false);
+                                  }}
+                                  style={{
+                                    padding: '6px 8px',
+                                    fontSize: 12,
+                                    textAlign: 'left',
+                                    borderRadius: 6,
+                                    border: 'none',
+                                    background: currentQuality === -1 ? 'rgba(139,92,246,0.2)' : 'transparent',
+                                    color: currentQuality === -1 ? 'var(--accent, #8b5cf6)' : '#fff',
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  Auto {currentQuality === -1 ? '✓' : ''}
+                                </button>
+                                {qualities.map((q) => (
+                                  <button
+                                    key={q.height}
+                                    onClick={() => {
+                                      if (hlsRef.current) hlsRef.current.currentLevel = q.level;
+                                      setCurrentQuality(q.level);
+                                      setShowSettingsMenu(false);
+                                    }}
+                                    style={{
+                                      padding: '6px 8px',
+                                      fontSize: 12,
+                                      textAlign: 'left',
+                                      borderRadius: 6,
+                                      border: 'none',
+                                      background: currentQuality === q.level ? 'rgba(139,92,246,0.2)' : 'transparent',
+                                      color: currentQuality === q.level ? 'var(--accent, #8b5cf6)' : '#fff',
+                                      cursor: 'pointer',
+                                    }}
+                                  >
+                                    {q.height}p {currentQuality === q.level ? '✓' : ''}
+                                  </button>
+                                ))}
+                              </div>
+                            </>
+                          )}
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
+                  </div>
+
+                  {/* Fullscreen Button */}
+                  <button
+                    onClick={toggleFullscreen}
+                    title="Fullscreen (F)"
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      color: 'rgba(255,255,255,0.85)',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {isFullscreen ? <Minimize size={20} /> : <Maximize size={20} />}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+};

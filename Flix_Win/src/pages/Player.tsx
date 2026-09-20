@@ -1,6 +1,6 @@
 import { AnimatePresence, motion } from 'framer-motion';
-import { ArrowLeft, ChevronDown, MonitorSmartphone, Server, SkipForward, Tv2, Users, LogOut } from 'lucide-react';
-import React, { useEffect, useRef, useState } from 'react';
+import { ArrowLeft, ChevronDown, MonitorSmartphone, Server, SkipForward, Tv2, Users, LogOut, Loader2, AlertTriangle, RefreshCw } from 'lucide-react';
+import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { fetchMovieDetails } from '../api/tmdb';
 import { buildEmbedUrl } from '../constants/providers';
@@ -8,6 +8,8 @@ import { useProviderStore } from '../store/providerStore';
 import { useContinuityStore } from '../store/continuityStore';
 import { useWatchPartyStore } from '../store/watchPartyStore';
 import { useHistoryStore } from '../store/historyStore';
+import { fetchVaPlayerStream } from '../api/vaplayerApi';
+import { CustomVideoPlayer } from '../components/player/CustomVideoPlayer';
 
 const PILL: React.CSSProperties = {
   display: 'flex', alignItems: 'center', gap: 8,
@@ -103,6 +105,46 @@ export function Player() {
 
   const [movieTitle, setMovieTitle] = useState('');
   const [posterPath, setPosterPath] = useState('');
+
+  // ─── VaPlayer Stream Extraction State ───
+  const [vaplayerStreams, setVaplayerStreams] = useState<string[]>([]);
+  const [vaplayerSubtitles, setVaplayerSubtitles] = useState<Array<{ label?: string; lang?: string; file?: string; url?: string }>>([]);
+  const [vaplayerLoading, setVaplayerLoading] = useState(true);
+  const [vaplayerError, setVaplayerError] = useState<string | null>(null);
+
+  const loadVaPlayerStream = useCallback(async () => {
+    if (!id || selectedProviderId !== 'vaplayer') return;
+    setVaplayerStreams([]);
+    setVaplayerSubtitles([]);
+    setVaplayerLoading(true);
+    setVaplayerError(null);
+
+    try {
+      const res = await fetchVaPlayerStream({
+        tmdbId: Number(id),
+        type: mediaType,
+        season,
+        episode,
+      });
+
+      if (res.success && res.streamUrls && res.streamUrls.length > 0) {
+        setVaplayerStreams(res.streamUrls);
+        setVaplayerSubtitles(res.subtitles || []);
+      } else {
+        setVaplayerError(res.error || 'Failed to extract stream for this title.');
+      }
+    } catch (e: any) {
+      setVaplayerError(e.message || 'Stream extraction error');
+    } finally {
+      setVaplayerLoading(false);
+    }
+  }, [id, mediaType, season, episode, selectedProviderId]);
+
+  useEffect(() => {
+    if (selectedProviderId === 'vaplayer') {
+      loadVaPlayerStream();
+    }
+  }, [loadVaPlayerStream, selectedProviderId]);
 
   // Live playback position captured from the embedded player's postMessage
   // events. Seeded with the transferred progress so a takeover chain
@@ -403,7 +445,137 @@ export function Player() {
     setShowEpisodes(false);
   };
 
-  const closeAll = () => { setShowProviders(false); setShowSeasons(false); setShowEpisodes(false); };
+  const isCustomPlayerActive =
+    selectedProviderId === 'vaplayer' &&
+    vaplayerStreams.length > 0 &&
+    vaplayerStreams[0] !== 'FALLBACK_IFRAME';
+
+  const headerRightContent = (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 10, WebkitAppRegion: 'no-drag' } as any}>
+      {/* Season picker (TV only) */}
+      {mediaType === 'tv' && (
+        <div style={{ position: 'relative' }}>
+          <button style={PILL} onClick={() => { setShowSeasons(v => !v); setShowEpisodes(false); setShowProviders(false); }}>
+            <Tv2 size={16} /> Season {season} <ChevronDown size={14} />
+          </button>
+          <AnimatePresence>
+            {showSeasons && (
+              <motion.div
+                initial={{ opacity: 0, y: -8, scale: 0.97 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: -8, scale: 0.97 }}
+                transition={{ duration: 0.15 }}
+                style={DROPDOWN}
+              >
+                {Array.from({ length: totalSeasons }, (_, i) => i + 1).map(s => (
+                  <button
+                    key={s}
+                    style={ITEM(s === season)}
+                    onClick={() => gotoEpisode(s, 1)}
+                  >
+                    Season {s}
+                  </button>
+                ))}
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
+      )}
+
+      {/* Episode picker (TV only) */}
+      {mediaType === 'tv' && (
+        <div style={{ position: 'relative' }}>
+          <button style={PILL} onClick={() => { setShowEpisodes(v => !v); setShowSeasons(false); setShowProviders(false); }}>
+            Episode {episode} <ChevronDown size={14} />
+          </button>
+          <AnimatePresence>
+            {showEpisodes && (
+              <motion.div
+                initial={{ opacity: 0, y: -8, scale: 0.97 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: -8, scale: 0.97 }}
+                transition={{ duration: 0.15 }}
+                style={DROPDOWN}
+              >
+                {Array.from({ length: episodeCount }, (_, i) => i + 1).map(ep => (
+                  <button
+                    key={ep}
+                    style={ITEM(ep === episode)}
+                    onClick={() => gotoEpisode(season, ep)}
+                  >
+                    Episode {ep}
+                  </button>
+                ))}
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
+      )}
+
+      {/* Watch Party Button */}
+      <div style={{ position: 'relative' }}>
+        {isWPActive ? (
+          <button 
+            style={{ ...PILL, backgroundColor: 'rgba(255,59,48,0.15)', color: '#FF3B30', borderColor: 'transparent' }} 
+            onClick={() => wpStore.leaveRoom()}
+          >
+            <LogOut size={16} /> Leave {wpStore.roomId}
+          </button>
+        ) : (
+          <button 
+            style={{ ...PILL, backgroundColor: 'var(--accent)', color: 'white', borderColor: 'transparent' }}
+            onClick={async () => {
+              await wpStore.createRoom({
+                tmdbId: Number(id), mediaType, season, episode, server: selectedProviderId, timestamp: progressRef.current
+              });
+            }}
+          >
+            <Users size={16} /> Create Room
+          </button>
+        )}
+      </div>
+
+      {/* Server switcher */}
+      <div style={{ position: 'relative' }}>
+        <button style={PILL} onClick={() => { setShowProviders(v => !v); setShowSeasons(false); setShowEpisodes(false); }}>
+          <Server size={16} /> Server: {provider.name}
+        </button>
+        <AnimatePresence>
+          {showProviders && (
+            <motion.div
+              initial={{ opacity: 0, y: -8, scale: 0.97 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -8, scale: 0.97 }}
+              transition={{ duration: 0.15 }}
+              style={DROPDOWN}
+            >
+              {providers.map(p => (
+                <button
+                  key={p.id}
+                  style={ITEM(p.id === selectedProviderId)}
+                  onClick={() => {
+                    selectProvider(p.id);
+                    setShowProviders(false);
+                    if (isWPActive && wpStore.isHost) {
+                      wpStore.updateRoomState({ server: p.id });
+                    }
+                  }}
+                >
+                  {p.icon ? `${p.icon} ` : ''}{p.name}
+                </button>
+              ))}
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
+    </div>
+  );
+
+  const closeAll = () => {
+    setShowProviders(false);
+    setShowSeasons(false);
+    setShowEpisodes(false);
+  };
 
   return (
     <motion.div
@@ -412,161 +584,170 @@ export function Player() {
       style={{ width: '100%', height: '100vh', backgroundColor: 'black', position: 'relative' }}
       onClick={closeAll}
     >
-      <div className="titlebar-drag-region" />
-
-      {/* ── Top bar ── */}
       <div
+        className="titlebar-drag-region"
         style={{
-          position: 'absolute', top: 40, left: 0, right: 0,
-          padding: '16px 24px', zIndex: 10,
-          background: 'linear-gradient(to bottom, rgba(0,0,0,0.85), transparent)',
-          display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+          background: 'transparent',
+          height: 32,
+          pointerEvents: isCustomPlayerActive ? 'none' : 'auto',
         }}
-        onClick={e => e.stopPropagation()}
-      >
-        {/* Left: back + current info */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
-          <button
-            onClick={() => navigate(-1)}
-            style={{ background: 'transparent', border: 'none', color: 'white', cursor: 'pointer', WebkitAppRegion: 'no-drag' } as any}
-          >
-            <ArrowLeft size={32} />
-          </button>
-          <span style={{ fontSize: 17, fontWeight: 500 }}>
-            {mediaType === 'tv' ? `S${season}:E${episode}` : ''} — {provider.name}
-          </span>
-        </div>
+      />
 
-        {/* Right: Season/Episode pickers + Server switcher */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, WebkitAppRegion: 'no-drag' } as any}>
-
-          {/* Season picker (TV only) */}
-          {mediaType === 'tv' && (
-            <div style={{ position: 'relative' }}>
-              <button style={PILL} onClick={() => { setShowSeasons(v => !v); setShowEpisodes(false); setShowProviders(false); }}>
-                <Tv2 size={16} /> Season {season} <ChevronDown size={14} />
-              </button>
-              <AnimatePresence>
-                {showSeasons && (
-                  <motion.div
-                    initial={{ opacity: 0, y: -8, scale: 0.97 }}
-                    animate={{ opacity: 1, y: 0, scale: 1 }}
-                    exit={{ opacity: 0, y: -8, scale: 0.97 }}
-                    transition={{ duration: 0.15 }}
-                    style={DROPDOWN}
-                  >
-                    {Array.from({ length: totalSeasons }, (_, i) => i + 1).map(s => (
-                      <button
-                        key={s}
-                        style={ITEM(s === season)}
-                        onClick={() => gotoEpisode(s, 1)}
-                      >
-                        Season {s}
-                      </button>
-                    ))}
-                  </motion.div>
-                )}
-              </AnimatePresence>
-            </div>
-          )}
-
-          {/* Episode picker (TV only) */}
-          {mediaType === 'tv' && (
-            <div style={{ position: 'relative' }}>
-              <button style={PILL} onClick={() => { setShowEpisodes(v => !v); setShowSeasons(false); setShowProviders(false); }}>
-                Episode {episode} <ChevronDown size={14} />
-              </button>
-              <AnimatePresence>
-                {showEpisodes && (
-                  <motion.div
-                    initial={{ opacity: 0, y: -8, scale: 0.97 }}
-                    animate={{ opacity: 1, y: 0, scale: 1 }}
-                    exit={{ opacity: 0, y: -8, scale: 0.97 }}
-                    transition={{ duration: 0.15 }}
-                    style={DROPDOWN}
-                  >
-                    {Array.from({ length: episodeCount }, (_, i) => i + 1).map(ep => (
-                      <button
-                        key={ep}
-                        style={ITEM(ep === episode)}
-                        onClick={() => gotoEpisode(season, ep)}
-                      >
-                        Episode {ep}
-                      </button>
-                    ))}
-                  </motion.div>
-                )}
-              </AnimatePresence>
-            </div>
-          )}
-
-          {/* Watch Party Button */}
-          <div style={{ position: 'relative' }}>
-            {isWPActive ? (
-              <button 
-                style={{ ...PILL, backgroundColor: 'rgba(255,59,48,0.15)', color: '#FF3B30', borderColor: 'transparent' }} 
-                onClick={() => wpStore.leaveRoom()}
-              >
-                <LogOut size={16} /> Leave {wpStore.roomId}
-              </button>
-            ) : (
-              <button 
-                style={{ ...PILL, backgroundColor: 'var(--accent)', color: 'white', borderColor: 'transparent' }}
-                onClick={async () => {
-                  await wpStore.createRoom({
-                    tmdbId: Number(id), mediaType, season, episode, server: selectedProviderId, timestamp: progressRef.current
-                  });
-                }}
-              >
-                <Users size={16} /> Create Room
-              </button>
-            )}
-          </div>
-
-          {/* Server switcher */}
-          <div style={{ position: 'relative' }}>
-            <button style={PILL} onClick={() => { setShowProviders(v => !v); setShowSeasons(false); setShowEpisodes(false); }}>
-              <Server size={16} /> Server: {provider.name}
+      {/* ── Top bar (rendered for iFrames or during extraction) ── */}
+      {!isCustomPlayerActive && (
+        <div
+          style={{
+            position: 'absolute', top: 40, left: 0, right: 0,
+            padding: '16px 24px', zIndex: 20,
+            background: 'linear-gradient(to bottom, rgba(0,0,0,0.85), transparent)',
+            display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+          }}
+          onClick={e => e.stopPropagation()}
+        >
+          {/* Left: back + current info */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
+            <button
+              onClick={() => navigate(-1)}
+              style={{ background: 'transparent', border: 'none', color: 'white', cursor: 'pointer', WebkitAppRegion: 'no-drag' } as any}
+            >
+              <ArrowLeft size={32} />
             </button>
-            <AnimatePresence>
-              {showProviders && (
-                <motion.div
-                  initial={{ opacity: 0, y: -8, scale: 0.97 }}
-                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={{ opacity: 0, y: -8, scale: 0.97 }}
-                  transition={{ duration: 0.15 }}
-                  style={DROPDOWN}
-                >
-                  {providers.map(p => (
-                    <button
-                      key={p.id}
-                      style={ITEM(p.id === selectedProviderId)}
-                      onClick={() => {
-                        selectProvider(p.id);
-                        setShowProviders(false);
-                        if (isWPActive && wpStore.isHost) {
-                          wpStore.updateRoomState({ server: p.id });
-                        }
-                      }}
-                    >
-                      {p.icon ? `${p.icon} ` : ''}{p.name}
-                    </button>
-                  ))}
-                </motion.div>
-              )}
-            </AnimatePresence>
+            <span style={{ fontSize: 17, fontWeight: 500 }}>
+              {mediaType === 'tv' ? `S${season}:E${episode}` : ''} — {provider.name}
+            </span>
           </div>
-        </div>
-      </div>
 
-      {/* Gate the iframe on takeover — unmounting it stops video/audio */}
+          {headerRightContent}
+        </div>
+      )}
+
+      {/* In-app Player for VaPlayer vs. iFrame fallback for other providers */}
       {!playbackTakenOver && (
-        <iframe
-          key={url}
-          src={url}
-          style={{ width: '100%', height: '100%', border: 'none' }}
-          allowFullScreen
-        />
+        selectedProviderId === 'vaplayer' && vaplayerStreams[0] !== 'FALLBACK_IFRAME' ? (
+          vaplayerLoading || (vaplayerStreams.length === 0 && !vaplayerError) ? (
+            <div
+              style={{
+                width: '100%',
+                height: '100%',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 14,
+                backgroundColor: '#000',
+              }}
+            >
+              <Loader2 className="animate-spin" size={44} color="var(--accent, #8b5cf6)" />
+              <span style={{ color: 'rgba(255,255,255,0.7)', fontSize: 14, fontWeight: 500 }}>
+                Extracting stream from VaPlayer…
+              </span>
+            </div>
+          ) : vaplayerStreams.length > 0 ? (
+            <CustomVideoPlayer
+              key={`vaplayer-${id}-${mediaType}-${season}-${episode}`}
+              streamUrls={vaplayerStreams}
+              title={`${movieTitle}${mediaType === 'tv' ? ` — S${season}:E${episode}` : ''}`}
+              subtitles={vaplayerSubtitles}
+              onBack={() => navigate(-1)}
+              headerRight={headerRightContent}
+              initialTime={resumeProgress > 5 ? resumeProgress : progressRef.current}
+              hasNextEpisode={hasNextEpisode}
+              onNextEpisode={gotoNextEpisode}
+              onTimeUpdate={(cur, dur) => {
+                progressRef.current = Math.floor(cur);
+                durationRef.current = Math.floor(dur);
+                if (isWPActive && wpStore.isHost) {
+                  if (!wpStore.isPlaying || Math.abs(wpStore.timestamp - cur) > 5) {
+                    wpStore.updateRoomState({ timestamp: cur, isPlaying: true });
+                  }
+                }
+              }}
+              onPlay={() => {
+                if (isWPActive && wpStore.isHost) {
+                  wpStore.updateRoomState({ timestamp: progressRef.current, isPlaying: true });
+                }
+              }}
+              onPause={() => {
+                if (isWPActive && wpStore.isHost) {
+                  wpStore.updateRoomState({ timestamp: progressRef.current, isPlaying: false });
+                }
+              }}
+              onEnded={() => {
+                if (mediaType === 'tv' && hasNextEpisode) {
+                  gotoNextEpisode();
+                }
+              }}
+            />
+          ) : (
+            <div
+              style={{
+                width: '100%',
+                height: '100%',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 16,
+                backgroundColor: '#000',
+                padding: 24,
+                textAlign: 'center',
+              }}
+            >
+              <AlertTriangle size={48} color="#ef4444" />
+              <div style={{ fontSize: 16, color: '#fff', fontWeight: 600 }}>
+                {vaplayerError || 'Could not load VaPlayer stream'}
+              </div>
+              <div style={{ display: 'flex', gap: 12 }}>
+                <button
+                  onClick={() => loadVaPlayerStream()}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    background: 'var(--accent, #8b5cf6)',
+                    color: '#fff',
+                    border: 'none',
+                    borderRadius: 20,
+                    padding: '10px 20px',
+                    fontSize: 14,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <RefreshCw size={15} /> Retry Extraction
+                </button>
+                <button
+                  onClick={() => {
+                    setVaplayerStreams(['FALLBACK_IFRAME']);
+                  }}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    background: 'rgba(255,255,255,0.12)',
+                    color: '#fff',
+                    border: '1px solid rgba(255,255,255,0.2)',
+                    borderRadius: 20,
+                    padding: '10px 20px',
+                    fontSize: 14,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Use Webview / iFrame
+                </button>
+              </div>
+            </div>
+          )
+        ) : (
+          /* All other providers: Render existing iframe fallback */
+          <iframe
+            key={url}
+            src={url}
+            style={{ width: '100%', height: '100%', border: 'none' }}
+            allowFullScreen
+          />
+        )
       )}
 
       {/* ── Superseded overlay — another device took over playback (Bug A) ── */}

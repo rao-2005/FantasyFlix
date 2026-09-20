@@ -35,9 +35,17 @@ const updatesAPI = {
   },
 }
 
+const vaplayerAPI = {
+  extractStream: (params: { tmdbId: number; type: 'movie' | 'tv'; season?: number; episode?: number }) =>
+    ipcRenderer.invoke('vaplayer:get-stream', params),
+  fetchSubtitle: (url: string) =>
+    ipcRenderer.invoke('vaplayer:fetch-subtitle', url),
+}
+
 ;(window as any).electronAPI = {
   ...((window as any).electronAPI || {}),
   updates: updatesAPI,
+  vaplayer: vaplayerAPI,
 }
 ;(window as any).updaterBridge = updatesAPI
 
