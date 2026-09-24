@@ -1,7 +1,7 @@
 {
   "name": "flix-win",
   "private": true,
-  "version": "1.0.24",
+  "version": "1.0.25",
   "description": "FantasyFlix Desktop",
   "author": "rao-2005",
   "main": "dist-electron/main.js",

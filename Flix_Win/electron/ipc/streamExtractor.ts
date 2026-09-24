@@ -43,6 +43,9 @@ function decryptVidRockCiphertext(ciphertext: string): string {
 const activeStreamHosts = new Set<string>([
   'sub.wyzie.io',
   'dl.opensubtitles.org',
+  'subs5.strem.io',
+  'opensubtitles-v3.strem.io',
+  'subs.strem.io',
   'vaplayer.ru',
   'streamdata.vaplayer.ru',
   'nextgencloudfabric.com',
@@ -97,8 +100,74 @@ async function getImdbId(tmdbId: number, type: 'movie' | 'tv'): Promise<string |
   return undefined;
 }
 
+const SUBTITLE_LANGUAGE_MAP: Record<string, string> = {
+  pob: 'Portuguese (BR)',
+  por: 'Portuguese',
+  zho: 'Chinese (Simplified)',
+  zht: 'Chinese (Traditional)',
+  fre: 'French',
+  fra: 'French',
+  ger: 'German',
+  deu: 'German',
+  gre: 'Greek',
+  ell: 'Greek',
+  cze: 'Czech',
+  ces: 'Czech',
+  baq: 'Basque',
+  eus: 'Basque',
+  per: 'Persian',
+  fas: 'Persian',
+  may: 'Malay',
+  msa: 'Malay',
+  rum: 'Romanian',
+  ron: 'Romanian',
+  chi: 'Chinese',
+  ice: 'Icelandic',
+  isl: 'Icelandic',
+  arm: 'Armenian',
+  hye: 'Armenian',
+  geo: 'Georgian',
+  kat: 'Georgian',
+  dut: 'Dutch',
+  nld: 'Dutch',
+  slo: 'Slovak',
+  slk: 'Slovak',
+  alb: 'Albanian',
+  sqi: 'Albanian',
+  mac: 'Macedonian',
+  mkd: 'Macedonian',
+  bos: 'Bosnian',
+  glg: 'Galician',
+  tgl: 'Tagalog',
+  fil: 'Filipino',
+  mal: 'Malayalam',
+  tam: 'Tamil',
+  tel: 'Telugu',
+  kan: 'Kannada',
+  hin: 'Hindi',
+  ben: 'Bengali',
+};
+
+let intlDisplayNames: Intl.DisplayNames | null = null;
+try {
+  intlDisplayNames = new Intl.DisplayNames(['en'], { type: 'language' });
+} catch {}
+
+function resolveSubtitleLanguage(code?: string): string {
+  if (!code) return 'Unknown';
+  const c = code.toLowerCase().trim();
+  if (SUBTITLE_LANGUAGE_MAP[c]) return SUBTITLE_LANGUAGE_MAP[c];
+  if (intlDisplayNames) {
+    try {
+      const name = intlDisplayNames.of(c);
+      if (name && name.toLowerCase() !== c) return name;
+    } catch {}
+  }
+  return code.toUpperCase();
+}
+
 /**
- * Fetch comprehensive multilingual subtitles via OpenSubtitles and Wyzie WebVTT converter
+ * Fetch comprehensive multilingual subtitles via OpenSubtitles v3 (direct UTF-8 delivery)
  */
 async function fetchSubtitlesForTitle(params: {
   tmdbId: number;
@@ -135,49 +204,98 @@ async function fetchSubtitlesForTitle(params: {
     imdbId = await getImdbId(params.tmdbId, params.type);
   }
 
-  const cleanImdb = imdbId?.replace(/^tt/, '');
-  if (cleanImdb) {
-    try {
-      const osUrl =
-        params.type === 'tv'
-          ? `https://rest.opensubtitles.org/search/episode-${params.episode || 1}/imdbid-${cleanImdb}/season-${params.season || 1}`
-          : `https://rest.opensubtitles.org/search/imdbid-${cleanImdb}`;
+  if (imdbId) {
+    const fullImdb = imdbId.startsWith('tt') ? imdbId : `tt${imdbId}`;
+    const cleanImdb = fullImdb.replace(/^tt/, '');
 
-      log.info(`[Subtitles] Fetching OpenSubtitles from: ${osUrl}`);
-      const osRes = await axios.get(osUrl, {
+    // Primary: OpenSubtitles v3 via Stremio CDN (direct UTF-8, no auth/rate-limit blocks)
+    try {
+      const stremioType = params.type === 'tv' ? 'series' : 'movie';
+      const stremioId =
+        params.type === 'tv'
+          ? `${fullImdb}:${params.season || 1}:${params.episode || 1}`
+          : fullImdb;
+      const stremioUrl = `https://opensubtitles-v3.strem.io/subtitles/${stremioType}/${stremioId}.json`;
+
+      log.info(`[Subtitles] Fetching OpenSubtitles from Stremio CDN: ${stremioUrl}`);
+      const osRes = await axios.get(stremioUrl, {
         headers: {
-          'X-User-Agent': 'trailers.to-UA',
+          'User-Agent': CHROME_UA,
           Accept: 'application/json',
         },
-        timeout: 5000,
+        timeout: 6000,
       });
 
-      if (Array.isArray(osRes.data) && osRes.data.length > 0) {
-        for (const item of osRes.data) {
-          const link = item.SubDownloadLink;
-          if (!link) continue;
-          const m = link.match(/\/vrf-([a-f0-9]+)\/(?:filead|file)\/(\d+)/i);
-          if (!m) continue;
-
-          const langName = item.LanguageName || item.SubLanguageID || 'Unknown';
-          const isCC = item.SubHearingImpaired === '1' || item.SubHearingImpaired === 1;
+      const list = osRes.data?.subtitles;
+      if (Array.isArray(list) && list.length > 0) {
+        for (const item of list) {
+          if (!item.url) continue;
+          const langCode = item.lang || 'en';
+          const langName = resolveSubtitleLanguage(langCode);
+          const fileName = item.subtitleFileName || item.movieReleaseName || '';
+          const isCC = /[-._( ](HI|SDH|CC)[-._) ]/i.test(fileName) || Boolean(item.hi);
           const label = `${langName}${isCC ? ' (CC)' : ''}`;
-          const key = `${label}-${item.SubLanguageID}`;
+          const key = `${label}-${langCode}`;
 
           if (seen.has(key)) continue;
           seen.add(key);
 
           result.push({
             label,
-            lang: item.ISO639 || item.SubLanguageID || 'en',
-            url: `https://sub.wyzie.io/c/${m[1]}/id/${m[2]}?format=vtt&encoding=UTF-8`,
+            lang: langCode,
+            url: item.url,
           });
         }
       }
-      log.info(`[Subtitles] Successfully extracted ${result.length} subtitle tracks`);
     } catch (err: any) {
-      log.warn('[Subtitles] OpenSubtitles fetch error:', err.message);
+      log.warn('[Subtitles] OpenSubtitles Stremio CDN fetch error:', err.message);
     }
+
+    // Secondary fallback: Legacy OpenSubtitles REST API (with Stremio proxy download link)
+    if (result.length === 0) {
+      try {
+        const osUrl =
+          params.type === 'tv'
+            ? `https://rest.opensubtitles.org/search/episode-${params.episode || 1}/imdbid-${cleanImdb}/season-${params.season || 1}`
+            : `https://rest.opensubtitles.org/search/imdbid-${cleanImdb}`;
+
+        log.info(`[Subtitles] Trying legacy OpenSubtitles fallback: ${osUrl}`);
+        const osRes = await axios.get(osUrl, {
+          headers: {
+            'X-User-Agent': 'trailers.to-UA',
+            Accept: 'application/json',
+          },
+          timeout: 5000,
+        });
+
+        if (Array.isArray(osRes.data) && osRes.data.length > 0) {
+          for (const item of osRes.data) {
+            const link = item.SubDownloadLink;
+            if (!link) continue;
+            const m = link.match(/\/vrf-([a-f0-9]+)\/(?:filead|file)\/(\d+)/i);
+            if (!m) continue;
+
+            const langName = item.LanguageName || item.SubLanguageID || 'Unknown';
+            const isCC = item.SubHearingImpaired === '1' || item.SubHearingImpaired === 1;
+            const label = `${langName}${isCC ? ' (CC)' : ''}`;
+            const key = `${label}-${item.SubLanguageID}`;
+
+            if (seen.has(key)) continue;
+            seen.add(key);
+
+            result.push({
+              label,
+              lang: item.ISO639 || item.SubLanguageID || 'en',
+              url: `https://subs5.strem.io/en/download/subencoding-stremio-utf8/src-api/file/${m[2]}`,
+            });
+          }
+        }
+      } catch (err: any) {
+        log.warn('[Subtitles] Legacy OpenSubtitles fetch error:', err.message);
+      }
+    }
+
+    log.info(`[Subtitles] Successfully extracted ${result.length} subtitle tracks`);
   }
 
   // Sort English first, then alphabetical by label
@@ -471,6 +589,7 @@ export function setupStreamExtractorIPC() {
         host.includes('celestialdreamer') ||
         host.includes('bright67.online') ||
         host.includes('hakunaymatata.com') ||
+        host.includes('strem.io') ||
         activeStreamHosts.has(host) ||
         pathname.includes('/pl/') ||
         pathname.includes('/content/') ||
@@ -832,8 +951,23 @@ export function setupStreamExtractorIPC() {
   // Universal Subtitle fetcher
   const handleFetchSubtitle = async (url: string) => {
     try {
-      log.info(`[StreamExtractor] Fetching subtitle from ${url}`);
-      const res = await axios.get(url, {
+      let targetUrl = url;
+
+      // Automatically upgrade/redirect old broken Wyzie or OpenSubtitles URLs:
+      const wyzieMatch = url.match(/sub\.wyzie\.io\/c\/[^/]+\/id\/(\d+)/i);
+      if (wyzieMatch) {
+        targetUrl = `https://subs5.strem.io/en/download/subencoding-stremio-utf8/src-api/file/${wyzieMatch[1]}`;
+        log.info(`[StreamExtractor] Rewrote Wyzie URL to Stremio proxy: ${targetUrl}`);
+      }
+
+      const osMatch = url.match(/dl\.opensubtitles\.org\/[^/]+\/download\/[^/]+\/filead\/(\d+)/i);
+      if (osMatch) {
+        targetUrl = `https://subs5.strem.io/en/download/subencoding-stremio-utf8/src-api/file/${osMatch[1]}`;
+        log.info(`[StreamExtractor] Rewrote OpenSubtitles URL to Stremio proxy: ${targetUrl}`);
+      }
+
+      log.info(`[StreamExtractor] Fetching subtitle from ${targetUrl}`);
+      const res = await axios.get(targetUrl, {
         headers: {
           'User-Agent': CHROME_UA,
           Accept: 'text/vtt, text/plain, */*',
