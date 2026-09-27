@@ -192,14 +192,25 @@ function isSupported(): boolean {
   // A dev build has no app-update.yml and Squirrel/NSIS would both refuse it.
   // FF_FORCE_UPDATE_TEST=1 lets the check flow be exercised from `npm run dev`.
   if (!app.isPackaged && process.env.FF_FORCE_UPDATE_TEST !== '1') return false;
-  return process.platform === 'win32' || process.platform === 'darwin';
+  return process.platform === 'win32' || process.platform === 'darwin' || process.platform === 'linux';
 }
 
 function computeInstallMode(): { mode: 'auto' | 'manual'; reason: string | null } {
-  if (process.platform !== 'darwin') return { mode: 'auto', reason: null };
-
-  const { ok, reason } = mac.canSelfUpdate();
-  return ok ? { mode: 'auto', reason: null } : { mode: 'manual', reason };
+  if (process.platform === 'darwin') {
+    const { ok, reason } = mac.canSelfUpdate();
+    return ok ? { mode: 'auto', reason: null } : { mode: 'manual', reason };
+  }
+  if (process.platform === 'linux') {
+    const isAppImage = !!process.env.APPIMAGE;
+    if (!isAppImage) {
+      return {
+        mode: 'manual',
+        reason: 'Auto-update is supported on AppImage. For deb/tar packages, please download the latest release.',
+      };
+    }
+    return { mode: 'auto', reason: null };
+  }
+  return { mode: 'auto', reason: null };
 }
 
 // ─── Windows: electron-updater ───────────────────────────────────────────────
@@ -222,11 +233,14 @@ async function getUpdater(): Promise<any> {
   updater.on('update-available', (info: any) => {
     const version = String(info?.version ?? '');
     stagedVersion = null;
+    const { mode, reason } = computeInstallMode();
     patch({
       status: 'available',
       latestVersion: version,
       releaseNotes: typeof info?.releaseNotes === 'string' ? info.releaseNotes : null,
       releaseUrl: `https://github.com/${OWNER}/${REPO}/releases/tag/v${version}`,
+      installMode: mode,
+      manualReason: reason,
       error: null,
       progress: null,
     });
@@ -408,7 +422,7 @@ export async function checkForUpdates(): Promise<UpdateState> {
   patch({ status: 'checking', error: null });
 
   try {
-    if (process.platform === 'win32') {
+    if (process.platform === 'win32' || process.platform === 'linux') {
       const updater = await getUpdater();
       await updater.checkForUpdates();
       if (state.status === 'checking') {
@@ -450,7 +464,7 @@ export async function downloadAvailableUpdate(): Promise<UpdateState> {
   }
 
   try {
-    if (process.platform === 'win32') {
+    if (process.platform === 'win32' || process.platform === 'linux') {
       const updater = await getUpdater();
       await updater.downloadUpdate();
     } else if (process.platform === 'darwin') {
@@ -474,9 +488,9 @@ export async function downloadAvailableUpdate(): Promise<UpdateState> {
  * because that one must not call app.quit() from inside before-quit.
  */
 function installUpdate(relaunch: boolean): boolean {
-  if (process.platform === 'win32') {
+  if (process.platform === 'win32' || process.platform === 'linux') {
     if (!euUpdater) return false;
-    if (!euUpdater.installerPath) {
+    if (process.platform === 'win32' && !euUpdater.installerPath) {
       log.warn('[Updater] No downloaded installer available — cannot install');
       return false;
     }

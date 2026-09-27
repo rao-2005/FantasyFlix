@@ -1,9 +1,13 @@
 {
   "name": "flix-win",
   "private": true,
-  "version": "1.0.25",
+  "version": "1.0.26",
   "description": "FantasyFlix Desktop",
-  "author": "rao-2005",
+  "homepage": "https://github.com/rao-2005/fantasyflix",
+  "author": {
+    "name": "rao-2005",
+    "email": "contact@fantasyflix.app"
+  },
   "main": "dist-electron/main.js",
   "scripts": {
     "dev": "vite",
@@ -13,6 +17,8 @@
     "build:win:publish": "vite build && electron-builder --win --x64 --publish always",
     "build:mac": "vite build && electron-builder --mac",
     "build:mac:publish": "vite build && electron-builder --mac --publish always",
+    "build:linux": "vite build && electron-builder --linux",
+    "build:linux:publish": "vite build && electron-builder --linux --publish always",
     "preview": "vite preview"
   },
   "dependencies": {
@@ -87,13 +93,15 @@
         {
           "target": "dmg",
           "arch": [
-            "arm64"
+            "arm64",
+            "x64"
           ]
         },
         {
           "target": "zip",
           "arch": [
-            "arm64"
+            "arm64",
+            "x64"
           ]
         }
       ],
@@ -102,6 +110,30 @@
     "dmg": {
       "title": "FantasyFlix ${version}",
       "backgroundColor": "#000000"
+    },
+    "linux": {
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        },
+        {
+          "target": "tar.gz",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ],
+      "category": "AudioVideo",
+      "executableName": "fantasyflix",
+      "maintainer": "FantasyFlix <contact@fantasyflix.app>",
+      "artifactName": "FantasyFlix-${version}-linux-${arch}.${ext}",
+      "synopsis": "FantasyFlix Desktop",
+      "description": "Stream movies and TV shows with real-time watch party and custom video player."
     },
     "publish": [
       {

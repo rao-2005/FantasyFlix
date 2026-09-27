@@ -19,13 +19,28 @@ import { setupStreamExtractorIPC } from './ipc/streamExtractor'
 app.commandLine.appendSwitch('enable-gpu-rasterization')
 app.commandLine.appendSwitch('enable-zero-copy')
 app.commandLine.appendSwitch('enable-hardware-overlays', 'single-fullscreen,single-on-top,underlay')
-// Windows-native hardware video decode (D3D11) — replaces Linux-only VaapiVideoDecoder
-app.commandLine.appendSwitch('enable-features', [
-  'D3D11VideoDecoder',           // Windows hardware video decode via D3D11
-  'D3D11NV12VideoSampling',      // NV12 format support (H.264/H.265)
-  'UseSkiaRenderer',             // Skia GPU renderer instead of software
-  'PlatformHEVCDecoderSupport',  // Hardware HEVC/H.265 decode support
-].join(','))
+// Platform-specific hardware video decoding features
+if (process.platform === 'win32') {
+  app.commandLine.appendSwitch('enable-features', [
+    'D3D11VideoDecoder',           // Windows hardware video decode via D3D11
+    'D3D11NV12VideoSampling',      // NV12 format support (H.264/H.265)
+    'UseSkiaRenderer',             // Skia GPU renderer instead of software
+    'PlatformHEVCDecoderSupport',  // Hardware HEVC/H.265 decode support
+  ].join(','))
+} else if (process.platform === 'linux') {
+  app.commandLine.appendSwitch('enable-features', [
+    'VaapiVideoDecoder',           // Linux hardware video decode via VA-API
+    'VaapiIgnoreDriverChecks',     // Allow VA-API on various Linux GPU drivers
+    'CanvasOopRasterization',      // Out-of-process rasterization
+    'UseSkiaRenderer',             // Skia GPU renderer
+    'PlatformHEVCDecoderSupport',  // Hardware HEVC decode support
+  ].join(','))
+} else {
+  app.commandLine.appendSwitch('enable-features', [
+    'UseSkiaRenderer',
+    'PlatformHEVCDecoderSupport',
+  ].join(','))
+}
 app.commandLine.appendSwitch('ignore-gpu-blocklist')        // override blocklist
 app.commandLine.appendSwitch('enable-accelerated-video-decode')  // explicit hardware decode
 // NOTE: deliberately NOT disabling the frame-rate limit or renderer
@@ -85,14 +100,19 @@ function createWindow() {
     minWidth: 900,
     minHeight: 560,
     title: 'FantasyFlix',
-    titleBarStyle: 'hidden',
-    // On Windows: restore native close/min/max buttons with dark theme colors
-    // On macOS: titleBarOverlay is ignored; traffic lights appear automatically
-    titleBarOverlay: process.platform === 'win32' ? {
-      color: '#000000',
-      symbolColor: '#ffffff',
-      height: 40,
-    } : false,
+    autoHideMenuBar: true,
+    ...(process.platform !== 'linux' ? {
+      titleBarStyle: 'hidden' as const,
+      // On Windows: restore native close/min/max buttons with dark theme colors
+      // On macOS: titleBarOverlay is ignored; traffic lights appear automatically
+      titleBarOverlay: process.platform === 'win32' ? {
+        color: '#000000',
+        symbolColor: '#ffffff',
+        height: 40,
+      } : false,
+    } : {
+      frame: true,
+    }),
     backgroundColor: '#000000',
     show: false,
     webPreferences: {
