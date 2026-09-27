@@ -534,6 +534,36 @@ export function Player() {
     streamUrls.length > 0 &&
     !isExtracting;
 
+  // Close header menus (season, episode, provider) on Escape key
+  useEffect(() => {
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (showSeasons || showEpisodes || showProviders) {
+          e.preventDefault();
+          e.stopPropagation();
+          setShowSeasons(false);
+          setShowEpisodes(false);
+          setShowProviders(false);
+        }
+      }
+    };
+    window.addEventListener('keydown', handleEscape, true);
+    return () => window.removeEventListener('keydown', handleEscape, true);
+  }, [showSeasons, showEpisodes, showProviders]);
+
+  // Close header menus when clicking outside
+  useEffect(() => {
+    const handleClickOutside = () => {
+      setShowSeasons(false);
+      setShowEpisodes(false);
+      setShowProviders(false);
+    };
+    if (showSeasons || showEpisodes || showProviders) {
+      window.addEventListener('click', handleClickOutside);
+      return () => window.removeEventListener('click', handleClickOutside);
+    }
+  }, [showSeasons, showEpisodes, showProviders]);
+
   const headerRightContent = (
     <div
       style={{ display: 'flex', alignItems: 'center', gap: 10, WebkitAppRegion: 'no-drag' } as any}
@@ -839,6 +869,12 @@ export function Player() {
               subtitles={subtitles}
               onBack={handleBack}
               headerRight={headerRightContent}
+              isExternalMenuOpen={showSeasons || showEpisodes || showProviders}
+              onCloseExternalMenus={() => {
+                setShowSeasons(false);
+                setShowEpisodes(false);
+                setShowProviders(false);
+              }}
               initialTime={(isWPActive && !wpStore.isHost && wpStore.timestamp > 0) ? wpStore.timestamp : (resumeProgress > 5 ? resumeProgress : progressRef.current)}
               autoPlay={isWPActive && !wpStore.isHost ? (wpStore.isPlaying ?? false) : true}
               targetIsPlaying={isWPActive && !wpStore.isHost ? wpStore.isPlaying : undefined}

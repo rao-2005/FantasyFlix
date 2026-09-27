@@ -121,6 +121,8 @@ export interface CustomVideoPlayerProps {
   onMirrorChange?: (index: number) => void;
   onSeek?: (time: number) => void;
   autoPlay?: boolean;
+  isExternalMenuOpen?: boolean;
+  onCloseExternalMenus?: () => void;
 }
 
 const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2];
@@ -160,6 +162,8 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   onMirrorChange,
   onSeek,
   autoPlay = true,
+  isExternalMenuOpen = false,
+  onCloseExternalMenus,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -306,6 +310,12 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   const [expandedSetting, setExpandedSetting] = useState<'quality' | 'subtitleSize' | 'subtitleTiming' | 'speed' | null>(null);
   const [selectedSubtitle, setSelectedSubtitle] = useState<number>(-1);
   const [subtitleSearch, setSubtitleSearch] = useState('');
+
+  // Track if any menu is open (subtitles, settings, server mirror, season, episode, etc.)
+  const isInternalMenuOpen = showSettingsMenu || showSubtitlesMenu || showServerMenu;
+  const isAnyMenuOpen = isInternalMenuOpen || Boolean(isExternalMenuOpen);
+  const isAnyMenuOpenRef = useRef(false);
+  isAnyMenuOpenRef.current = isAnyMenuOpen;
 
   // Subtitle cue parsing & active caption state
   const [cues, setCues] = useState<SubtitleCue[]>([]);
@@ -609,19 +619,38 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     }
   }, [isPlaying, syncMediaPosition]);
 
-  // Reset controls timer
+  // Reset controls timer - stays visible indefinitely while any menu is open
   const triggerControls = useCallback(() => {
     setShowControls(true);
-    if (hideControlsTimer.current) clearTimeout(hideControlsTimer.current);
+    if (hideControlsTimer.current) {
+      clearTimeout(hideControlsTimer.current);
+      hideControlsTimer.current = null;
+    }
+
+    // Never fade out if any menu (subtitles, settings, server, season, episode, mirror) is open
+    if (isAnyMenuOpenRef.current) {
+      return;
+    }
+
     hideControlsTimer.current = setTimeout(() => {
-      if (videoRef.current && !videoRef.current.paused) {
+      if (videoRef.current && !videoRef.current.paused && !isAnyMenuOpenRef.current) {
         setShowControls(false);
-        setShowSettingsMenu(false);
-        setShowServerMenu(false);
-        setShowSubtitlesMenu(false);
       }
     }, 2800);
   }, []);
+
+  // When any menu opens or closes, ensure controls remain visible without fading
+  useEffect(() => {
+    if (isAnyMenuOpen) {
+      if (hideControlsTimer.current) {
+        clearTimeout(hideControlsTimer.current);
+        hideControlsTimer.current = null;
+      }
+      setShowControls(true);
+    } else {
+      triggerControls();
+    }
+  }, [isAnyMenuOpen, triggerControls]);
 
   const initialTimeRef = useRef(initialTime);
   const networkRetryCountRef = useRef(0);
@@ -1022,6 +1051,22 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   // Keyboard Shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      // Hitting Escape closes any open menu immediately
+      if (e.key === 'Escape') {
+        if (isAnyMenuOpenRef.current) {
+          e.preventDefault();
+          e.stopPropagation();
+          (e.target as HTMLElement)?.blur();
+          setShowSettingsMenu(false);
+          setShowSubtitlesMenu(false);
+          setShowServerMenu(false);
+          setExpandedSetting(null);
+          onCloseExternalMenus?.();
+          triggerControls();
+          return;
+        }
+      }
+
       // Don't intercept if user is typing in an input
       if (['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement)?.tagName)) return;
 
@@ -1081,16 +1126,39 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
           e.preventDefault();
           handleSubtitleOffsetChange(subtitleOffsetRef.current + 0.1);
           break;
+        case 'escape':
+          if (isAnyMenuOpenRef.current) {
+            e.preventDefault();
+            e.stopPropagation();
+            setShowSettingsMenu(false);
+            setShowSubtitlesMenu(false);
+            setShowServerMenu(false);
+            setExpandedSetting(null);
+            onCloseExternalMenus?.();
+            triggerControls();
+          }
+          break;
       }
     };
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [volume, isMuted, isPlaying, subtitleSize, subtitles, selectedSubtitle, handleSubtitleOffsetChange]);
+  }, [volume, isMuted, isPlaying, subtitleSize, subtitles, selectedSubtitle, handleSubtitleOffsetChange, onCloseExternalMenus, triggerControls]);
 
   // Double-click to seek left / right, single click center to play/pause
   const handleVideoClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest('.player-controls')) return;
+
+    // If any menu is open, clicking video dismisses the menu instead of toggling video playback
+    if (isAnyMenuOpenRef.current) {
+      setShowSettingsMenu(false);
+      setShowSubtitlesMenu(false);
+      setShowServerMenu(false);
+      setExpandedSetting(null);
+      onCloseExternalMenus?.();
+      triggerControls();
+      return;
+    }
 
     if (e.detail === 2) {
       const rect = containerRef.current?.getBoundingClientRect();
