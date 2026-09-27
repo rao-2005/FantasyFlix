@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import Hls from 'hls.js';
 import {
   Play,
@@ -17,6 +17,10 @@ import {
   ArrowLeft,
   Subtitles,
   Check,
+  Type,
+  ChevronDown,
+  Gauge,
+  Timer,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { fetchSubtitleContent } from '../../api/streamApi';
@@ -121,6 +125,14 @@ export interface CustomVideoPlayerProps {
 
 const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
+const SUBTITLE_SIZE_PRESETS = [
+  { label: '75%', val: 75, name: 'Small' },
+  { label: '100%', val: 100, name: 'Normal' },
+  { label: '125%', val: 125, name: 'Large' },
+  { label: '150%', val: 150, name: 'X-Large' },
+  { label: '200%', val: 200, name: 'Huge' },
+];
+
 export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   streamUrls,
   title,
@@ -216,8 +228,15 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   // Persistent user preferences (retained across episodes, seasons, servers)
-  const { playbackSpeed, preferredQuality, setPlaybackSpeed, setPreferredQuality } = usePlayerPreferencesStore();
-  const [, setActiveHlsLevel] = useState<number>(-1);
+  const {
+    playbackSpeed,
+    preferredQuality,
+    subtitleSize = 100,
+    setPlaybackSpeed,
+    setPreferredQuality,
+    setSubtitleSize,
+  } = usePlayerPreferencesStore();
+  const [activeHlsLevel, setActiveHlsLevel] = useState<number>(-1);
 
   // Keep video playback rate in sync with persistent playbackSpeed
   useEffect(() => {
@@ -243,6 +262,39 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   // Quality levels
   const [qualities, setQualities] = useState<Array<{ height: number; level: number }>>([]);
 
+  // Current effective quality being played or selected
+  const currentQualityHeight = useMemo(() => {
+    if (qualities.length === 0) return null;
+    if (preferredQuality === 'auto' || (hlsRef.current && hlsRef.current.currentLevel === -1)) {
+      if (activeHlsLevel >= 0) {
+        return qualities.find((q) => q.level === activeHlsLevel)?.height || null;
+      }
+      return null;
+    }
+    const exact = qualities.find((q) => q.height === preferredQuality);
+    if (exact) return exact.height;
+
+    if (hlsRef.current && hlsRef.current.currentLevel >= 0) {
+      const fromHls = qualities.find((q) => q.level === hlsRef.current.currentLevel);
+      if (fromHls) return fromHls.height;
+    }
+    if (activeHlsLevel >= 0) {
+      const fromActive = qualities.find((q) => q.level === activeHlsLevel);
+      if (fromActive) return fromActive.height;
+    }
+    return qualities[0]?.height || null;
+  }, [qualities, preferredQuality, activeHlsLevel]);
+
+  const qualityDisplayLabel = useMemo(() => {
+    if (preferredQuality === 'auto') {
+      return currentQualityHeight ? `Auto (${currentQualityHeight}p)` : 'Auto';
+    }
+    if (currentQualityHeight) {
+      return `${currentQualityHeight}p`;
+    }
+    return preferredQuality !== 'auto' ? `${preferredQuality}p` : 'Auto';
+  }, [preferredQuality, currentQualityHeight]);
+
   // Controls overlay visibility
   const [showControls, setShowControls] = useState(true);
   const hideControlsTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -251,6 +303,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   const [showSettingsMenu, setShowSettingsMenu] = useState(false);
   const [showServerMenu, setShowServerMenu] = useState(false);
   const [showSubtitlesMenu, setShowSubtitlesMenu] = useState(false);
+  const [expandedSetting, setExpandedSetting] = useState<'quality' | 'subtitleSize' | 'subtitleTiming' | 'speed' | null>(null);
   const [selectedSubtitle, setSelectedSubtitle] = useState<number>(-1);
   const [subtitleSearch, setSubtitleSearch] = useState('');
 
@@ -260,6 +313,39 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   cuesRef.current = cues;
   const [activeCaption, setActiveCaption] = useState<string | null>(null);
   const [trackBlobUrl, setTrackBlobUrl] = useState<string | null>(null);
+
+  // Subtitle timing offset in seconds (negative = appears earlier / advances lagging subs; positive = appears later / delays fast subs)
+  const [subtitleOffset, setSubtitleOffset] = useState<number>(0);
+  const subtitleOffsetRef = useRef<number>(0);
+  subtitleOffsetRef.current = subtitleOffset;
+
+  // Reset subtitle timing offset when video source changes
+  useEffect(() => {
+    setSubtitleOffset(0);
+  }, [activeStreamUrl, title]);
+
+  // Evaluates matching caption taking timing offset into account
+  const updateActiveCaption = useCallback((curTime: number, offset: number) => {
+    if (cuesRef.current.length === 0) {
+      setActiveCaption(null);
+      return;
+    }
+    const effectiveTime = curTime - offset;
+    const match = cuesRef.current.find((c) => effectiveTime >= c.start && effectiveTime <= c.end);
+    setActiveCaption(match ? match.text : null);
+  }, []);
+
+  const handleSubtitleOffsetChange = useCallback(
+    (newOffset: number) => {
+      const rounded = Math.round(newOffset * 10) / 10;
+      const clamped = Math.max(-10, Math.min(10, rounded));
+      setSubtitleOffset(clamped);
+      if (videoRef.current) {
+        updateActiveCaption(videoRef.current.currentTime, clamped);
+      }
+    },
+    [updateActiveCaption]
+  );
 
   // Auto-select first English subtitle when available
   useEffect(() => {
@@ -302,10 +388,11 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
         console.warn('[Subtitles] Failed to build WebVTT blob:', err);
       }
 
-      // Check current time immediately
+      // Check current time immediately with subtitle timing offset
       if (videoRef.current) {
         const t = videoRef.current.currentTime;
-        const match = parsed.find((c) => t >= c.start && t <= c.end);
+        const effectiveTime = t - subtitleOffsetRef.current;
+        const match = parsed.find((c) => effectiveTime >= c.start && effectiveTime <= c.end);
         setActiveCaption(match ? match.text : null);
       }
     });
@@ -394,7 +481,6 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
 
   useEffect(() => {
     const prevDocumentTitle = document.title;
-    const mediaTitle = title && title.trim().length > 0 ? title : 'FantasyFlix';
     document.title = title ? `${title} — FantasyFlix` : 'FantasyFlix';
 
     if ('mediaSession' in navigator) {
@@ -627,6 +713,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
           }
           if (target) {
             hls.currentLevel = target.level;
+            setActiveHlsLevel(target.level);
           }
         }
 
@@ -828,9 +915,10 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       syncMediaPosition(cur, video.duration, video.playbackRate);
     }
 
-    // Sync active caption from parsed cues
+    // Sync active caption from parsed cues taking subtitle timing offset into account
     if (cuesRef.current.length > 0) {
-      const match = cuesRef.current.find((c) => cur >= c.start && cur <= c.end);
+      const effectiveTime = cur - subtitleOffsetRef.current;
+      const match = cuesRef.current.find((c) => effectiveTime >= c.start && effectiveTime <= c.end);
       setActiveCaption(match ? match.text : null);
     } else {
       setActiveCaption(null);
@@ -971,12 +1059,34 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
           e.preventDefault();
           toggleMute();
           break;
+        case 'c':
+          e.preventDefault();
+          if (subtitles && subtitles.length > 0) {
+            setSelectedSubtitle((prev) => (prev >= 0 ? -1 : 0));
+          }
+          break;
+        case '[':
+          e.preventDefault();
+          setSubtitleSize(Math.max(50, subtitleSize - 10));
+          break;
+        case ']':
+          e.preventDefault();
+          setSubtitleSize(Math.min(200, subtitleSize + 10));
+          break;
+        case 'g':
+          e.preventDefault();
+          handleSubtitleOffsetChange(subtitleOffsetRef.current - 0.1);
+          break;
+        case 'h':
+          e.preventDefault();
+          handleSubtitleOffsetChange(subtitleOffsetRef.current + 0.1);
+          break;
       }
     };
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [volume, isMuted, isPlaying]);
+  }, [volume, isMuted, isPlaying, subtitleSize, subtitles, selectedSubtitle, handleSubtitleOffsetChange]);
 
   // Double-click to seek left / right, single click center to play/pause
   const handleVideoClick = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -1133,10 +1243,10 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                   display: 'inline-block',
                   background: 'rgba(0, 0, 0, 0.82)',
                   color: '#ffffff',
-                  fontSize: '1.24rem',
+                  fontSize: `${(1.24 * (subtitleSize / 100)).toFixed(2)}rem`,
                   fontWeight: 600,
                   lineHeight: 1.42,
-                  padding: '6px 14px',
+                  padding: `${Math.round(6 * Math.max(0.7, subtitleSize / 100))}px ${Math.round(14 * Math.max(0.7, subtitleSize / 100))}px`,
                   borderRadius: '7px',
                   textShadow: '0 2px 4px rgba(0, 0, 0, 0.95)',
                   whiteSpace: 'pre-line',
@@ -1154,7 +1264,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
         video::cue {
           background-color: rgba(0, 0, 0, 0.78) !important;
           color: #ffffff !important;
-          font-size: 1.18rem !important;
+          font-size: ${(1.18 * (subtitleSize / 100)).toFixed(2)}rem !important;
           font-weight: 600 !important;
           line-height: 1.4 !important;
           text-shadow: 0 2px 4px rgba(0, 0, 0, 0.95) !important;
@@ -1652,7 +1762,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                     </button>
                   )}
 
-                  {/* Subtitles (CC) Button & Menu */}
+                  {/* Subtitles (CC) Button & Track Selection Menu (No size changing here) */}
                   {subtitles && subtitles.length > 0 && (
                     <div style={{ position: 'relative' }}>
                       <button
@@ -1661,7 +1771,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                           setShowSettingsMenu(false);
                           setShowServerMenu(false);
                         }}
-                        title="Subtitles / Closed Captions"
+                        title="Subtitles / Closed Captions (C)"
                         style={{
                           background: selectedSubtitle >= 0 ? 'rgba(139,92,246,0.3)' : 'none',
                           border: selectedSubtitle >= 0 ? '1px solid var(--accent, #8b5cf6)' : 'none',
@@ -1731,7 +1841,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                               />
                             )}
 
-                            <div style={{ maxHeight: 220, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 2 }}>
+                            <div style={{ maxHeight: 240, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 2 }}>
                               {/* Off option */}
                               <button
                                 onClick={() => {
@@ -1798,20 +1908,32 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                     </div>
                   )}
 
-                  {/* Settings dropdown (Speed & Quality) */}
+                  {/* Settings dropdown (Quality, Subtitles, Speed) */}
                   <div style={{ position: 'relative' }}>
                     <button
                       onClick={() => {
-                        setShowSettingsMenu((v) => !v);
                         setShowServerMenu(false);
                         setShowSubtitlesMenu(false);
+                        setShowSettingsMenu((v) => {
+                          if (v) {
+                            setExpandedSetting(null);
+                            return false;
+                          }
+                          return true;
+                        });
                       }}
                       title="Settings"
                       style={{
-                        background: 'none',
-                        border: 'none',
-                        color: 'rgba(255,255,255,0.85)',
+                        background: showSettingsMenu ? 'rgba(139,92,246,0.25)' : 'none',
+                        border: showSettingsMenu ? '1px solid rgba(139,92,246,0.5)' : 'none',
+                        borderRadius: 6,
+                        padding: '3px 6px',
+                        color: showSettingsMenu ? 'var(--accent, #8b5cf6)' : 'rgba(255,255,255,0.85)',
                         cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        transition: 'all 0.15s ease',
                       }}
                     >
                       <Settings size={20} />
@@ -1830,105 +1952,753 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                             background: 'rgba(18,18,24,0.98)',
                             border: '1px solid rgba(255,255,255,0.15)',
                             borderRadius: 12,
-                            padding: 12,
-                            minWidth: 180,
+                            padding: '10px 10px',
+                            minWidth: 280,
+                            maxWidth: 320,
+                            maxHeight: 460,
+                            overflowY: 'auto',
                             zIndex: 50,
-                            boxShadow: '0 8px 24px rgba(0,0,0,0.6)',
+                            boxShadow: '0 8px 28px rgba(0,0,0,0.7)',
                           }}
                         >
-                          {/* Speed Header */}
-                          <div style={{ fontSize: 11, fontWeight: 700, color: 'rgba(255,255,255,0.4)', marginBottom: 6 }}>
-                            SPEED
-                          </div>
-                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 12 }}>
-                            {SPEED_OPTIONS.map((spd) => (
-                              <button
-                                key={spd}
-                                onClick={() => {
-                                  if (videoRef.current) {
-                                    videoRef.current.playbackRate = spd;
-                                  }
-                                  setPlaybackSpeed(spd);
-                                }}
-                                style={{
-                                  padding: '4px 8px',
-                                  fontSize: 12,
-                                  borderRadius: 6,
-                                  border: 'none',
-                                  background: playbackSpeed === spd ? 'var(--accent, #8b5cf6)' : 'rgba(255,255,255,0.08)',
-                                  color: '#fff',
-                                  cursor: 'pointer',
-                                }}
-                              >
-                                {spd}x
-                              </button>
-                            ))}
+                          <div
+                            style={{
+                              fontSize: 11,
+                              fontWeight: 700,
+                              color: 'rgba(255,255,255,0.4)',
+                              letterSpacing: '0.06em',
+                              marginBottom: 8,
+                              padding: '0 4px',
+                            }}
+                          >
+                            SETTINGS
                           </div>
 
-                          {/* Quality Header */}
-                          {qualities.length > 0 && (
-                            <>
-                              <div style={{ fontSize: 11, fontWeight: 700, color: 'rgba(255,255,255,0.4)', marginBottom: 6 }}>
-                                QUALITY
-                              </div>
-                              <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                                <button
-                                  onClick={() => {
-                                    if (hlsRef.current) hlsRef.current.currentLevel = -1;
-                                    setPreferredQuality('auto');
-                                    setShowSettingsMenu(false);
-                                  }}
-                                  style={{
-                                    padding: '6px 8px',
-                                    fontSize: 12,
-                                    textAlign: 'left',
-                                    borderRadius: 6,
-                                    border: 'none',
-                                    background: preferredQuality === 'auto' ? 'rgba(139,92,246,0.2)' : 'transparent',
-                                    color: preferredQuality === 'auto' ? 'var(--accent, #8b5cf6)' : '#fff',
-                                    cursor: 'pointer',
-                                  }}
-                                >
-                                  Auto {preferredQuality === 'auto' ? '✓' : ''}
-                                </button>
-                                {qualities.map((q) => {
-                                  const isSelected =
-                                    preferredQuality !== 'auto' &&
-                                    (preferredQuality === q.height ||
-                                      (hlsRef.current && hlsRef.current.currentLevel === q.level));
-                                  return (
-                                    <button
-                                      key={`${q.height}-${q.level}`}
-                                      onClick={() => {
-                                        if (hlsRef.current) {
-                                          hlsRef.current.currentLevel = q.level;
-                                        } else if (streamUrls[q.level]) {
-                                          if (videoRef.current) {
-                                            initialTimeRef.current = videoRef.current.currentTime;
-                                          }
-                                          setCurrentStreamIndex(q.level);
-                                        }
-                                        setPreferredQuality(q.height);
-                                        setShowSettingsMenu(false);
-                                      }}
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                            {/* 1. Quality Setting */}
+                            <div
+                              style={{
+                                borderRadius: 8,
+                                background: expandedSetting === 'quality' ? 'rgba(255,255,255,0.06)' : 'rgba(255,255,255,0.03)',
+                                border:
+                                  expandedSetting === 'quality'
+                                    ? '1px solid rgba(139,92,246,0.35)'
+                                    : '1px solid rgba(255,255,255,0.06)',
+                                overflow: 'hidden',
+                                transition: 'all 0.15s ease',
+                              }}
+                            >
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setExpandedSetting((curr) => (curr === 'quality' ? null : 'quality'));
+                                }}
+                                style={{
+                                  width: '100%',
+                                  padding: '9px 10px',
+                                  background: 'transparent',
+                                  border: 'none',
+                                  color: '#fff',
+                                  cursor: 'pointer',
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'space-between',
+                                }}
+                              >
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                                  <Layers
+                                    size={16}
+                                    color={expandedSetting === 'quality' ? 'var(--accent, #8b5cf6)' : 'rgba(255,255,255,0.7)'}
+                                  />
+                                  <span style={{ fontSize: 13, fontWeight: 600 }}>Quality</span>
+                                </div>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                  <span style={{ fontSize: 12, color: 'rgba(255,255,255,0.6)', fontWeight: 500 }}>
+                                    {qualityDisplayLabel}
+                                  </span>
+                                  <motion.div
+                                    animate={{ rotate: expandedSetting === 'quality' ? 180 : 0 }}
+                                    transition={{ duration: 0.18 }}
+                                  >
+                                    <ChevronDown size={14} color="rgba(255,255,255,0.45)" />
+                                  </motion.div>
+                                </div>
+                              </button>
+
+                              <AnimatePresence initial={false}>
+                                {expandedSetting === 'quality' && (
+                                  <motion.div
+                                    initial={{ height: 0, opacity: 0 }}
+                                    animate={{ height: 'auto', opacity: 1 }}
+                                    exit={{ height: 0, opacity: 0 }}
+                                    transition={{ duration: 0.2 }}
+                                    style={{ overflow: 'hidden' }}
+                                  >
+                                    <div
                                       style={{
-                                        padding: '6px 8px',
-                                        fontSize: 12,
-                                        textAlign: 'left',
-                                        borderRadius: 6,
-                                        border: 'none',
-                                        background: isSelected ? 'rgba(139,92,246,0.2)' : 'transparent',
-                                        color: isSelected ? 'var(--accent, #8b5cf6)' : '#fff',
-                                        cursor: 'pointer',
+                                        padding: '4px 8px 8px 8px',
+                                        borderTop: '1px solid rgba(255,255,255,0.06)',
+                                        display: 'flex',
+                                        flexDirection: 'column',
+                                        gap: 2,
                                       }}
                                     >
-                                      {q.height}p {isSelected ? '✓' : ''}
-                                    </button>
-                                  );
-                                })}
-                              </div>
-                            </>
-                          )}
+                                      <button
+                                        onClick={() => {
+                                          if (hlsRef.current) hlsRef.current.currentLevel = -1;
+                                          setPreferredQuality('auto');
+                                        }}
+                                        style={{
+                                          padding: '7px 10px',
+                                          fontSize: 12,
+                                          textAlign: 'left',
+                                          borderRadius: 6,
+                                          border: 'none',
+                                          background:
+                                            preferredQuality === 'auto' ? 'rgba(139,92,246,0.2)' : 'transparent',
+                                          color: preferredQuality === 'auto' ? 'var(--accent, #8b5cf6)' : '#fff',
+                                          cursor: 'pointer',
+                                          display: 'flex',
+                                          alignItems: 'center',
+                                          justifyContent: 'space-between',
+                                        }}
+                                      >
+                                        <span>Auto</span>
+                                        {preferredQuality === 'auto' && <Check size={14} />}
+                                      </button>
+                                      {qualities.map((q) => {
+                                        const isSelected =
+                                          preferredQuality !== 'auto' &&
+                                          (currentQualityHeight === q.height ||
+                                            (hlsRef.current && hlsRef.current.currentLevel === q.level));
+                                        return (
+                                          <button
+                                            key={`${q.height}-${q.level}`}
+                                            onClick={() => {
+                                              if (hlsRef.current) {
+                                                hlsRef.current.currentLevel = q.level;
+                                              } else if (streamUrls[q.level]) {
+                                                if (videoRef.current) {
+                                                  initialTimeRef.current = videoRef.current.currentTime;
+                                                }
+                                                setCurrentStreamIndex(q.level);
+                                              }
+                                              setPreferredQuality(q.height);
+                                            }}
+                                            style={{
+                                              padding: '7px 10px',
+                                              fontSize: 12,
+                                              textAlign: 'left',
+                                              borderRadius: 6,
+                                              border: 'none',
+                                              background: isSelected ? 'rgba(139,92,246,0.2)' : 'transparent',
+                                              color: isSelected ? 'var(--accent, #8b5cf6)' : '#fff',
+                                              cursor: 'pointer',
+                                              display: 'flex',
+                                              alignItems: 'center',
+                                              justifyContent: 'space-between',
+                                            }}
+                                          >
+                                            <span>{q.height}p</span>
+                                            {isSelected && <Check size={14} />}
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  </motion.div>
+                                )}
+                              </AnimatePresence>
+                            </div>
+
+
+
+                            {/* 2. Subtitle Size Setting */}
+                            <div
+                              style={{
+                                borderRadius: 8,
+                                background: expandedSetting === 'subtitleSize' ? 'rgba(255,255,255,0.06)' : 'rgba(255,255,255,0.03)',
+                                border:
+                                  expandedSetting === 'subtitleSize'
+                                    ? '1px solid rgba(139,92,246,0.35)'
+                                    : '1px solid rgba(255,255,255,0.06)',
+                                overflow: 'hidden',
+                                transition: 'all 0.15s ease',
+                              }}
+                            >
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setExpandedSetting((curr) => (curr === 'subtitleSize' ? null : 'subtitleSize'));
+                                }}
+                                style={{
+                                  width: '100%',
+                                  padding: '9px 10px',
+                                  background: 'transparent',
+                                  border: 'none',
+                                  color: '#fff',
+                                  cursor: 'pointer',
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'space-between',
+                                }}
+                              >
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                                  <Type
+                                    size={16}
+                                    color={expandedSetting === 'subtitleSize' ? 'var(--accent, #8b5cf6)' : 'rgba(255,255,255,0.7)'}
+                                  />
+                                  <span style={{ fontSize: 13, fontWeight: 600 }}>Subtitle Size</span>
+                                </div>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                  <span style={{ fontSize: 12, color: 'rgba(255,255,255,0.6)', fontWeight: 500 }}>
+                                    {subtitleSize}%
+                                  </span>
+                                  <motion.div
+                                    animate={{ rotate: expandedSetting === 'subtitleSize' ? 180 : 0 }}
+                                    transition={{ duration: 0.18 }}
+                                  >
+                                    <ChevronDown size={14} color="rgba(255,255,255,0.45)" />
+                                  </motion.div>
+                                </div>
+                              </button>
+
+                              <AnimatePresence initial={false}>
+                                {expandedSetting === 'subtitleSize' && (
+                                  <motion.div
+                                    initial={{ height: 0, opacity: 0 }}
+                                    animate={{ height: 'auto', opacity: 1 }}
+                                    exit={{ height: 0, opacity: 0 }}
+                                    transition={{ duration: 0.2 }}
+                                    style={{ overflow: 'hidden' }}
+                                  >
+                                    <div
+                                      style={{
+                                        padding: '8px 8px 8px 8px',
+                                        borderTop: '1px solid rgba(255,255,255,0.06)',
+                                      }}
+                                    >
+                                      {/* Stepper + Slider */}
+                                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8 }}>
+                                        <button
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            setSubtitleSize(Math.max(50, subtitleSize - 10));
+                                          }}
+                                          title="Decrease size (Hotkey: [)"
+                                          style={{
+                                            background: 'rgba(255,255,255,0.08)',
+                                            border: '1px solid rgba(255,255,255,0.15)',
+                                            borderRadius: 4,
+                                            color: '#fff',
+                                            width: 22,
+                                            height: 22,
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'center',
+                                            fontSize: 12,
+                                            fontWeight: 700,
+                                            cursor: subtitleSize <= 50 ? 'not-allowed' : 'pointer',
+                                            opacity: subtitleSize <= 50 ? 0.4 : 1,
+                                          }}
+                                          disabled={subtitleSize <= 50}
+                                        >
+                                          -
+                                        </button>
+                                        <input
+                                          type="range"
+                                          min={50}
+                                          max={200}
+                                          step={5}
+                                          value={subtitleSize}
+                                          onChange={(e) => {
+                                            e.stopPropagation();
+                                            setSubtitleSize(Number(e.target.value));
+                                          }}
+                                          onClick={(e) => e.stopPropagation()}
+                                          style={{
+                                            flex: 1,
+                                            height: 4,
+                                            cursor: 'pointer',
+                                            accentColor: 'var(--accent, #8b5cf6)',
+                                          }}
+                                        />
+                                        <button
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            setSubtitleSize(Math.min(200, subtitleSize + 10));
+                                          }}
+                                          title="Increase size (Hotkey: ])"
+                                          style={{
+                                            background: 'rgba(255,255,255,0.08)',
+                                            border: '1px solid rgba(255,255,255,0.15)',
+                                            borderRadius: 4,
+                                            color: '#fff',
+                                            width: 22,
+                                            height: 22,
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'center',
+                                            fontSize: 12,
+                                            fontWeight: 700,
+                                            cursor: subtitleSize >= 200 ? 'not-allowed' : 'pointer',
+                                            opacity: subtitleSize >= 200 ? 0.4 : 1,
+                                          }}
+                                          disabled={subtitleSize >= 200}
+                                        >
+                                          +
+                                        </button>
+                                      </div>
+
+                                      {/* Presets */}
+                                      <div
+                                        style={{
+                                          display: 'grid',
+                                          gridTemplateColumns: 'repeat(5, 1fr)',
+                                          gap: 3,
+                                          marginBottom: 8,
+                                        }}
+                                      >
+                                        {SUBTITLE_SIZE_PRESETS.map((preset) => (
+                                          <button
+                                            key={preset.val}
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              setSubtitleSize(preset.val);
+                                            }}
+                                            title={`${preset.name} (${preset.label})`}
+                                            style={{
+                                              padding: '3px 0',
+                                              fontSize: 10,
+                                              fontWeight: subtitleSize === preset.val ? 700 : 500,
+                                              textAlign: 'center',
+                                              borderRadius: 4,
+                                              border:
+                                                subtitleSize === preset.val
+                                                  ? '1px solid var(--accent, #8b5cf6)'
+                                                  : '1px solid rgba(255,255,255,0.08)',
+                                              background:
+                                                subtitleSize === preset.val
+                                                  ? 'var(--accent, #8b5cf6)'
+                                                  : 'rgba(255,255,255,0.06)',
+                                              color: '#fff',
+                                              cursor: 'pointer',
+                                              transition: 'all 0.15s ease',
+                                            }}
+                                          >
+                                            {preset.label}
+                                          </button>
+                                        ))}
+                                      </div>
+
+                                      {/* Live Preview Box */}
+                                      <div
+                                        style={{
+                                          background: 'rgba(0,0,0,0.5)',
+                                          borderRadius: 5,
+                                          border: '1px dashed rgba(255,255,255,0.15)',
+                                          padding: '4px 6px',
+                                          textAlign: 'center',
+                                          minHeight: 24,
+                                          display: 'flex',
+                                          alignItems: 'center',
+                                          justifyContent: 'center',
+                                        }}
+                                      >
+                                        <span
+                                          style={{
+                                            fontSize: `${Math.max(0.72, Math.min(1.3, 0.85 * (subtitleSize / 100))).toFixed(2)}rem`,
+                                            fontWeight: 600,
+                                            color: '#ffffff',
+                                            textShadow: '0 1px 3px rgba(0,0,0,0.9)',
+                                            lineHeight: 1.2,
+                                          }}
+                                        >
+                                          Aa Caption Sample ({subtitleSize}%)
+                                        </span>
+                                      </div>
+                                    </div>
+                                  </motion.div>
+                                )}
+                              </AnimatePresence>
+                            </div>
+
+                            {/* 3. Subtitle Timing Setting */}
+                            <div
+                              style={{
+                                borderRadius: 8,
+                                background: expandedSetting === 'subtitleTiming' ? 'rgba(255,255,255,0.06)' : 'rgba(255,255,255,0.03)',
+                                border:
+                                  expandedSetting === 'subtitleTiming'
+                                    ? '1px solid rgba(139,92,246,0.35)'
+                                    : '1px solid rgba(255,255,255,0.06)',
+                                overflow: 'hidden',
+                                transition: 'all 0.15s ease',
+                              }}
+                            >
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setExpandedSetting((curr) => (curr === 'subtitleTiming' ? null : 'subtitleTiming'));
+                                }}
+                                style={{
+                                  width: '100%',
+                                  padding: '9px 10px',
+                                  background: 'transparent',
+                                  border: 'none',
+                                  color: '#fff',
+                                  cursor: 'pointer',
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'space-between',
+                                }}
+                              >
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                                  <Timer
+                                    size={16}
+                                    color={expandedSetting === 'subtitleTiming' ? 'var(--accent, #8b5cf6)' : 'rgba(255,255,255,0.7)'}
+                                  />
+                                  <span style={{ fontSize: 13, fontWeight: 600 }}>Subtitle Timing</span>
+                                </div>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                  <span
+                                    style={{
+                                      fontSize: 12,
+                                      color: subtitleOffset === 0 ? 'rgba(255,255,255,0.6)' : 'var(--accent, #8b5cf6)',
+                                      fontWeight: subtitleOffset === 0 ? 500 : 700,
+                                    }}
+                                  >
+                                    {subtitleOffset === 0 ? '0.0s' : subtitleOffset > 0 ? `+${subtitleOffset.toFixed(1)}s` : `${subtitleOffset.toFixed(1)}s`}
+                                  </span>
+                                  <motion.div
+                                    animate={{ rotate: expandedSetting === 'subtitleTiming' ? 180 : 0 }}
+                                    transition={{ duration: 0.18 }}
+                                  >
+                                    <ChevronDown size={14} color="rgba(255,255,255,0.45)" />
+                                  </motion.div>
+                                </div>
+                              </button>
+
+                              <AnimatePresence initial={false}>
+                                {expandedSetting === 'subtitleTiming' && (
+                                  <motion.div
+                                    initial={{ height: 0, opacity: 0 }}
+                                    animate={{ height: 'auto', opacity: 1 }}
+                                    exit={{ height: 0, opacity: 0 }}
+                                    transition={{ duration: 0.2 }}
+                                    style={{ overflow: 'hidden' }}
+                                  >
+                                    <div
+                                      style={{
+                                        padding: '8px 8px 8px 8px',
+                                        borderTop: '1px solid rgba(255,255,255,0.06)',
+                                      }}
+                                    >
+                                      {/* Status / helper badge */}
+                                      <div
+                                        style={{
+                                          padding: '5px 8px',
+                                          borderRadius: 6,
+                                          background: subtitleOffset === 0 ? 'rgba(255,255,255,0.05)' : 'rgba(139,92,246,0.15)',
+                                          border: subtitleOffset === 0 ? '1px solid rgba(255,255,255,0.08)' : '1px solid rgba(139,92,246,0.3)',
+                                          marginBottom: 8,
+                                          textAlign: 'center',
+                                        }}
+                                      >
+                                        <div style={{ fontSize: 11, fontWeight: 600, color: subtitleOffset === 0 ? 'rgba(255,255,255,0.85)' : '#c4b5fd' }}>
+                                          {subtitleOffset === 0
+                                            ? 'In Sync (0.0s offset)'
+                                            : subtitleOffset < 0
+                                            ? `Appears ${Math.abs(subtitleOffset).toFixed(1)}s earlier`
+                                            : `Delayed by +${subtitleOffset.toFixed(1)}s`}
+                                        </div>
+                                        <div style={{ fontSize: 9.5, color: 'rgba(255,255,255,0.45)', marginTop: 2 }}>
+                                          {subtitleOffset === 0
+                                            ? 'Use if subtitles are lagging behind or too fast'
+                                            : subtitleOffset < 0
+                                            ? 'Advanced for lagging subtitles'
+                                            : 'Delayed for fast subtitles'}
+                                        </div>
+                                      </div>
+
+                                      {/* Steppers & Value */}
+                                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4, marginBottom: 8 }}>
+                                        <button
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            handleSubtitleOffsetChange(subtitleOffset - 0.5);
+                                          }}
+                                          title="Appear 0.5s earlier"
+                                          style={{
+                                            flex: 1,
+                                            padding: '4px 2px',
+                                            background: 'rgba(255,255,255,0.07)',
+                                            border: '1px solid rgba(255,255,255,0.12)',
+                                            borderRadius: 5,
+                                            color: '#fff',
+                                            fontSize: 10,
+                                            fontWeight: 600,
+                                            cursor: 'pointer',
+                                          }}
+                                        >
+                                          −0.5s
+                                        </button>
+                                        <button
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            handleSubtitleOffsetChange(subtitleOffset - 0.1);
+                                          }}
+                                          title="Appear 0.1s earlier (Hotkey: G)"
+                                          style={{
+                                            flex: 1,
+                                            padding: '4px 2px',
+                                            background: 'rgba(255,255,255,0.07)',
+                                            border: '1px solid rgba(255,255,255,0.12)',
+                                            borderRadius: 5,
+                                            color: '#fff',
+                                            fontSize: 10,
+                                            fontWeight: 600,
+                                            cursor: 'pointer',
+                                          }}
+                                        >
+                                          −0.1s
+                                        </button>
+
+                                        <div
+                                          style={{
+                                            minWidth: 48,
+                                            textAlign: 'center',
+                                            fontSize: 12,
+                                            fontWeight: 700,
+                                            color: subtitleOffset === 0 ? '#fff' : 'var(--accent, #a78bfa)',
+                                          }}
+                                        >
+                                          {subtitleOffset === 0 ? '0.0s' : subtitleOffset > 0 ? `+${subtitleOffset.toFixed(1)}s` : `${subtitleOffset.toFixed(1)}s`}
+                                        </div>
+
+                                        <button
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            handleSubtitleOffsetChange(subtitleOffset + 0.1);
+                                          }}
+                                          title="Delay 0.1s later (Hotkey: H)"
+                                          style={{
+                                            flex: 1,
+                                            padding: '4px 2px',
+                                            background: 'rgba(255,255,255,0.07)',
+                                            border: '1px solid rgba(255,255,255,0.12)',
+                                            borderRadius: 5,
+                                            color: '#fff',
+                                            fontSize: 10,
+                                            fontWeight: 600,
+                                            cursor: 'pointer',
+                                          }}
+                                        >
+                                          +0.1s
+                                        </button>
+                                        <button
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            handleSubtitleOffsetChange(subtitleOffset + 0.5);
+                                          }}
+                                          title="Delay 0.5s later"
+                                          style={{
+                                            flex: 1,
+                                            padding: '4px 2px',
+                                            background: 'rgba(255,255,255,0.07)',
+                                            border: '1px solid rgba(255,255,255,0.12)',
+                                            borderRadius: 5,
+                                            color: '#fff',
+                                            fontSize: 10,
+                                            fontWeight: 600,
+                                            cursor: 'pointer',
+                                          }}
+                                        >
+                                          +0.5s
+                                        </button>
+                                      </div>
+
+                                      {/* Slider */}
+                                      <div style={{ marginBottom: 8, padding: '0 2px' }}>
+                                        <input
+                                          type="range"
+                                          min={-5}
+                                          max={5}
+                                          step={0.1}
+                                          value={subtitleOffset}
+                                          onChange={(e) => {
+                                            e.stopPropagation();
+                                            handleSubtitleOffsetChange(parseFloat(e.target.value));
+                                          }}
+                                          onClick={(e) => e.stopPropagation()}
+                                          style={{
+                                            width: '100%',
+                                            height: 4,
+                                            cursor: 'pointer',
+                                            accentColor: 'var(--accent, #8b5cf6)',
+                                          }}
+                                        />
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 9, color: 'rgba(255,255,255,0.4)', marginTop: 2 }}>
+                                          <span>Earlier (−5s)</span>
+                                          <span>0s</span>
+                                          <span>Later (+5s)</span>
+                                        </div>
+                                      </div>
+
+                                      {/* Quick presets & Reset */}
+                                      <div style={{ display: 'flex', gap: 4 }}>
+                                        {[-2.0, -1.0, 0, 1.0, 2.0].map((preset) => {
+                                          const isSelected = Math.abs(subtitleOffset - preset) < 0.05;
+                                          const isZero = preset === 0;
+                                          return (
+                                            <button
+                                              key={preset}
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                handleSubtitleOffsetChange(preset);
+                                              }}
+                                              style={{
+                                                flex: 1,
+                                                padding: '4px 0',
+                                                fontSize: 10,
+                                                fontWeight: isSelected ? 700 : 500,
+                                                borderRadius: 4,
+                                                border: isSelected
+                                                  ? '1px solid var(--accent, #8b5cf6)'
+                                                  : '1px solid rgba(255,255,255,0.12)',
+                                                background: isSelected
+                                                  ? 'var(--accent, #8b5cf6)'
+                                                  : 'rgba(255,255,255,0.05)',
+                                                color: isSelected ? '#fff' : isZero ? '#93c5fd' : 'rgba(255,255,255,0.7)',
+                                                cursor: 'pointer',
+                                              }}
+                                            >
+                                              {isZero ? 'Reset' : preset > 0 ? `+${preset}s` : `${preset}s`}
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+
+                                      {/* Keyboard shortcut hint */}
+                                      <div
+                                        style={{
+                                          fontSize: 9.5,
+                                          color: 'rgba(255,255,255,0.35)',
+                                          textAlign: 'center',
+                                          marginTop: 6,
+                                        }}
+                                      >
+                                        Hotkeys: <span style={{ color: 'rgba(255,255,255,0.6)' }}>G</span> (earlier) · <span style={{ color: 'rgba(255,255,255,0.6)' }}>H</span> (later)
+                                      </div>
+                                    </div>
+                                  </motion.div>
+                                )}
+                              </AnimatePresence>
+                            </div>
+
+                            {/* 4. Speed Setting */}
+                            <div
+                              style={{
+                                borderRadius: 8,
+                                background: expandedSetting === 'speed' ? 'rgba(255,255,255,0.06)' : 'rgba(255,255,255,0.03)',
+                                border:
+                                  expandedSetting === 'speed'
+                                    ? '1px solid rgba(139,92,246,0.35)'
+                                    : '1px solid rgba(255,255,255,0.06)',
+                                overflow: 'hidden',
+                                transition: 'all 0.15s ease',
+                              }}
+                            >
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setExpandedSetting((curr) => (curr === 'speed' ? null : 'speed'));
+                                }}
+                                style={{
+                                  width: '100%',
+                                  padding: '9px 10px',
+                                  background: 'transparent',
+                                  border: 'none',
+                                  color: '#fff',
+                                  cursor: 'pointer',
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'space-between',
+                                }}
+                              >
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                                  <Gauge
+                                    size={16}
+                                    color={expandedSetting === 'speed' ? 'var(--accent, #8b5cf6)' : 'rgba(255,255,255,0.7)'}
+                                  />
+                                  <span style={{ fontSize: 13, fontWeight: 600 }}>Speed</span>
+                                </div>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                  <span style={{ fontSize: 12, color: 'rgba(255,255,255,0.6)', fontWeight: 500 }}>
+                                    {playbackSpeed === 1 ? 'Normal' : `${playbackSpeed}x`}
+                                  </span>
+                                  <motion.div
+                                    animate={{ rotate: expandedSetting === 'speed' ? 180 : 0 }}
+                                    transition={{ duration: 0.18 }}
+                                  >
+                                    <ChevronDown size={14} color="rgba(255,255,255,0.45)" />
+                                  </motion.div>
+                                </div>
+                              </button>
+
+                              <AnimatePresence initial={false}>
+                                {expandedSetting === 'speed' && (
+                                  <motion.div
+                                    initial={{ height: 0, opacity: 0 }}
+                                    animate={{ height: 'auto', opacity: 1 }}
+                                    exit={{ height: 0, opacity: 0 }}
+                                    transition={{ duration: 0.2 }}
+                                    style={{ overflow: 'hidden' }}
+                                  >
+                                    <div
+                                      style={{
+                                        padding: '4px 8px 8px 8px',
+                                        borderTop: '1px solid rgba(255,255,255,0.06)',
+                                        display: 'flex',
+                                        flexDirection: 'column',
+                                        gap: 2,
+                                      }}
+                                    >
+                                      {SPEED_OPTIONS.map((spd) => {
+                                        const isSelected = playbackSpeed === spd;
+                                        return (
+                                          <button
+                                            key={spd}
+                                            onClick={() => {
+                                              if (videoRef.current) {
+                                                videoRef.current.playbackRate = spd;
+                                              }
+                                              setPlaybackSpeed(spd);
+                                            }}
+                                            style={{
+                                              padding: '7px 10px',
+                                              fontSize: 12,
+                                              textAlign: 'left',
+                                              borderRadius: 6,
+                                              border: 'none',
+                                              background: isSelected ? 'rgba(139,92,246,0.2)' : 'transparent',
+                                              color: isSelected ? 'var(--accent, #8b5cf6)' : '#fff',
+                                              cursor: 'pointer',
+                                              display: 'flex',
+                                              alignItems: 'center',
+                                              justifyContent: 'space-between',
+                                            }}
+                                          >
+                                            <span>{spd === 1 ? 'Normal (1x)' : `${spd}x`}</span>
+                                            {isSelected && <Check size={14} />}
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  </motion.div>
+                                )}
+                              </AnimatePresence>
+                            </div>
+                          </div>
                         </motion.div>
                       )}
                     </AnimatePresence>
