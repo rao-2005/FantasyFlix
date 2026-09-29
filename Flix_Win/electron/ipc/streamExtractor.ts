@@ -390,6 +390,10 @@ function sniffEmbedStream(embedUrl: string): Promise<{ streamUrls: string[]; sub
     });
 
     snifferWin.webContents.setAudioMuted(true);
+    snifferWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    snifferWin.webContents.on('did-create-window', (child) => {
+      try { child.destroy(); } catch {}
+    });
 
     const cleanup = () => {
       try {
@@ -519,6 +523,11 @@ function sniffEmbedStream(embedUrl: string): Promise<{ streamUrls: string[]; sub
           .executeJavaScript(`
           (function() {
             try {
+              // Suppress blocking dialogs
+              window.alert = function() {};
+              window.confirm = function() { return true; };
+              window.prompt = function() { return null; };
+
               // 1. Check if provider exposed stream URLs on window.currentStreams (e.g. TouStream)
               if (window.currentStreams && typeof window.currentStreams === 'object') {
                 const urls = Object.entries(window.currentStreams)
@@ -529,15 +538,23 @@ function sniffEmbedStream(embedUrl: string): Promise<{ streamUrls: string[]; sub
 
               // 2. Check if video element has active source
               const vid = document.getElementById('vid') || document.querySelector('video');
-              if (vid && vid.src && vid.src.startsWith('http')) {
+              if (vid && vid.src && vid.src.startsWith('http') && !vid.src.startsWith('blob:')) {
                 return { type: 'streams', urls: [vid.src] };
               }
 
-              // 3. Trigger autoplay / click play buttons
+              // 3. Trigger autoplay / click play buttons ONLY for non-TouStream embeds, and NEVER click download, skip, or menu buttons
               const vids = document.querySelectorAll('video');
               vids.forEach(v => { v.muted = true; v.play().catch(() => {}); });
-              const btns = document.querySelectorAll('button, .play-btn, .vjs-big-play-button, .jw-display-icon-container, [aria-label*="Play"]');
-              btns.forEach(b => { try { b.click(); } catch(e) {} });
+
+              const isTouStream = window.location.hostname.includes('toustream.xyz');
+              if (!isTouStream) {
+                const btns = document.querySelectorAll('.play-btn, .vjs-big-play-button, .jw-display-icon-container, [aria-label*="Play" i]');
+                btns.forEach(b => {
+                  if (b.id !== 'download-btn' && b.id !== 'loading-skip-btn' && b.id !== 'skip-intro-btn') {
+                    try { b.click(); } catch(e) {}
+                  }
+                });
+              }
             } catch(e) {}
             return null;
           })();
