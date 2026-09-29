@@ -76,6 +76,14 @@ export const DEFAULT_PROVIDERS: ProviderConfig[] = [
     animeUrl: 'https://vaplayer.ru/embed/anime/{malId}/{season}/{episode}',
     animeIdType: 'mal',
   },
+  {
+    id: 'toustream',
+    name: 'TouStream',
+    enabled: true,
+    icon: '⚡',
+    movieUrl: 'https://toustream.xyz/tou/movies/{tmdbId}',
+    tvUrl: 'https://toustream.xyz/tou/tv/{tmdbId}/{season}/{episode}',
+  },
 ];
 
 /** Build the final embed URL from a template + context values */

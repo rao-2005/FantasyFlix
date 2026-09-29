@@ -14,8 +14,16 @@ export interface ExtractedStreamResult {
   fileName?: string;
 }
 
-const CHROME_UA =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+function getPlatformUserAgent(): string {
+  if (process.platform === 'darwin') {
+    return 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+  } else if (process.platform === 'linux') {
+    return 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+  }
+  return 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+}
+
+const CHROME_UA = getPlatformUserAgent();
 
 const TMDB_API_KEY = '3bd196029e8addf396cb35cbe1692c7c';
 
@@ -61,6 +69,8 @@ const activeStreamHosts = new Set<string>([
   'celestialdreamer.lol',
   'p16-sg.tiktokcdn.com',
   'tiktokcdn.com',
+  'toustream.xyz',
+  'streams.toustream.xyz',
 ]);
 
 const hostReferers = new Map<string, string>([
@@ -79,6 +89,8 @@ const hostReferers = new Map<string, string>([
   ['vidlink.pro', 'https://vidlink.pro/'],
   ['bcdn.hakunaymatata.com', 'https://vidlink.pro/'],
   ['cacdn.hakunaymatata.com', 'https://vidlink.pro/'],
+  ['toustream.xyz', 'https://toustream.xyz/'],
+  ['streams.toustream.xyz', 'https://toustream.xyz/'],
 ]);
 
 /**
@@ -176,6 +188,8 @@ async function fetchSubtitlesForTitle(params: {
   season?: number;
   episode?: number;
   defaultSubs?: any[];
+  providerId?: string;
+  embedUrl?: string;
 }): Promise<Array<{ label: string; lang: string; url: string }>> {
   const result: Array<{ label: string; lang: string; url: string }> = [];
   const seen = new Set<string>();
@@ -195,6 +209,41 @@ async function fetchSubtitlesForTitle(params: {
           url,
         });
       }
+    }
+  }
+
+  // 1b. If TouStream, fetch rich multilingual subtitles directly from TouStream
+  if (params.providerId === 'toustream' || params.embedUrl?.includes('toustream.xyz')) {
+    try {
+      const subApi =
+        params.type === 'tv'
+          ? `https://streams.toustream.xyz/tou/subtitles?id=${params.tmdbId}&season=${params.season || 1}&episode=${params.episode || 1}`
+          : `https://streams.toustream.xyz/tou/subtitles?id=${params.tmdbId}`;
+
+      log.info(`[Subtitles] Fetching TouStream subtitles from: ${subApi}`);
+      const subRes = await axios.get(subApi, {
+        headers: { 'User-Agent': CHROME_UA, Referer: 'https://toustream.xyz/' },
+        timeout: 4500,
+      });
+
+      if (Array.isArray(subRes.data)) {
+        for (const s of subRes.data) {
+          const url = s.file || s.url;
+          if (!url) continue;
+          const label = s.label || 'Subtitles';
+          const key = `${label}-${url}`;
+          if (!seen.has(key)) {
+            seen.add(key);
+            result.push({
+              label,
+              lang: label.toLowerCase().slice(0, 2),
+              url,
+            });
+          }
+        }
+      }
+    } catch (err: any) {
+      log.warn('[Subtitles] TouStream subtitles fetch error:', err.message);
     }
   }
 
@@ -396,7 +445,16 @@ function sniffEmbedStream(embedUrl: string): Promise<{ streamUrls: string[]; sub
         !u.includes('/segment') &&
         !u.endsWith('.ts');
 
-      if ((isM3U8 || isDirectMp4) && !capturedStreams.includes(u)) {
+      // Check for TouStream proxy/direct stream endpoint (/tou/bp/?url=...)
+      const isTouStream =
+        (u.includes('streams.toustream.xyz') || u.includes('/tou/bp/')) &&
+        !u.includes('.jpg') &&
+        !u.includes('.png') &&
+        !u.includes('.webp') &&
+        !u.includes('/subtitles') &&
+        !u.includes('/intro');
+
+      if ((isM3U8 || isDirectMp4 || isTouStream) && !capturedStreams.includes(u)) {
         log.info(`[StreamSniffer] Captured valid stream: ${u}`);
         capturedStreams.push(u);
 
@@ -414,6 +472,14 @@ function sniffEmbedStream(embedUrl: string): Promise<{ streamUrls: string[]; sub
             activeStreamHosts.add('tiktokcdn.com');
             hostReferers.set('p16-sg.tiktokcdn.com', 'https://streamembed.cc/');
             hostReferers.set('tiktokcdn.com', 'https://streamembed.cc/');
+          }
+
+          // If stream is from TouStream, register all associated origins
+          if (streamHost.includes('toustream.xyz')) {
+            activeStreamHosts.add('streams.toustream.xyz');
+            activeStreamHosts.add('toustream.xyz');
+            hostReferers.set('streams.toustream.xyz', 'https://toustream.xyz/');
+            hostReferers.set('toustream.xyz', 'https://toustream.xyz/');
           }
         } catch {}
 
@@ -437,31 +503,83 @@ function sniffEmbedStream(embedUrl: string): Promise<{ streamUrls: string[]; sub
     // Attach request filter ONLY to the isolated sniffer session
     snifferSession.webRequest.onBeforeRequest(filter);
 
-    snifferWin.loadURL(embedUrl, { userAgent: CHROME_UA }).catch((err) => {
+    // Load embed page without hardcoded Windows UA override to avoid triggering Cloudflare Turnstile error 600010
+    snifferWin.loadURL(embedUrl).catch((err) => {
       log.warn(`[StreamSniffer] Load error on ${embedUrl}:`, err.message);
     });
 
-    // Auto-click play button in case provider doesn't autoplay
+    // Auto-click play button and check for exposed streams in page JS context
     const clickInterval = setInterval(() => {
       if (finished || snifferWin.isDestroyed()) {
         clearInterval(clickInterval);
         return;
       }
       try {
-        snifferWin.webContents.executeJavaScript(`
+        snifferWin.webContents
+          .executeJavaScript(`
           (function() {
             try {
+              // 1. Check if provider exposed stream URLs on window.currentStreams (e.g. TouStream)
+              if (window.currentStreams && typeof window.currentStreams === 'object') {
+                const urls = Object.entries(window.currentStreams)
+                  .filter(([k, v]) => k !== 'source' && k !== 'isHls' && typeof v === 'string' && v.startsWith('http'))
+                  .map(([, v]) => v);
+                if (urls.length > 0) return { type: 'streams', urls };
+              }
+
+              // 2. Check if video element has active source
+              const vid = document.getElementById('vid') || document.querySelector('video');
+              if (vid && vid.src && vid.src.startsWith('http')) {
+                return { type: 'streams', urls: [vid.src] };
+              }
+
+              // 3. Trigger autoplay / click play buttons
               const vids = document.querySelectorAll('video');
               vids.forEach(v => { v.muted = true; v.play().catch(() => {}); });
               const btns = document.querySelectorAll('button, .play-btn, .vjs-big-play-button, .jw-display-icon-container, [aria-label*="Play"]');
               btns.forEach(b => { try { b.click(); } catch(e) {} });
             } catch(e) {}
+            return null;
           })();
-        `).catch(() => {});
-      } catch {}
-    }, 800);
+        `)
+          .then((res: any) => {
+            if (res && res.type === 'streams' && Array.isArray(res.urls) && res.urls.length > 0) {
+              for (const u of res.urls) {
+                if (!capturedStreams.includes(u)) {
+                  log.info(`[StreamSniffer] Captured stream from DOM: ${u}`);
+                  capturedStreams.push(u);
+                  try {
+                    const streamHost = new URL(u).host;
+                    activeStreamHosts.add(streamHost);
+                    const embedOrigin = new URL(embedUrl).origin;
+                    hostReferers.set(streamHost, embedOrigin);
+                    hostReferers.set(new URL(embedUrl).host, embedOrigin);
+                    if (streamHost.includes('toustream.xyz')) {
+                      activeStreamHosts.add('streams.toustream.xyz');
+                      activeStreamHosts.add('toustream.xyz');
+                      hostReferers.set('streams.toustream.xyz', 'https://toustream.xyz/');
+                      hostReferers.set('toustream.xyz', 'https://toustream.xyz/');
+                    }
+                  } catch {}
+                }
+              }
 
-    // Timeout: 7 seconds max
+              if (!finished && capturedStreams.length > 0) {
+                finished = true;
+                clearInterval(clickInterval);
+                cleanup();
+                resolve({
+                  streamUrls: capturedStreams,
+                  subtitles: capturedSubs,
+                });
+              }
+            }
+          })
+          .catch(() => {});
+      } catch {}
+    }, 500);
+
+    // Timeout: 12 seconds max (gives Turnstile & multi-server fallbacks ample time to complete)
     setTimeout(() => {
       clearInterval(clickInterval);
       if (!finished) {
@@ -476,7 +594,7 @@ function sniffEmbedStream(embedUrl: string): Promise<{ streamUrls: string[]; sub
           resolve(null);
         }
       }
-    }, 7000);
+    }, 12000);
   });
 }
 
@@ -553,7 +671,16 @@ export function setupStreamExtractorIPC() {
         return;
       }
 
-      // 5. Other registered streaming hosts
+      // 5. TouStream stream proxy and endpoints
+      if (host.includes('toustream.xyz')) {
+        const headers = { ...details.requestHeaders };
+        headers['Referer'] = 'https://toustream.xyz/';
+        headers['Origin'] = 'https://toustream.xyz';
+        callback({ requestHeaders: headers });
+        return;
+      }
+
+      // 6. Other registered streaming hosts
       if (
         activeStreamHosts.has(host) ||
         pathname.includes('/playlist/') ||
@@ -582,6 +709,7 @@ export function setupStreamExtractorIPC() {
       const pathname = urlObj.pathname;
 
       const isMedia =
+        host.includes('toustream.xyz') ||
         host.includes('nextgencloudfabric.com') ||
         host.includes('hiddenmountaintravelstories') ||
         host.includes('tiktokcdn.com') ||
@@ -591,6 +719,7 @@ export function setupStreamExtractorIPC() {
         host.includes('hakunaymatata.com') ||
         host.includes('strem.io') ||
         activeStreamHosts.has(host) ||
+        pathname.includes('/tou/bp/') ||
         pathname.includes('/pl/') ||
         pathname.includes('/content/') ||
         pathname.includes('/playlist/') ||
@@ -916,6 +1045,8 @@ export function setupStreamExtractorIPC() {
           type,
           season,
           episode,
+          providerId,
+          embedUrl: targetEmbed,
           defaultSubs: sniffedResult.subtitles,
         });
 
@@ -967,11 +1098,16 @@ export function setupStreamExtractorIPC() {
       }
 
       log.info(`[StreamExtractor] Fetching subtitle from ${targetUrl}`);
+      const headers: Record<string, string> = {
+        'User-Agent': CHROME_UA,
+        Accept: 'text/vtt, text/plain, */*',
+      };
+      if (targetUrl.includes('toustream.xyz')) {
+        headers['Referer'] = 'https://toustream.xyz/';
+        headers['Origin'] = 'https://toustream.xyz';
+      }
       const res = await axios.get(targetUrl, {
-        headers: {
-          'User-Agent': CHROME_UA,
-          Accept: 'text/vtt, text/plain, */*',
-        },
+        headers,
         timeout: 10000,
         responseType: 'text',
       });
