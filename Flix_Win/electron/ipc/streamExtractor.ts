@@ -89,9 +89,11 @@ const hostReferers = new Map<string, string>([
   ['vidlink.pro', 'https://vidlink.pro/'],
   ['bcdn.hakunaymatata.com', 'https://vidlink.pro/'],
   ['cacdn.hakunaymatata.com', 'https://vidlink.pro/'],
-  ['toustream.xyz', 'https://toustream.xyz/'],
-  ['streams.toustream.xyz', 'https://toustream.xyz/'],
+  ['toustream.xyz', 'https://toustream.xyz/tou/movies/550'],
+  ['streams.toustream.xyz', 'https://toustream.xyz/tou/movies/550'],
 ]);
+
+let lastTouStreamReferer = 'https://toustream.xyz/tou/movies/550';
 
 /**
  * Resolve IMDB ID for a TMDB ID if not already known
@@ -482,8 +484,9 @@ function sniffEmbedStream(embedUrl: string): Promise<{ streamUrls: string[]; sub
           if (streamHost.includes('toustream.xyz')) {
             activeStreamHosts.add('streams.toustream.xyz');
             activeStreamHosts.add('toustream.xyz');
-            hostReferers.set('streams.toustream.xyz', 'https://toustream.xyz/');
-            hostReferers.set('toustream.xyz', 'https://toustream.xyz/');
+            lastTouStreamReferer = embedUrl;
+            hostReferers.set('streams.toustream.xyz', embedUrl);
+            hostReferers.set('toustream.xyz', embedUrl);
           }
         } catch {}
 
@@ -574,8 +577,9 @@ function sniffEmbedStream(embedUrl: string): Promise<{ streamUrls: string[]; sub
                     if (streamHost.includes('toustream.xyz')) {
                       activeStreamHosts.add('streams.toustream.xyz');
                       activeStreamHosts.add('toustream.xyz');
-                      hostReferers.set('streams.toustream.xyz', 'https://toustream.xyz/');
-                      hostReferers.set('toustream.xyz', 'https://toustream.xyz/');
+                      lastTouStreamReferer = embedUrl;
+                      hostReferers.set('streams.toustream.xyz', embedUrl);
+                      hostReferers.set('toustream.xyz', embedUrl);
                     }
                   } catch {}
                 }
@@ -691,8 +695,13 @@ export function setupStreamExtractorIPC() {
       // 5. TouStream stream proxy and endpoints
       if (host.includes('toustream.xyz')) {
         const headers = { ...details.requestHeaders };
-        headers['Referer'] = 'https://toustream.xyz/';
+        let referer = lastTouStreamReferer || hostReferers.get(host) || 'https://toustream.xyz/tou/movies/550';
+        if (!referer.includes('/tou/') && !referer.includes('/watch/')) {
+          referer = lastTouStreamReferer || 'https://toustream.xyz/tou/movies/550';
+        }
+        headers['Referer'] = referer;
         headers['Origin'] = 'https://toustream.xyz';
+        headers['User-Agent'] = CHROME_UA;
         callback({ requestHeaders: headers });
         return;
       }
@@ -767,6 +776,7 @@ export function setupStreamExtractorIPC() {
         headers['access-control-allow-origin'] = ['*'];
         headers['access-control-allow-methods'] = ['GET, POST, OPTIONS, HEAD'];
         headers['access-control-allow-headers'] = ['*'];
+        headers['access-control-expose-headers'] = ['Content-Range, Accept-Ranges, Content-Length'];
 
         // Fix obfuscated segments (.html or image extensions disguised as video segments)
         if (
@@ -1042,6 +1052,12 @@ export function setupStreamExtractorIPC() {
         ? `https://vaplayer.ru/embed/tv/${tmdbId}/${season}/${episode}`
         : `https://vaplayer.ru/embed/movie/${tmdbId}`);
 
+    if (providerId === 'toustream' || targetEmbed.includes('toustream.xyz')) {
+      lastTouStreamReferer = targetEmbed;
+      hostReferers.set('streams.toustream.xyz', targetEmbed);
+      hostReferers.set('toustream.xyz', targetEmbed);
+    }
+
     try {
       const sniffedResult = await sniffEmbedStream(targetEmbed);
       if (sniffedResult && sniffedResult.streamUrls && sniffedResult.streamUrls.length > 0) {
@@ -1053,7 +1069,12 @@ export function setupStreamExtractorIPC() {
             const h = new URL(u).host;
             activeStreamHosts.add(h);
             const embedOrigin = new URL(targetEmbed).origin;
-            hostReferers.set(h, embedOrigin);
+            if (h.includes('toustream.xyz') || targetEmbed.includes('toustream.xyz')) {
+              hostReferers.set(h, targetEmbed);
+              lastTouStreamReferer = targetEmbed;
+            } else {
+              hostReferers.set(h, embedOrigin);
+            }
           } catch {}
         }
 
