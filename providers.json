@@ -44,26 +44,6 @@
       "icon": "📡",
       "movieUrl": "https://vidsync.xyz/embed/movie/{tmdbId}?autoPlay=true",
       "tvUrl": "https://vidsync.xyz/embed/tv/{tmdbId}/{season}/{episode}?autoPlay=true&autoNext=true"
-    },
-    {
-      "id": "vidlink",
-      "name": "VidLink",
-      "enabled": true,
-      "icon": "🌍",
-      "movieUrl": "https://vidlink.pro/movie/{tmdbId}",
-      "tvUrl": "https://vidlink.pro/tv/{tmdbId}/{season}/{episode}",
-      "animeUrl": "https://vidlink.pro/anime/{tmdbId}/{season}/{episode}",
-      "animeIdType": "tmdb"
-    },
-    {
-      "id": "primesrc",
-      "name": "PrimeSrc",
-      "enabled": true,
-      "icon": "✨",
-      "movieUrl": "https://primesrc.me/embed/movie?tmdb={tmdbId}",
-      "tvUrl": "https://primesrc.me/embed/tv?tmdb={tmdbId}&season={season}&episode={episode}",
-      "animeUrl": "https://primesrc.me/embed/anime?mal={malId}&season={season}&episode={episode}",
-      "animeIdType": "mal"
     }
   ]
 }

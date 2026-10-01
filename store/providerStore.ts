@@ -20,26 +20,6 @@ interface ProviderState {
 
 let hasInitialized = false;
 
-function mergeWithDefaults(remoteProviders: ProviderConfig[]): ProviderConfig[] {
-  const map = new Map<string, ProviderConfig>();
-  // 1. Seed with DEFAULT_PROVIDERS (all 7 providers)
-  for (const p of DEFAULT_PROVIDERS) {
-    map.set(p.id.toLowerCase(), { ...p });
-  }
-  // 2. Overlay any remote configurations / additions
-  for (const p of remoteProviders) {
-    if (!p || !p.id) continue;
-    const key = p.id.toLowerCase();
-    const existing = map.get(key);
-    if (existing) {
-      map.set(key, { ...existing, ...p });
-    } else {
-      map.set(key, p);
-    }
-  }
-  return Array.from(map.values()).filter(p => p.enabled !== false);
-}
-
 export const useProviderStore = create<ProviderState>((set, get) => ({
   providers: DEFAULT_PROVIDERS.filter(p => p.enabled),
   selectedProviderId: DEFAULT_PROVIDERS.filter(p => p.enabled)[0]?.id ?? '',
@@ -60,33 +40,50 @@ export const useProviderStore = create<ProviderState>((set, get) => ({
         // Seed default providers via REST
         debugLog('[ProviderStore] No config found, seeding defaults...');
         const seedData = {
-          version: 2,
+          version: 1,
           lastUpdated: new Date().toISOString(),
-          providers: DEFAULT_PROVIDERS,
+          providers: [
+            {
+              id: "vaplayer",
+              name: "VaPlayer",
+              enabled: true,
+              movieUrl: "https://vaplayer.ru/embed/movie/{tmdbId}",
+              tvUrl: "https://vaplayer.ru/embed/tv/{tmdbId}/{season}/{episode}"
+            },
+            {
+              id: "vidrock",
+              name: "VidRock",
+              enabled: true,
+              movieUrl: "https://vidrock.net/movie/{tmdbId}",
+              tvUrl: "https://vidrock.net/tv/{tmdbId}/{season}/{episode}"
+            },
+            {
+              id: "cinesrc",
+              name: "Cinesrc",
+              enabled: true,
+              movieUrl: "https://cinesrc.st/embed/movie/{tmdbId}",
+              tvUrl: "https://cinesrc.st/embed/tv/{tmdbId}?s={season}&e={episode}"
+            },
+            {
+              id: "vidsync",
+              name: "VidSync",
+              enabled: true,
+              movieUrl: "https://vidsync.xyz/embed/movie/{tmdbId}?autoPlay=true",
+              tvUrl: "https://vidsync.xyz/embed/tv/{tmdbId}/{season}/{episode}?autoPlay=true&autoNext=true"
+            }
+          ]
         };
         await setDocument('config', 'providers', seedData);
-        set({
-          providers: DEFAULT_PROVIDERS.filter(p => p.enabled),
-          selectedProviderId: DEFAULT_PROVIDERS[0]?.id ?? '',
-          isLoading: false,
-        });
+        set({ isLoading: false });
         return;
       }
 
       const data = result.data;
-      const rawRemoteProviders: ProviderConfig[] = data.providers || [];
-      const providers = mergeWithDefaults(rawRemoteProviders);
+      const providers: ProviderConfig[] = (data.providers || []).filter(
+        (p: ProviderConfig) => p.enabled
+      );
 
-      debugLog(`[ProviderStore] REST merged ${providers.length} enabled providers`);
-
-      // If remote document was missing any default providers, update Firestore in background
-      if (providers.length > rawRemoteProviders.length) {
-        setDocument('config', 'providers', {
-          version: 2,
-          lastUpdated: new Date().toISOString(),
-          providers,
-        }).catch(e => debugLog(`[ProviderStore] Failed to update config: ${e}`));
-      }
+      debugLog(`[ProviderStore] REST returned ${providers.length} enabled providers`);
 
       if (providers.length > 0) {
         set((state) => ({
@@ -110,8 +107,10 @@ export const useProviderStore = create<ProviderState>((set, get) => ({
     try {
       const result = await getDocument('config', 'providers');
       if (result.exists && result.data) {
-        const rawRemoteProviders: ProviderConfig[] = result.data.providers || [];
-        const providers = mergeWithDefaults(rawRemoteProviders);
+        const data = result.data;
+        const providers: ProviderConfig[] = (data.providers || []).filter(
+          (p: ProviderConfig) => p.enabled
+        );
 
         if (providers.length > 0) {
           set((state) => ({
