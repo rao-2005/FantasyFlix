@@ -1,9 +1,13 @@
-import { AnimatePresence, motion } from 'framer-motion';
-import { ChevronLeft, ChevronRight, Play } from 'lucide-react';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
+import { ChevronLeft, ChevronRight, Info, Play } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { discoverMovies, fetchTrendingMovies, Movie } from '../api/tmdb';
 import { ContinueWatchingRow } from '../components/ContinueWatchingRow';
+import { FavoriteToggleButton } from '../components/ui/FavoriteToggleButton';
+import { FavoriteHeartBadge } from '../components/ui/FavoriteHeartBadge';
+import { useFavoritesStore } from '../store/favoritesStore';
+import { EASE_OUT_EXPO, buttonPressProps } from '../utils/animations';
 
 // ── Module-level cache ────────────────────────────────────────────────────────
 // Persists across React Router navigations (component unmount/remount).
@@ -18,9 +22,10 @@ export function HomePage() {
   const [trending, setTrending] = useState<Movie[]>(homeCache.trending);
   const [recommended, setRecommended] = useState<Movie[]>(homeCache.recommended);
   const [discover, setDiscover] = useState<Movie[]>(homeCache.discover);
-  const navigate = useNavigate();
-
   const [currentHeroIndex, setCurrentHeroIndex] = useState(0);
+  const [isHeroHovered, setIsHeroHovered] = useState(false);
+  const navigate = useNavigate();
+  const prefersReduced = useReducedMotion();
 
   // Fisher-Yates shuffle
   const shuffle = <T,>(arr: T[]): T[] => {
@@ -71,126 +76,280 @@ export function HomePage() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
-  useEffect(() => {
-    if (trending.length === 0) return;
-    const interval = setInterval(() => {
-      setCurrentHeroIndex(prev => (prev + 1) % 5);
-    }, 6000);
-    return () => clearInterval(interval);
-  }, [trending]);
-
-  const heroMovies = trending.slice(0, 5);
-  const heroMovie = heroMovies[currentHeroIndex] || null;
-  // Stable reference — inline trending.slice(1) would defeat MovieRow's memo
-  // (hero rotation re-renders HomePage every 6s)
+  const heroMovies = trending.slice(0, 7);
+  const heroMovie = heroMovies[currentHeroIndex % Math.max(1, heroMovies.length)] || null;
+  // Stable reference — memoized row won't re-render on hero rotation
   const trendingRow = React.useMemo(() => trending.slice(1), [trending]);
 
   return (
-    <motion.div
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      transition={{ duration: 0.4 }}
-      style={{ paddingBottom: 100 }}
-    >
-      {/* Hero Section */}
+    <div className="page-container">
+      {/* ── Full-Bleed Cinematic Hero Section (~70vh) ── */}
       {heroMovie && (
-        <div style={{ position: 'relative', width: '100%', height: '60vh', minHeight: 400, overflow: 'hidden', marginTop: 100 }}>
+        <section
+          onMouseEnter={() => setIsHeroHovered(true)}
+          onMouseLeave={() => setIsHeroHovered(false)}
+          onFocusCapture={() => setIsHeroHovered(true)}
+          onBlurCapture={() => setIsHeroHovered(false)}
+          style={{
+            position: 'relative',
+            width: '100%',
+            height: '70vh',
+            minHeight: 520,
+            maxHeight: 760,
+            overflow: 'hidden',
+          }}
+          aria-label="Featured Title"
+        >
           <AnimatePresence mode="wait">
             <motion.div
               key={heroMovie.id}
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              transition={{ duration: 0.6, ease: [0.22, 1, 0.36, 1] }}
-              style={{ position: 'absolute', inset: 0 }}
+              transition={{ duration: 0.8, ease: EASE_OUT_EXPO }}
+              style={{ position: 'absolute', inset: 0, overflow: 'hidden' }}
             >
-              {/* w1280 not original: original is 3–6MB / ~4K — big decode spike
-                  and VRAM per 6s rotation. 1280 is indistinguishable at 60vh. */}
+              {/* Ken Burns slow zoom backdrop that freezes on hover and resumes in place */}
               <img
+                key={`hero-img-${heroMovie.id}`}
                 src={`https://image.tmdb.org/t/p/w1280${heroMovie.backdrop_path}`}
                 decoding="async"
-                style={{ width: '100%', height: '100%', objectFit: 'cover', objectPosition: 'center 15%' }}
                 alt={heroMovie.title || heroMovie.name}
+                style={{
+                  width: '100%',
+                  height: '100%',
+                  objectFit: 'cover',
+                  objectPosition: 'center 20%',
+                  transform: 'translateZ(0)',
+                  willChange: 'transform',
+                  animation: prefersReduced ? 'none' : 'heroKenBurnsZoom 6s linear forwards',
+                  animationPlayState: isHeroHovered ? 'paused' : 'running',
+                }}
               />
+
+              {/* Ambient purple aura and bottom fade into void */}
               <div className="hero-aura" />
-              <div style={{ position: 'absolute', bottom: 60, left: 40, right: 40 }}>
-                <motion.h1
-                  initial={{ opacity: 0, y: 20 }}
+              <div
+                style={{
+                  position: 'absolute',
+                  inset: 0,
+                  background:
+                    'linear-gradient(90deg, rgba(7,6,12,0.92) 0%, rgba(7,6,12,0.6) 42%, transparent 75%)',
+                  pointerEvents: 'none',
+                }}
+              />
+
+              {/* Hero Metadata & Orchestrated Staggered Reveal */}
+              <div
+                style={{
+                  position: 'absolute',
+                  bottom: 72,
+                  left: 84,
+                  right: 48,
+                  maxWidth: 760,
+                  zIndex: 10,
+                }}
+              >
+                {/* Release Year / Rating Pills */}
+                <motion.div
+                  initial={{ opacity: 0, y: 14 }}
                   animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.5, delay: 0.1, ease: [0.22, 1, 0.36, 1] }}
-                  style={{ fontSize: '3rem', marginBottom: 16, display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}
+                  transition={{ duration: 0.45, delay: 0.1, ease: EASE_OUT_EXPO }}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 12,
+                    marginBottom: 14,
+                  }}
+                >
+                  <span style={{ fontSize: 13, color: 'var(--muted)', fontWeight: 500 }}>
+                    {heroMovie.release_date?.substring(0, 4) || heroMovie.first_air_date?.substring(0, 4)}
+                  </span>
+                  {heroMovie.vote_average ? (
+                    <span style={{ fontSize: 13, color: 'var(--muted)', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                      <span style={{ color: '#fbbf24' }}>★</span> {heroMovie.vote_average.toFixed(1)}
+                    </span>
+                  ) : null}
+                </motion.div>
+
+                {/* Title */}
+                <motion.h1
+                  initial={{ opacity: 0, y: 18 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.5, delay: 0.18, ease: EASE_OUT_EXPO }}
+                  style={{
+                    fontSize: 'clamp(2.4rem, 4.2vw, 3.8rem)',
+                    fontWeight: 700,
+                    letterSpacing: '-0.035em',
+                    lineHeight: 1.1,
+                    marginBottom: 16,
+                    textShadow: '0 4px 24px rgba(0,0,0,0.8)',
+                  }}
                 >
                   {heroMovie.title || heroMovie.name}
                 </motion.h1>
+
+                {/* 2-line Overview */}
                 <motion.p
-                  initial={{ opacity: 0, y: 18 }}
+                  initial={{ opacity: 0, y: 16 }}
                   animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.55, delay: 0.22, ease: [0.22, 1, 0.36, 1] }}
-                  style={{ maxWidth: 600, color: 'var(--text-secondary)', marginBottom: 24, fontSize: '1.1rem', lineHeight: 1.5 }}
+                  transition={{ duration: 0.5, delay: 0.26, ease: EASE_OUT_EXPO }}
+                  style={{
+                    color: 'var(--muted)',
+                    fontSize: '1.05rem',
+                    lineHeight: 1.55,
+                    marginBottom: 28,
+                    maxWidth: 580,
+                    display: '-webkit-box',
+                    WebkitLineClamp: 2,
+                    WebkitBoxOrient: 'vertical',
+                    overflow: 'hidden',
+                  }}
                 >
-                  {heroMovie.overview.length > 150 ? heroMovie.overview.substring(0, 150) + '...' : heroMovie.overview}
+                  {heroMovie.overview}
                 </motion.p>
-                <motion.button
+
+                {/* Primary Action (Play Now) + Secondary (View Details) */}
+                <motion.div
                   initial={{ opacity: 0, y: 14 }}
                   animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.5, delay: 0.34, ease: [0.22, 1, 0.36, 1] }}
-                  className="btn-primary"
-                  onClick={() => navigate(`/media/${heroMovie.media_type || 'movie'}/${heroMovie.id}`)}
-                  style={{ padding: '12px 32px', fontSize: 18, borderRadius: 24, backgroundColor: 'var(--accent)', color: 'white', border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 8, fontWeight: 'bold' }}
+                  transition={{ duration: 0.5, delay: 0.34, ease: EASE_OUT_EXPO }}
+                  style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}
                 >
-                  <Play fill="white" size={20} /> Play Now
-                </motion.button>
+                  <motion.button
+                    {...buttonPressProps}
+                    className="btn-primary"
+                    onClick={() => navigate(`/media/${heroMovie.media_type || 'movie'}/${heroMovie.id}`)}
+                    style={{
+                      padding: '13px 28px',
+                      fontSize: 16,
+                      borderRadius: 14,
+                    }}
+                  >
+                    <Play size={18} fill="currentColor" /> Watch Now
+                  </motion.button>
+
+                  <motion.button
+                    {...buttonPressProps}
+                    className="btn-secondary"
+                    onClick={() => navigate(`/media/${heroMovie.media_type || 'movie'}/${heroMovie.id}`)}
+                    style={{
+                      padding: '13px 24px',
+                      fontSize: 15,
+                      borderRadius: 14,
+                    }}
+                  >
+                    <Info size={18} /> Details
+                  </motion.button>
+
+                  {/* Favorite Toggle (+ smoothly turns to ✓) */}
+                  <FavoriteToggleButton item={heroMovie} size="large" />
+                </motion.div>
               </div>
             </motion.div>
           </AnimatePresence>
 
-          {/* Dots Indicator */}
-          <div style={{ position: 'absolute', bottom: 24, left: 40, display: 'flex', gap: 8, zIndex: 10 }}>
-            {heroMovies.map((_, index) => (
-              <div
-                key={index}
-                onClick={() => setCurrentHeroIndex(index)}
-                style={{
-                  height: 8,
-                  width: currentHeroIndex === index ? 32 : 8,
-                  borderRadius: 4,
-                  backgroundColor: 'rgba(255,255,255,0.3)',
-                  transition: 'width 0.3s ease',
-                  cursor: 'pointer',
-                  overflow: 'hidden',
-                  position: 'relative'
-                }}
-              >
-                {currentHeroIndex === index && (
-                  <motion.div
-                    key={`progress-${index}`}
-                    initial={{ width: '0%' }}
-                    animate={{ width: '100%' }}
-                    transition={{ duration: 6, ease: 'linear' }}
-                    style={{
-                      height: '100%',
-                      backgroundColor: 'var(--accent)',
-                      borderRadius: 4
-                    }}
-                  />
-                )}
-              </div>
-            ))}
+          {/* 6-Second Fill Progress Indicators */}
+          <div
+            style={{
+              position: 'absolute',
+              bottom: 24,
+              left: 84,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              zIndex: 20,
+            }}
+          >
+            {heroMovies.map((_, index) => {
+              const isSelected = currentHeroIndex === index;
+              return (
+                <button
+                  key={index}
+                  onClick={() => setCurrentHeroIndex(index)}
+                  aria-label={`Go to slide ${index + 1}`}
+                  style={{
+                    height: 5,
+                    width: isSelected ? 42 : 12,
+                    borderRadius: 3,
+                    backgroundColor: 'rgba(255, 255, 255, 0.18)',
+                    border: 'none',
+                    padding: 0,
+                    cursor: 'pointer',
+                    overflow: 'hidden',
+                    position: 'relative',
+                    transition: 'width 0.3s cubic-bezier(0.22, 1, 0.36, 1)',
+                  }}
+                >
+                  {isSelected && (
+                    <div
+                      key={`progress-${currentHeroIndex}`}
+                      onAnimationEnd={() => {
+                        if (heroMovies.length > 1) {
+                          setCurrentHeroIndex((prev) => (prev + 1) % heroMovies.length);
+                        }
+                      }}
+                      style={{
+                        height: '100%',
+                        backgroundColor: 'var(--accent)',
+                        boxShadow: '0 0 8px var(--accent-glow)',
+                        borderRadius: 3,
+                        animation: 'heroProgressFill 6s linear forwards',
+                        animationPlayState: isHeroHovered ? 'paused' : 'running',
+                      }}
+                    />
+                  )}
+                </button>
+              );
+            })}
           </div>
-        </div>
+        </section>
       )}
 
-      <div style={{ padding: '0 40px', marginTop: trending.length === 0 ? 120 : 0 }}>
+      {/* ── Content Rows ── */}
+      <div style={{ padding: '0 48px 0 84px', marginTop: trending.length === 0 ? 96 : 16 }}>
+        {/* Continue watching sits first */}
         <ContinueWatchingRow />
-        <MovieRow title="Trending Now" movies={trendingRow} loading={trending.length === 0} index={0} />
-        <MovieRow title="Recommended For You" movies={recommended} loading={recommended.length === 0} index={1} />
-        <MovieRow title="Discover" movies={discover} loading={discover.length === 0} index={2} />
+
+        {/* Horizontal media carousels */}
+        <MovieRow
+          title="Trending Now"
+          movies={trendingRow}
+          loading={trending.length === 0}
+          index={0}
+        />
+        <MovieRow
+          title="Recommended For You"
+          movies={recommended}
+          loading={recommended.length === 0}
+          index={1}
+        />
+        <MovieRow
+          title="Discover"
+          movies={discover}
+          loading={discover.length === 0}
+          index={2}
+        />
       </div>
-    </motion.div>
+    </div>
   );
 }
 
-function MovieRowInner({ title, movies, loading, index = 0 }: { title: string, movies: Movie[], loading?: boolean, index?: number }) {
+// ── Memoized MovieRow ────────────────────────────────────────────────────────
+// Hero rotation re-renders HomePage every 6s; rows stay memoized to avoid
+// continuous 60-item DOM reconciliation lag.
+function MovieRowInner({
+  title,
+  movies,
+  loading,
+  index = 0,
+}: {
+  title: string;
+  movies: Movie[];
+  loading?: boolean;
+  index?: number;
+}) {
+  const isFavorite = useFavoritesStore((s) => s.isFavorite);
   const scrollRef = React.useRef<HTMLDivElement>(null);
   const [isHovered, setIsHovered] = useState(false);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
@@ -199,8 +358,8 @@ function MovieRowInner({ title, movies, loading, index = 0 }: { title: string, m
   const checkScroll = () => {
     if (scrollRef.current) {
       const { scrollLeft, scrollWidth, clientWidth } = scrollRef.current;
-      setCanScrollLeft(scrollLeft > 0);
-      setCanScrollRight(Math.ceil(scrollLeft + clientWidth) < scrollWidth);
+      setCanScrollLeft(scrollLeft > 6);
+      setCanScrollRight(Math.ceil(scrollLeft + clientWidth) < scrollWidth - 10);
     }
   };
 
@@ -213,74 +372,94 @@ function MovieRowInner({ title, movies, loading, index = 0 }: { title: string, m
   const scroll = (direction: 'left' | 'right') => {
     if (scrollRef.current) {
       const { clientWidth } = scrollRef.current;
-      const scrollAmount = direction === 'left' ? -clientWidth + 100 : clientWidth - 100;
+      const scrollAmount = direction === 'left' ? -clientWidth + 120 : clientWidth - 120;
       scrollRef.current.scrollBy({ left: scrollAmount, behavior: 'smooth' });
     }
   };
 
   return (
     <motion.div
-      initial={{ opacity: 0, y: 24 }}
+      initial={{ opacity: 0, y: 20 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.5, delay: 0.15 + index * 0.12, ease: [0.22, 1, 0.36, 1] }}
-      style={{ marginTop: 32 }}
+      transition={{ duration: 0.45, delay: 0.1 + index * 0.1, ease: EASE_OUT_EXPO }}
+      style={{ marginTop: 36 }}
     >
-      <h2 style={{ fontSize: '1.5rem', marginBottom: 16, fontWeight: 600 }}>{title}</h2>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
+        <h2 style={{ fontSize: '1.35rem', fontWeight: 600, letterSpacing: '-0.02em' }}>
+          {title}
+        </h2>
+      </div>
+
       <div
-        style={{ position: 'relative' }}
+        className="row-scroll-container"
         onMouseEnter={() => setIsHovered(true)}
         onMouseLeave={() => setIsHovered(false)}
       >
+        {/* Left Arrow Button */}
         {isHovered && canScrollLeft && (
           <button
             onClick={() => scroll('left')}
-            style={{ position: 'absolute', left: -20, top: '46%', transform: 'translateY(-50%)', zIndex: 20, width: 44, height: 44, borderRadius: '50%', backgroundColor: 'rgba(0,0,0,0.8)', color: 'white', border: '1px solid rgba(255,255,255,0.2)', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', boxShadow: '0 4px 12px rgba(0,0,0,0.5)' }}
+            className="row-scroll-btn left"
+            aria-label="Scroll left"
           >
-            <ChevronLeft size={28} />
+            <ChevronLeft size={24} />
           </button>
         )}
 
+        {/* Scrollable Track with Edge Fade Masks */}
         <div
           ref={scrollRef}
           onScroll={checkScroll}
-          style={{
-            display: 'flex',
-            overflowX: 'auto',
-            gap: 16,
-            paddingTop: 24,
-            paddingBottom: 24,
-            paddingLeft: 8,
-            paddingRight: 8,
-            marginTop: -20,
-            marginBottom: -12,
-            marginLeft: -8,
-            marginRight: -8,
-            scrollBehavior: 'smooth',
-          }}
+          className="row-scroll-track"
         >
           {loading
-            ? Array.from({ length: 8 }).map((_, i) => <div key={i} className="skeleton-tile" />)
-            : movies.map(movie => (
-            <Link to={`/media/${movie.media_type || 'movie'}/${movie.id}`} key={movie.id} style={{ textDecoration: 'none', display: 'block', flexShrink: 0 }}>
-              <div className="poster-tile">
-                <img
-                  src={`https://image.tmdb.org/t/p/w342${movie.poster_path}`}
-                  alt={movie.title || movie.name}
-                  loading="lazy"
-                  decoding="async"
-                />
-                <h3>{movie.title || movie.name}</h3>
-              </div>
-            </Link>
-          ))}
+            ? Array.from({ length: 8 }).map((_, i) => (
+                <div key={i} className="skeleton-tile" />
+              ))
+            : movies.map((movie) => (
+                <Link
+                  to={`/media/${movie.media_type || 'movie'}/${movie.id}`}
+                  key={movie.id}
+                  style={{ textDecoration: 'none', color: 'inherit', display: 'block', flexShrink: 0 }}
+                >
+                  <div className="poster-tile">
+                    <div className="poster-tile-image-wrap">
+                      {/* Heart mark badge if added to favourites */}
+                      <FavoriteHeartBadge isFavorite={isFavorite(movie.id)} />
+
+                      <img
+                        src={`https://image.tmdb.org/t/p/w342${movie.poster_path}`}
+                        alt={movie.title || movie.name}
+                        loading="lazy"
+                        decoding="async"
+                      />
+                      {/* Quick info hover overlay */}
+                      <div className="poster-card-overlay">
+                        <div style={{ fontSize: 13, fontWeight: 700, color: '#ffffff', lineHeight: 1.25 }}>
+                          {movie.title || movie.name}
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 4, fontSize: 11, color: 'var(--muted)' }}>
+                          <span>{movie.release_date?.substring(0, 4) || movie.first_air_date?.substring(0, 4)}</span>
+                          {movie.vote_average ? (
+                            <span style={{ color: '#fbbf24' }}>★ {movie.vote_average.toFixed(1)}</span>
+                          ) : null}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="poster-tile-title">{movie.title || movie.name}</div>
+                  </div>
+                </Link>
+              ))}
         </div>
 
+        {/* Right Arrow Button */}
         {isHovered && canScrollRight && (
           <button
             onClick={() => scroll('right')}
-            style={{ position: 'absolute', right: -20, top: '46%', transform: 'translateY(-50%)', zIndex: 20, width: 44, height: 44, borderRadius: '50%', backgroundColor: 'rgba(0,0,0,0.8)', color: 'white', border: '1px solid rgba(255,255,255,0.2)', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', boxShadow: '0 4px 12px rgba(0,0,0,0.5)' }}
+            className="row-scroll-btn right"
+            aria-label="Scroll right"
           >
-            <ChevronRight size={28} />
+            <ChevronRight size={24} />
           </button>
         )}
       </div>
@@ -288,6 +467,4 @@ function MovieRowInner({ title, movies, loading, index = 0 }: { title: string, m
   );
 }
 
-// Memoized: hero rotation re-renders HomePage every 6s; rows haven't changed
-// and re-rendering 60 poster tiles each cycle is the main nav-lag source.
 const MovieRow = React.memo(MovieRowInner);

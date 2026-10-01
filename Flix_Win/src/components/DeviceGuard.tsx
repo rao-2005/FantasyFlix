@@ -272,8 +272,9 @@ function GateScreen({ children }: { children: React.ReactNode }) {
       position: 'fixed', inset: 0,
       display: 'flex', flexDirection: 'column',
       alignItems: 'center', justifyContent: 'center',
-      backgroundColor: '#0f1014', color: 'white',
+      backgroundColor: 'var(--void, #07060C)', color: 'var(--text, #F3F1FA)',
       padding: 32, userSelect: 'none',
+      zIndex: 99999,
     }}>
       <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
       {children}
@@ -285,8 +286,8 @@ function Spinner() {
   return (
     <div style={{
       width: 48, height: 48,
-      border: '3px solid rgba(255,255,255,0.1)',
-      borderTopColor: '#8B5CF6',
+      border: '3px solid rgba(255,255,255,0.08)',
+      borderTopColor: 'var(--accent, #8B5CF7)',
       borderRadius: '50%',
       animation: 'spin 0.8s linear infinite',
       marginBottom: 20,
@@ -296,7 +297,7 @@ function Spinner() {
 
 function GateTitle({ children }: { children: React.ReactNode }) {
   return (
-    <h1 style={{ fontSize: 28, fontWeight: 700, marginBottom: 12, marginTop: 8, textAlign: 'center' }}>
+    <h1 style={{ fontSize: 28, fontWeight: 700, marginBottom: 12, marginTop: 8, textAlign: 'center', letterSpacing: '-0.025em' }}>
       {children}
     </h1>
   );
@@ -304,7 +305,7 @@ function GateTitle({ children }: { children: React.ReactNode }) {
 
 function GateSubtitle({ children }: { children: React.ReactNode }) {
   return (
-    <p style={{ fontSize: 15, color: 'rgba(255,255,255,0.55)', textAlign: 'center', lineHeight: 1.6, maxWidth: 360 }}>
+    <p style={{ fontSize: 15, color: 'var(--muted, #8D88A3)', textAlign: 'center', lineHeight: 1.6, maxWidth: 360 }}>
       {children}
     </p>
   );
@@ -312,7 +313,7 @@ function GateSubtitle({ children }: { children: React.ReactNode }) {
 
 function GateText({ children }: { children: React.ReactNode }) {
   return (
-    <p style={{ fontSize: 15, color: 'rgba(255,255,255,0.5)', marginTop: 16 }}>
+    <p style={{ fontSize: 15, color: 'var(--muted, #8D88A3)', marginTop: 16 }}>
       {children}
     </p>
   );
@@ -321,9 +322,9 @@ function GateText({ children }: { children: React.ReactNode }) {
 const inputStyle: React.CSSProperties = {
   display: 'block', width: '100%',
   padding: '14px 16px', marginBottom: 12,
-  background: 'rgba(255,255,255,0.07)',
-  border: '1px solid rgba(255,255,255,0.15)',
-  borderRadius: 12, color: 'white',
+  background: 'var(--raised, #15121F)',
+  border: '1px solid var(--line, rgba(255,255,255,0.08))',
+  borderRadius: 12, color: 'var(--text, #F3F1FA)',
   fontSize: 15, outline: 'none',
   boxSizing: 'border-box',
 };
@@ -331,9 +332,10 @@ const inputStyle: React.CSSProperties = {
 const btnStyle: React.CSSProperties = {
   display: 'block', width: '100%',
   padding: '14px 16px',
-  background: '#8B5CF6',
+  background: 'var(--accent, #8B5CF7)',
   border: 'none', borderRadius: 12,
   color: 'white', fontSize: 15, fontWeight: 600,
   cursor: 'pointer', transition: 'opacity 0.2s',
   boxSizing: 'border-box',
+  boxShadow: '0 4px 14px var(--accent-glow, rgba(139, 92, 247, 0.35))',
 };

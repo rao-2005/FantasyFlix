@@ -60,30 +60,18 @@ export const useWatchPartyStore = create<WatchPartyState>((set, get) => {
 
   const startPolling = (roomId: string, isHost: boolean) => {
     stopPolling();
+    // Hosts are the broadcasters / source of truth; hosts never poll their own room
+    if (isHost) return;
+
     pollInterval = setInterval(async () => {
       try {
         const docResult = await getDocument('watchParties', roomId);
         if (!docResult.exists) {
-          // Document was deleted entirely
-          resetState();
-          if (!isHost) {
-            set({
-              notification: {
-                title: 'Watch Party Ended',
-                message: 'The host has closed the watch party.',
-                icon: 'log-out-outline',
-                iconColor: '#FF3B30',
-              },
-            });
+          // If it was a network/server failure, do NOT wipe the session
+          if (docResult.networkError) {
+            return;
           }
-          return;
-        }
-
-        const data = docResult.data;
-        if (!data) return;
-
-        // Host set hostActive to false → they left
-        if (!isHost && data.hostActive === false) {
+          // Genuine 404: Document was deleted entirely
           resetState();
           set({
             notification: {
@@ -96,19 +84,34 @@ export const useWatchPartyStore = create<WatchPartyState>((set, get) => {
           return;
         }
 
-        if (!isHost) {
+        const data = docResult.data;
+        if (!data) return;
+
+        // Host set hostActive to false → they left
+        if (data.hostActive === false) {
+          resetState();
           set({
-            tmdbId: data.tmdbId,
-            mediaType: data.mediaType,
-            season: data.season ?? 1,
-            episode: data.episode ?? 1,
-            server: data.server,
-            mirror: data.mirror ?? 0,
-            timestamp: data.timestamp ?? 0,
-            isPlaying: data.isPlaying ?? false,
-            lastUpdatedAt: data.lastUpdatedAt ?? Date.now(),
+            notification: {
+              title: 'Watch Party Ended',
+              message: 'The host has closed the watch party.',
+              icon: 'log-out-outline',
+              iconColor: '#FF3B30',
+            },
           });
+          return;
         }
+
+        set({
+          tmdbId: data.tmdbId,
+          mediaType: data.mediaType,
+          season: data.season ?? 1,
+          episode: data.episode ?? 1,
+          server: data.server,
+          mirror: data.mirror ?? 0,
+          timestamp: data.timestamp ?? 0,
+          isPlaying: data.isPlaying ?? false,
+          lastUpdatedAt: data.lastUpdatedAt ?? Date.now(),
+        });
       } catch (e) {
         console.warn('WatchParty poll failed', e);
       }
@@ -161,7 +164,7 @@ export const useWatchPartyStore = create<WatchPartyState>((set, get) => {
         },
       });
 
-      startPolling(newRoomId, true);
+      // Note: Host does NOT poll, host broadcasts state updates
       return newRoomId;
     },
 
@@ -199,7 +202,16 @@ export const useWatchPartyStore = create<WatchPartyState>((set, get) => {
       const { roomId, isHost } = get();
       if (!roomId || !isHost) return;
 
-      set({ ...updates });
+      set((current) => {
+        let changed = false;
+        for (const [k, v] of Object.entries(updates)) {
+          if ((current as any)[k] !== v) {
+            changed = true;
+            break;
+          }
+        }
+        return changed ? { ...current, ...updates } : current;
+      });
 
       await mergeDocument('watchParties', roomId, {
         ...updates,

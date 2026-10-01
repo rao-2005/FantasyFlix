@@ -1,14 +1,17 @@
 /**
- * SearchPage — with auto-focus, persistent state, clear button, search history,
+ * SearchPage — auto-focus, persistent module cache, search history chips,
  * and Popular Searches when no query is entered.
  */
 
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Search, SearchX, X, Clock, Trash2, TrendingUp } from 'lucide-react';
+import { Search, SearchX, X, Clock, TrendingUp } from 'lucide-react';
 import { searchMovies, fetchTrendingMovies, Movie } from '../api/tmdb';
 import { Link } from 'react-router-dom';
 import { useSearchHistoryStore } from '../store/searchHistoryStore';
+import { useFavoritesStore } from '../store/favoritesStore';
+import { FavoriteHeartBadge } from '../components/ui/FavoriteHeartBadge';
+import { EASE_OUT_EXPO, buttonPressProps } from '../utils/animations';
 
 // ── Module-level cache so state survives navigation ──────────────────────────
 let cachedQuery = '';
@@ -26,15 +29,16 @@ export function SearchPage() {
   const [focused, setFocused] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  // Search history
+  // Search history store
   const history = useSearchHistoryStore(s => s.history);
   const addToHistory = useSearchHistoryStore(s => s.addToHistory);
   const removeFromHistory = useSearchHistoryStore(s => s.removeFromHistory);
   const clearHistory = useSearchHistoryStore(s => s.clearHistory);
+  const isFavorite = useFavoritesStore(s => s.isFavorite);
 
   // Auto-focus on mount
   useEffect(() => {
-    const t = setTimeout(() => inputRef.current?.focus(), 100);
+    const t = setTimeout(() => inputRef.current?.focus(), 80);
     return () => clearTimeout(t);
   }, []);
 
@@ -62,7 +66,7 @@ export function SearchPage() {
     cachedSearched = searched;
   }, [query, results, searched]);
 
-  // Live debounced search when user enters input
+  // Live debounced search when user types
   useEffect(() => {
     const trimmed = query.trim();
     if (!trimmed) {
@@ -83,7 +87,7 @@ export function SearchPage() {
       } finally {
         setIsSearching(false);
       }
-    }, 300);
+    }, 280);
 
     return () => clearTimeout(timer);
   }, [query]);
@@ -127,16 +131,23 @@ export function SearchPage() {
   };
 
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 10 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.4 }}
-      className="page-content"
-      style={{ marginTop: 100 }}
-    >
-      <form onSubmit={handleSubmit} style={{ marginBottom: 28, position: 'relative' }}>
-        {/* Search input wrapper */}
-        <div style={{ position: 'relative' }}>
+    <div className="page-content" style={{ maxWidth: 1200, margin: '0 auto', paddingTop: 60 }}>
+      {/* ── Search Input with Focus Ring & Glow ── */}
+      <form onSubmit={handleSubmit} style={{ marginBottom: 36, position: 'relative' }}>
+        <div style={{ position: 'relative', width: '100%', maxWidth: 780, margin: '0 auto' }}>
+          <Search
+            size={22}
+            color={focused ? 'var(--accent)' : 'var(--muted)'}
+            style={{
+              position: 'absolute',
+              left: 20,
+              top: '50%',
+              transform: 'translateY(-50%)',
+              transition: 'color 0.2s ease',
+              pointerEvents: 'none',
+            }}
+          />
+
           <input
             ref={inputRef}
             type="text"
@@ -144,18 +155,20 @@ export function SearchPage() {
             onChange={e => setQuery(e.target.value)}
             onFocus={() => setFocused(true)}
             onBlur={() => setFocused(false)}
-            placeholder="Search for movies, TV shows..."
+            placeholder="Search movies, TV shows, and people…"
             style={{
               width: '100%',
-              padding: '16px 52px 16px 24px',
-              borderRadius: 12,
-              border: focused ? '1px solid rgba(139,92,246,0.55)' : '1px solid transparent',
-              backgroundColor: 'rgba(255,255,255,0.08)',
-              color: 'white',
+              padding: '18px 56px 18px 56px',
+              borderRadius: 16,
+              border: focused ? '1px solid var(--accent)' : '1px solid var(--line)',
+              backgroundColor: 'var(--surface)',
+              color: 'var(--text)',
               fontSize: 18,
               outline: 'none',
-              boxShadow: focused ? '0 0 0 4px rgba(139,92,246,0.12), 0 0 24px rgba(139,92,246,0.15)' : 'none',
-              transition: 'border-color 0.25s ease, box-shadow 0.25s ease',
+              boxShadow: focused
+                ? '0 0 0 4px var(--accent-soft), 0 8px 30px rgba(0,0,0,0.6), 0 0 24px var(--accent-glow)'
+                : '0 4px 18px rgba(0,0,0,0.4)',
+              transition: 'border-color 0.22s ease, box-shadow 0.22s ease, background-color 0.22s ease',
             }}
           />
 
@@ -166,58 +179,52 @@ export function SearchPage() {
                 initial={{ opacity: 0, scale: 0.7 }}
                 animate={{ opacity: 1, scale: 1 }}
                 exit={{ opacity: 0, scale: 0.7 }}
+                whileHover={{ scale: 1.1 }}
+                whileTap={{ scale: 0.92 }}
                 transition={{ duration: 0.15 }}
                 type="button"
                 onClick={handleClear}
+                aria-label="Clear search"
                 style={{
                   position: 'absolute',
-                  right: 16,
+                  right: 18,
                   top: 0,
                   bottom: 0,
                   margin: 'auto 0',
-                  background: 'rgba(255,255,255,0.1)',
-                  border: 'none',
+                  background: 'var(--raised)',
+                  border: '1px solid var(--line)',
                   borderRadius: '50%',
-                  width: 28,
-                  height: 28,
+                  width: 30,
+                  height: 30,
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
                   cursor: 'pointer',
-                  color: 'rgba(255,255,255,0.6)',
-                  transition: 'background 0.15s, color 0.15s',
-                }}
-                onMouseEnter={e => {
-                  e.currentTarget.style.background = 'rgba(255,255,255,0.2)';
-                  e.currentTarget.style.color = 'white';
-                }}
-                onMouseLeave={e => {
-                  e.currentTarget.style.background = 'rgba(255,255,255,0.1)';
-                  e.currentTarget.style.color = 'rgba(255,255,255,0.6)';
+                  color: 'var(--muted)',
                 }}
               >
-                <X size={14} strokeWidth={2.5} />
+                <X size={15} />
               </motion.button>
             )}
           </AnimatePresence>
         </div>
       </form>
 
-      {/* ─── Mode 1: No Query Entered → Recent Searches Chips + Popular Searches ─── */}
+      {/* ── Mode 1: No Query Entered → Recent Searches Chips + Popular Searches ── */}
       {!query.trim() && (
         <div>
-          {/* Recent Searches Pills (matches reference image) */}
+          {/* Recent Searches Chips */}
           {history.length > 0 && (
-            <div style={{ marginBottom: 28 }}>
+            <div style={{ marginBottom: 36, maxWidth: 900, margin: '0 auto 36px auto' }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
-                <span style={{
-                  fontSize: 12,
-                  fontWeight: 700,
-                  letterSpacing: '0.08em',
-                  textTransform: 'uppercase',
-                  color: 'var(--text-secondary)',
-                }}>
-                  Recent Searches
+                <span
+                  style={{
+                    fontSize: 13,
+                    fontWeight: 600,
+                    color: 'var(--muted)',
+                  }}
+                >
+                  Recent searches
                 </span>
                 <button
                   type="button"
@@ -225,26 +232,21 @@ export function SearchPage() {
                   style={{
                     background: 'none',
                     border: 'none',
-                    color: 'var(--text-secondary)',
-                    fontSize: 12,
+                    color: 'var(--muted)',
+                    fontSize: 13,
                     cursor: 'pointer',
-                    padding: '2px 6px',
+                    padding: '2px 8px',
                     borderRadius: 4,
                     transition: 'color 0.15s ease',
                   }}
                   onMouseEnter={e => (e.currentTarget.style.color = '#f87171')}
-                  onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-secondary)')}
+                  onMouseLeave={e => (e.currentTarget.style.color = 'var(--muted)')}
                 >
                   Clear all
                 </button>
               </div>
 
-              <div style={{
-                display: 'flex',
-                flexWrap: 'wrap',
-                gap: 10,
-                alignItems: 'center',
-              }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
                 {history.map(q => (
                   <div
                     key={q}
@@ -252,15 +254,15 @@ export function SearchPage() {
                     className="search-history-chip"
                     title={`Search "${q}"`}
                   >
-                    <Clock size={16} color="var(--text-secondary)" style={{ flexShrink: 0 }} />
+                    <Clock size={14} color="var(--muted)" style={{ flexShrink: 0 }} />
                     <span>{q}</span>
                     <button
                       type="button"
                       onClick={(e) => handleRemoveHistory(e, q)}
                       className="search-history-chip-remove"
-                      title="Remove from history"
+                      aria-label="Remove search history item"
                     >
-                      <X size={14} />
+                      <X size={13} />
                     </button>
                   </div>
                 ))}
@@ -268,18 +270,18 @@ export function SearchPage() {
             </div>
           )}
 
-          {/* Popular Searches */}
+          {/* Popular Searches Grid */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 20 }}>
-            <TrendingUp size={22} color="var(--accent)" />
-            <h2 style={{ fontSize: '1.4rem', fontWeight: 600, color: 'var(--text-primary)', margin: 0 }}>
-              Popular Searches
+            <TrendingUp size={20} color="var(--accent)" />
+            <h2 style={{ fontSize: '1.35rem', fontWeight: 600, color: 'var(--text)', margin: 0 }}>
+              Popular searches
             </h2>
           </div>
 
           {loadingPopular && popular.length === 0 ? (
             <div className="movies-grid">
               {Array.from({ length: 12 }).map((_, i) => (
-                <div key={i} className="skeleton-tile" style={{ width: '100%', height: 'auto', aspectRatio: '2/3', borderRadius: 16 }} />
+                <div key={i} className="skeleton-tile" style={{ width: '100%', height: 'auto', aspectRatio: '2/3', borderRadius: 14 }} />
               ))}
             </div>
           ) : (
@@ -291,26 +293,39 @@ export function SearchPage() {
                   style={{ textDecoration: 'none', color: 'inherit', display: 'block' }}
                 >
                   <motion.div
-                    className="movie-card"
+                    className="poster-card"
                     initial={{ opacity: 0, y: 16 }}
                     animate={{ opacity: 1, y: 0 }}
-                    transition={{ duration: 0.35, delay: Math.min(i * 0.03, 0.4), ease: [0.22, 1, 0.36, 1] }}
+                    transition={{ duration: 0.35, delay: Math.min(i * 0.03, 0.4), ease: EASE_OUT_EXPO }}
                   >
+                    {/* Heart mark badge if added to favourites */}
+                    <FavoriteHeartBadge isFavorite={isFavorite(movie.id)} />
+
                     {movie.poster_path ? (
                       <img
                         src={`https://image.tmdb.org/t/p/w500${movie.poster_path}`}
                         alt={movie.title || movie.name}
                         loading="lazy"
                         decoding="async"
-                        style={{ width: '100%', height: '100%', objectFit: 'cover', borderRadius: 16 }}
                       />
                     ) : (
                       <div style={{ padding: 16, display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', textAlign: 'center' }}>
                         {movie.title || movie.name}
                       </div>
                     )}
+                    <div className="poster-card-overlay">
+                      <div style={{ fontSize: 13, fontWeight: 700, color: '#ffffff', lineHeight: 1.25 }}>
+                        {movie.title || movie.name}
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 4, fontSize: 11, color: 'var(--muted)' }}>
+                        <span>{movie.release_date?.substring(0, 4) || movie.first_air_date?.substring(0, 4)}</span>
+                        {movie.vote_average ? (
+                          <span style={{ color: '#fbbf24' }}>★ {movie.vote_average.toFixed(1)}</span>
+                        ) : null}
+                      </div>
+                    </div>
                   </motion.div>
-                  <div style={{ marginTop: 8, fontSize: '0.9rem', fontWeight: 500, color: 'var(--text-primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  <div style={{ marginTop: 8, fontSize: '0.9rem', fontWeight: 500, color: 'var(--text)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                     {movie.title || movie.name}
                   </div>
                 </Link>
@@ -320,31 +335,36 @@ export function SearchPage() {
         </div>
       )}
 
-      {/* ─── Mode 2: Query Entered → Search Results ─── */}
+      {/* ── Mode 2: Query Entered → Search Results ── */}
       {query.trim() !== '' && (
         <div>
           {isSearching && results.length === 0 ? (
             <div className="movies-grid">
               {Array.from({ length: 12 }).map((_, i) => (
-                <div key={i} className="skeleton-tile" style={{ width: '100%', height: 'auto', aspectRatio: '2/3', borderRadius: 16 }} />
+                <div key={i} className="skeleton-tile" style={{ width: '100%', height: 'auto', aspectRatio: '2/3', borderRadius: 14 }} />
               ))}
             </div>
           ) : results.length === 0 && searched ? (
             <motion.div
-              initial={{ opacity: 0, y: 10 }}
+              initial={{ opacity: 0, y: 12 }}
               animate={{ opacity: 1, y: 0 }}
-              style={{ textAlign: 'center', paddingTop: 60, color: 'var(--text-secondary)' }}
+              transition={{ duration: 0.35, ease: EASE_OUT_EXPO }}
+              style={{ textAlign: 'center', paddingTop: 80, color: 'var(--muted)' }}
             >
-              <SearchX size={44} style={{ marginBottom: 12, opacity: 0.4 }} />
-              <p style={{ fontSize: 16 }}>No results for "{query}".</p>
-              <p style={{ fontSize: 14, marginTop: 4 }}>Check the spelling or try a different title.</p>
+              <SearchX size={52} color="var(--muted)" style={{ marginBottom: 16, opacity: 0.4 }} />
+              <h2 style={{ fontSize: '1.25rem', fontWeight: 600, color: 'var(--text)', marginBottom: 6 }}>
+                No results for "{query}"
+              </h2>
+              <p style={{ fontSize: 14, color: 'var(--muted)' }}>
+                Try searching for another movie or TV show title.
+              </p>
             </motion.div>
           ) : (
             <>
               {results.length > 0 && (
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 20 }}>
                   <Search size={20} color="var(--accent)" />
-                  <h2 style={{ fontSize: '1.4rem', fontWeight: 600, color: 'var(--text-primary)', margin: 0 }}>
+                  <h2 style={{ fontSize: '1.35rem', fontWeight: 600, color: 'var(--text)', margin: 0 }}>
                     Results for "{query}"
                   </h2>
                 </div>
@@ -357,26 +377,39 @@ export function SearchPage() {
                     style={{ textDecoration: 'none', color: 'inherit', display: 'block' }}
                   >
                     <motion.div
-                      className="movie-card"
-                      initial={{ opacity: 0, y: 20 }}
+                      className="poster-card"
+                      initial={{ opacity: 0, y: 16 }}
                       animate={{ opacity: 1, y: 0 }}
-                      transition={{ duration: 0.4, delay: Math.min(i * 0.04, 0.5), ease: [0.22, 1, 0.36, 1] }}
+                      transition={{ duration: 0.35, delay: Math.min(i * 0.03, 0.4), ease: EASE_OUT_EXPO }}
                     >
+                      {/* Heart mark badge if added to favourites */}
+                      <FavoriteHeartBadge isFavorite={isFavorite(movie.id)} />
+
                       {movie.poster_path ? (
                         <img
                           src={`https://image.tmdb.org/t/p/w500${movie.poster_path}`}
                           alt={movie.title || movie.name}
                           loading="lazy"
                           decoding="async"
-                          style={{ width: '100%', height: '100%', objectFit: 'cover', borderRadius: 16 }}
                         />
                       ) : (
                         <div style={{ padding: 16, display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', textAlign: 'center' }}>
                           {movie.title || movie.name}
                         </div>
                       )}
+                      <div className="poster-card-overlay">
+                        <div style={{ fontSize: 13, fontWeight: 700, color: '#ffffff', lineHeight: 1.25 }}>
+                          {movie.title || movie.name}
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 4, fontSize: 11, color: 'var(--muted)' }}>
+                          <span>{movie.release_date?.substring(0, 4) || movie.first_air_date?.substring(0, 4)}</span>
+                          {movie.vote_average ? (
+                            <span style={{ color: '#fbbf24' }}>★ {movie.vote_average.toFixed(1)}</span>
+                          ) : null}
+                        </div>
+                      </div>
                     </motion.div>
-                    <div style={{ marginTop: 8, fontSize: '0.9rem', fontWeight: 500, color: 'var(--text-primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    <div style={{ marginTop: 8, fontSize: '0.9rem', fontWeight: 500, color: 'var(--text)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                       {movie.title || movie.name}
                     </div>
                   </Link>
@@ -386,6 +419,6 @@ export function SearchPage() {
           )}
         </div>
       )}
-    </motion.div>
+    </div>
   );
 }

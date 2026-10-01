@@ -4,7 +4,10 @@ import { ChevronLeft, ChevronRight, Play, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useHistoryStore, HistoryItem } from '../store/historyStore';
 import { useProviderStore } from '../store/providerStore';
+import { useFavoritesStore } from '../store/favoritesStore';
+import { FavoriteHeartBadge } from './ui/FavoriteHeartBadge';
 import { fetchMovieDetails } from '../api/tmdb';
+import { EASE_OUT_EXPO } from '../utils/animations';
 
 interface ContinueWatchingCardProps {
   item: HistoryItem;
@@ -14,6 +17,7 @@ interface ContinueWatchingCardProps {
 
 function ContinueWatchingCard({ item, onResume, onRemove }: ContinueWatchingCardProps) {
   const updateItem = useHistoryStore(s => s.updateItem);
+  const isFavorite = useFavoritesStore(s => s.isFavorite(item.id));
 
   const getImgSrc = (path?: string) => {
     if (!path) return '';
@@ -51,7 +55,7 @@ function ContinueWatchingCard({ item, onResume, onRemove }: ContinueWatchingCard
     ? Math.min(Math.max(Math.round((item.progress / item.duration) * 100), 2), 100)
     : (item.progress > 0 ? 15 : 0);
 
-  // Calculate remaining time text (matches reference image e.g. "1h 1m left", "26m left")
+  // Remaining time text
   const getTimeLeftText = () => {
     if (item.duration > 0 && item.progress > 0) {
       const remaining = Math.max(0, item.duration - item.progress);
@@ -76,7 +80,7 @@ function ContinueWatchingCard({ item, onResume, onRemove }: ContinueWatchingCard
   };
 
   const titleDisplay = item.type === 'tv'
-    ? `S${item.seasonNumber || 1} E${item.episodeNumber || 1} • ${item.title}`
+    ? `S${item.seasonNumber || 1}:E${item.episodeNumber || 1} • ${item.title}`
     : item.title;
 
   return (
@@ -107,24 +111,28 @@ function ContinueWatchingCard({ item, onResume, onRemove }: ContinueWatchingCard
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              background: 'rgba(255,255,255,0.05)',
+              background: 'var(--raised)',
             }}
           >
-            <Play size={28} color="var(--text-secondary)" />
+            <Play size={28} color="var(--muted)" />
           </div>
         )}
 
         <div className="landscape-tile-gradient" />
 
+        {/* Favorite Heart Badge at top-left if in favourites */}
+        <FavoriteHeartBadge isFavorite={isFavorite} style={{ top: 10, left: 10, right: 'auto' }} />
+
         {/* Play Icon Badge at bottom-left */}
         <div className="landscape-tile-play-badge">
-          <Play size={12} fill="white" style={{ marginLeft: 2 }} />
+          <Play size={13} fill="currentColor" style={{ marginLeft: 2 }} />
         </div>
 
         {/* Dismiss / Remove Button at top-right */}
         <button
           className="landscape-tile-dismiss"
           title="Remove from Continue Watching"
+          aria-label="Remove"
           onClick={e => {
             e.stopPropagation();
             onRemove(item.id);
@@ -133,7 +141,7 @@ function ContinueWatchingCard({ item, onResume, onRemove }: ContinueWatchingCard
           <X size={14} />
         </button>
 
-        {/* Progress Bar along bottom edge */}
+        {/* Purple Progress Bar along bottom edge */}
         <div className="landscape-tile-progress-track">
           <div
             className="landscape-tile-progress-fill"
@@ -176,7 +184,7 @@ export function ContinueWatchingRow() {
   const checkScroll = () => {
     if (scrollRef.current) {
       const { scrollLeft, scrollWidth, clientWidth } = scrollRef.current;
-      setCanScrollLeft(scrollLeft > 0);
+      setCanScrollLeft(scrollLeft > 6);
       setCanScrollRight(Math.ceil(scrollLeft + clientWidth) < scrollWidth - 10);
     }
   };
@@ -190,7 +198,7 @@ export function ContinueWatchingRow() {
   const scroll = (direction: 'left' | 'right') => {
     if (scrollRef.current) {
       const { clientWidth } = scrollRef.current;
-      const scrollAmount = direction === 'left' ? -clientWidth + 120 : clientWidth - 120;
+      const scrollAmount = direction === 'left' ? -clientWidth + 140 : clientWidth - 140;
       scrollRef.current.scrollBy({ left: scrollAmount, behavior: 'smooth' });
     }
   };
@@ -249,65 +257,38 @@ export function ContinueWatchingRow() {
   }
 
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 20 }}
+    <motion.section
+      initial={{ opacity: 0, y: 16 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.5, ease: [0.22, 1, 0.36, 1] }}
-      style={{ marginTop: 28 }}
+      transition={{ duration: 0.45, ease: EASE_OUT_EXPO }}
+      style={{ marginTop: 24, marginBottom: 12 }}
+      aria-label="Continue Watching"
     >
-      <h2 style={{ fontSize: '1.5rem', marginBottom: 16, fontWeight: 600 }}>
-        Continue Watching
-      </h2>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
+        <h2 style={{ fontSize: '1.35rem', fontWeight: 600, letterSpacing: '-0.02em' }}>
+          Continue Watching
+        </h2>
+      </div>
 
       <div
-        style={{ position: 'relative' }}
+        className="row-scroll-container"
         onMouseEnter={() => setIsHovered(true)}
         onMouseLeave={() => setIsHovered(false)}
       >
         {isHovered && canScrollLeft && (
           <button
             onClick={() => scroll('left')}
-            style={{
-              position: 'absolute',
-              left: -20,
-              top: '46%',
-              transform: 'translateY(-50%)',
-              zIndex: 20,
-              width: 44,
-              height: 44,
-              borderRadius: '50%',
-              backgroundColor: 'rgba(0,0,0,0.85)',
-              color: 'white',
-              border: '1px solid rgba(255,255,255,0.2)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              cursor: 'pointer',
-              boxShadow: '0 4px 14px rgba(0,0,0,0.6)',
-              backdropFilter: 'blur(4px)',
-            }}
+            className="row-scroll-btn left"
+            aria-label="Scroll left"
           >
-            <ChevronLeft size={28} />
+            <ChevronLeft size={24} />
           </button>
         )}
 
         <div
           ref={scrollRef}
           onScroll={checkScroll}
-          style={{
-            display: 'flex',
-            overflowX: 'auto',
-            gap: 16,
-            paddingTop: 24,
-            paddingBottom: 24,
-            paddingLeft: 8,
-            paddingRight: 8,
-            marginTop: -20,
-            marginBottom: -12,
-            marginLeft: -8,
-            marginRight: -8,
-            scrollBehavior: 'smooth',
-          }}
+          className="row-scroll-track"
         >
           {continueWatchingItems.map(item => (
             <ContinueWatchingCard
@@ -322,30 +303,13 @@ export function ContinueWatchingRow() {
         {isHovered && canScrollRight && (
           <button
             onClick={() => scroll('right')}
-            style={{
-              position: 'absolute',
-              right: -20,
-              top: '46%',
-              transform: 'translateY(-50%)',
-              zIndex: 20,
-              width: 44,
-              height: 44,
-              borderRadius: '50%',
-              backgroundColor: 'rgba(0,0,0,0.85)',
-              color: 'white',
-              border: '1px solid rgba(255,255,255,0.2)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              cursor: 'pointer',
-              boxShadow: '0 4px 14px rgba(0,0,0,0.6)',
-              backdropFilter: 'blur(4px)',
-            }}
+            className="row-scroll-btn right"
+            aria-label="Scroll right"
           >
-            <ChevronRight size={28} />
+            <ChevronRight size={24} />
           </button>
         )}
       </div>
-    </motion.div>
+    </motion.section>
   );
 }

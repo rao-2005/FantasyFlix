@@ -935,7 +935,7 @@ export function Player() {
                 setShowEpisodes(false);
                 setShowProviders(false);
               }}
-              initialTime={(isWPActive && !wpStore.isHost && wpStore.timestamp > 0) ? wpStore.timestamp : (resumeProgress > 0 ? resumeProgress : progressRef.current)}
+              initialTime={(isWPActive && !wpStore.isHost && wpStore.timestamp > 0) ? wpStore.timestamp : (resumeProgress > 0 ? resumeProgress : 0)}
               initialMirror={resumeMirror >= 0 ? resumeMirror : 0}
               autoPlay={isWPActive && !wpStore.isHost ? (wpStore.isPlaying ?? false) : true}
               targetIsPlaying={isWPActive && !wpStore.isHost ? wpStore.isPlaying : undefined}

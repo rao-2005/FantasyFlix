@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Loader2, RefreshCw, ArrowDownToLine, AlertCircle, RotateCcw, X } from 'lucide-react';
 import { useUpdateStore } from '../../store/updateStore';
+import { EASE_OUT_EXPO, buttonPressProps } from '../../utils/animations';
 
 /**
  * Global update UI for FantasyFlix.
@@ -12,8 +13,6 @@ import { useUpdateStore } from '../../store/updateStore';
  *   • a prompt card when an update is available ("Update now / Later")
  *     and when it is ready ("Quit & Update / Later").
  */
-
-const EASE = [0.22, 1, 0.36, 1] as const;
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB';
@@ -113,17 +112,17 @@ export function UpdatePrompt() {
 
   return (
     <>
-      {/* ── Background download indicator (non-blocking) ── */}
+      {/* ── Background download indicator (non-blocking pill) ── */}
       <AnimatePresence>
         {showProgress && (
           <motion.div
             className="upd-pill"
-            initial={{ opacity: 0, y: 12 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 12 }}
-            transition={{ duration: 0.22, ease: EASE }}
+            initial={{ opacity: 0, y: 16, scale: 0.95 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 16, scale: 0.95 }}
+            transition={{ duration: 0.24, ease: EASE_OUT_EXPO }}
           >
-            <Loader2 size={15} className="animate-spin" />
+            <Loader2 size={16} className="animate-spin" color="var(--accent)" />
             <div className="upd-pill__text">
               <span className="upd-pill__label">
                 {status === 'extracting' ? 'Preparing update…' : `Downloading update v${version ?? ''}`}
@@ -151,7 +150,7 @@ export function UpdatePrompt() {
               onClick={() => setProgressDismissedKey(progressKey)}
               aria-label="Hide update progress"
             >
-              <X size={13} />
+              <X size={14} />
             </button>
           </motion.div>
         )}
@@ -162,12 +161,12 @@ export function UpdatePrompt() {
         {showError && (
           <motion.div
             className="upd-pill upd-pill--error"
-            initial={{ opacity: 0, y: 12 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 12 }}
-            transition={{ duration: 0.22, ease: EASE }}
+            initial={{ opacity: 0, y: 16, scale: 0.95 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 16, scale: 0.95 }}
+            transition={{ duration: 0.24, ease: EASE_OUT_EXPO }}
           >
-            <AlertCircle size={15} />
+            <AlertCircle size={16} />
             <div className="upd-pill__text">
               <span className="upd-pill__label">Download failed</span>
               <span className="upd-pill__meta" style={{ color: '#f87171' }}>
@@ -191,13 +190,13 @@ export function UpdatePrompt() {
               onClick={() => setErrorDismissed(true)}
               aria-label="Dismiss"
             >
-              ✕
+              <X size={14} />
             </button>
           </motion.div>
         )}
       </AnimatePresence>
 
-      {/* ── Available / ready prompt (blocking modal) ── */}
+      {/* ── Available / ready prompt (modal card) ── */}
       <AnimatePresence>
         {showModal && (
           <motion.div
@@ -205,14 +204,14 @@ export function UpdatePrompt() {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            transition={{ duration: 0.18 }}
+            transition={{ duration: 0.2 }}
           >
             <motion.div
               className="upd-card"
-              initial={{ opacity: 0, scale: 0.96, y: 12 }}
+              initial={{ opacity: 0, scale: 0.95, y: 12 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.97, y: 8 }}
-              transition={{ duration: 0.22, ease: EASE }}
+              exit={{ opacity: 0, scale: 0.96, y: 8 }}
+              transition={{ duration: 0.25, ease: EASE_OUT_EXPO }}
             >
               <div className="upd-card__badge">
                 <ArrowDownToLine size={26} />
@@ -225,14 +224,13 @@ export function UpdatePrompt() {
               <p className="upd-card__body">
                 {promptKind === 'install' ? (
                   <>
-                    FantasyFlix <strong>v{version}</strong> has been downloaded. Restart to
-                    finish installing, or choose Later and it will apply the next time you
-                    open the app.
+                    FantasyFlix <strong className="tabular-nums">v{version}</strong> has been downloaded. Restart to
+                    finish installing, or choose Later and it will apply on your next launch.
                   </>
                 ) : (
                   <>
-                    FantasyFlix <strong>v{version}</strong> is available. Update now to
-                    download it inside the app, or choose Later.
+                    FantasyFlix <strong className="tabular-nums">v{version}</strong> is available. Update now to
+                    download it in the background, or choose Later.
                   </>
                 )}
               </p>
@@ -241,31 +239,38 @@ export function UpdatePrompt() {
 
               <div className="upd-card__actions">
                 {promptKind === 'install' ? (
-                  <button
+                  <motion.button
+                    {...buttonPressProps}
                     type="button"
-                    className="btn btn-primary"
+                    className="btn-primary"
                     onClick={handleRestart}
                     disabled={installing}
+                    style={{ background: '#fbbf24', color: '#07060C' }}
                   >
-                    {installing ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
+                    {installing ? <Loader2 size={15} className="animate-spin" /> : <RefreshCw size={15} />}
                     <span>{installing ? 'Quitting…' : 'Quit & Update'}</span>
-                  </button>
+                  </motion.button>
                 ) : (
-                  <button
+                  <motion.button
+                    {...buttonPressProps}
                     type="button"
-                    className="btn btn-primary"
+                    className="btn-primary"
                     onClick={handleUpdateNow}
                   >
-                    <ArrowDownToLine size={14} />
+                    <ArrowDownToLine size={15} />
                     <span>Update now</span>
-                  </button>
+                  </motion.button>
                 )}
 
-                <button type="button" className="btn btn-secondary" onClick={handleLater}>
+                <motion.button
+                  {...buttonPressProps}
+                  type="button"
+                  className="btn-secondary"
+                  onClick={handleLater}
+                >
                   Later
-                </button>
+                </motion.button>
               </div>
-
             </motion.div>
           </motion.div>
         )}

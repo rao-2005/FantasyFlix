@@ -2,16 +2,17 @@ import { useEffect, useState } from 'react';
 import { useWatchPartyStore } from '../store/watchPartyStore';
 import { useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
-import { Users, LogOut } from 'lucide-react';
+import { Users, LogOut, Radio, Crown, UserCheck, Loader2 } from 'lucide-react';
+import { EASE_OUT_EXPO, buttonPressProps } from '../utils/animations';
 
 export function WatchPartyPage() {
   const { roomId, isHost, tmdbId, mediaType, season, episode, timestamp, joinRoom, leaveRoom } = useWatchPartyStore();
   const [code, setCode] = useState('');
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
   const navigate = useNavigate();
 
-  // Guest: when the host has media playing (on join, or when the host starts
-  // something later while we sit in the room), jump into the player.
+  // Guest sync transition into player
   useEffect(() => {
     if (!roomId || isHost || !tmdbId || !mediaType) return;
     const params = new URLSearchParams();
@@ -26,64 +27,211 @@ export function WatchPartyPage() {
   const handleJoin = async () => {
     if (code.length !== 6) return;
     setLoading(true);
+    setError('');
     const success = await joinRoom(code);
     setLoading(false);
     if (!success) {
-      alert('Invalid room code');
+      setError('Invalid or expired room code');
     }
   };
 
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 10 }}
-      animate={{ opacity: 1, y: 0 }}
+    <div
       className="page-content"
       style={{
-        marginTop: 100,
-        minHeight: 'calc(100vh - 140px)',
+        paddingTop: 80,
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
+        minHeight: 'calc(100vh - 120px)',
       }}
     >
-      {roomId ? (
-        <div style={{ backgroundColor: 'var(--card-bg)', padding: 32, borderRadius: 16, maxWidth: 440, width: '100%' }}>
-          <h2>Current Room: {roomId}</h2>
-          <p style={{ color: 'var(--text-secondary)', marginBottom: 24 }}>
-            {isHost ? 'You are the host. When you play a movie, others will sync to your playback.' : 'You are a guest. Your playback will sync to the host.'}
-          </p>
-          {!isHost && !tmdbId && (
-            <p style={{ color: 'var(--text-secondary)', marginBottom: 24, fontSize: 14 }}>
-              Waiting for the host to start playing something…
+      <motion.div
+        initial={{ opacity: 0, y: 16 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.4, ease: EASE_OUT_EXPO }}
+        style={{ width: '100%', maxWidth: 440 }}
+      >
+        {roomId ? (
+          /* Active Room Lobby State */
+          <div
+            style={{
+              backgroundColor: 'var(--surface)',
+              border: '1px solid var(--line-strong)',
+              padding: '36px 32px',
+              borderRadius: 20,
+              boxShadow: '0 20px 50px rgba(0,0,0,0.7), 0 0 24px var(--accent-soft)',
+              textAlign: 'center',
+            }}
+          >
+            <div
+              style={{
+                width: 60,
+                height: 60,
+                borderRadius: '50%',
+                background: 'var(--accent-soft)',
+                border: '1px solid rgba(139,92,247,0.3)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                margin: '0 auto 20px auto',
+                color: 'var(--accent)',
+              }}
+            >
+              {isHost ? <Crown size={28} /> : <UserCheck size={28} />}
+            </div>
+
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, marginBottom: 8, color: 'var(--accent)' }}>
+              <Radio size={14} className="animate-spin" />
+              <span style={{ fontSize: 12, fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase' }}>
+                {isHost ? 'Host Session Active' : 'Connected to Party'}
+              </span>
+            </div>
+
+            <h1 style={{ fontSize: '1.75rem', marginBottom: 10, letterSpacing: '-0.02em' }}>
+              Room <span className="tabular-nums" style={{ color: 'var(--accent)' }}>{roomId}</span>
+            </h1>
+
+            <p style={{ color: 'var(--muted)', fontSize: 14, lineHeight: 1.6, marginBottom: 24 }}>
+              {isHost
+                ? 'You are the party host. Choose any title to begin playback and all connected members will sync automatically.'
+                : 'You are connected as a guest. Playback will begin as soon as the host starts streaming.'}
             </p>
-          )}
-          <button
-            onClick={leaveRoom}
-            style={{ padding: '12px 24px', backgroundColor: '#FF3B30', color: 'white', border: 'none', borderRadius: 8, display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}
+
+            {!isHost && !tmdbId && (
+              <div
+                style={{
+                  background: 'var(--raised)',
+                  border: '1px solid var(--line)',
+                  borderRadius: 12,
+                  padding: '12px 16px',
+                  marginBottom: 24,
+                  fontSize: 13,
+                  color: 'var(--muted)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 8,
+                }}
+              >
+                <Loader2 size={15} className="animate-spin" color="var(--accent)" />
+                Waiting for host to start playing…
+              </div>
+            )}
+
+            <motion.button
+              {...buttonPressProps}
+              onClick={leaveRoom}
+              className="btn-secondary"
+              style={{
+                width: '100%',
+                padding: '12px 20px',
+                borderRadius: 12,
+                color: '#f87171',
+                borderColor: 'rgba(239, 68, 68, 0.25)',
+                background: 'rgba(239, 68, 68, 0.08)',
+              }}
+            >
+              <LogOut size={16} /> Leave room
+            </motion.button>
+          </div>
+        ) : (
+          /* Join Room Form */
+          <div
+            style={{
+              backgroundColor: 'var(--surface)',
+              border: '1px solid var(--line)',
+              padding: '36px 32px',
+              borderRadius: 20,
+              boxShadow: '0 20px 50px rgba(0,0,0,0.6)',
+              textAlign: 'center',
+            }}
           >
-            <LogOut size={20} /> Leave Room
-          </button>
-        </div>
-      ) : (
-        <div style={{ backgroundColor: 'var(--card-bg)', padding: 32, borderRadius: 16, maxWidth: 400, width: '100%' }}>
-          <h2 style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16 }}><Users /> Join a Room</h2>
-          <input
-            type="text"
-            placeholder="6-digit code"
-            value={code}
-            onChange={e => setCode(e.target.value.replace(/\D/g, ''))}
-            maxLength={6}
-            style={{ width: '100%', padding: '16px', borderRadius: 8, border: '1px solid rgba(255,255,255,0.1)', backgroundColor: 'transparent', color: 'white', fontSize: 24, textAlign: 'center', letterSpacing: 8, marginBottom: 16, boxSizing: 'border-box' }}
-          />
-          <button
-            onClick={handleJoin}
-            disabled={code.length !== 6 || loading}
-            style={{ width: '100%', padding: '16px', backgroundColor: 'var(--accent)', color: 'white', border: 'none', borderRadius: 8, fontSize: 16, fontWeight: 'bold', cursor: code.length === 6 ? 'pointer' : 'not-allowed', opacity: code.length === 6 ? 1 : 0.5 }}
-          >
-            {loading ? 'Joining...' : 'Join Room'}
-          </button>
-        </div>
-      )}
-    </motion.div>
+            <div
+              style={{
+                width: 58,
+                height: 58,
+                borderRadius: '50%',
+                background: 'var(--accent-soft)',
+                border: '1px solid rgba(139,92,247,0.3)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                margin: '0 auto 18px auto',
+                color: 'var(--accent)',
+              }}
+            >
+              <Users size={26} />
+            </div>
+
+            <h1 style={{ fontSize: '1.6rem', marginBottom: 8, letterSpacing: '-0.02em' }}>
+              Join a watch party
+            </h1>
+
+            <p style={{ color: 'var(--muted)', fontSize: 14, marginBottom: 28, lineHeight: 1.5 }}>
+              Enter the 6-digit room code to watch synchronized movies and shows with friends.
+            </p>
+
+            <input
+              type="text"
+              placeholder="000000"
+              value={code}
+              onChange={e => {
+                setCode(e.target.value.replace(/\D/g, ''));
+                if (error) setError('');
+              }}
+              maxLength={6}
+              className="tabular-nums"
+              style={{
+                width: '100%',
+                padding: '16px 20px',
+                borderRadius: 14,
+                border: error ? '1.5px solid #f87171' : '1px solid var(--line-strong)',
+                backgroundColor: 'var(--raised)',
+                color: '#ffffff',
+                fontSize: 28,
+                fontWeight: 700,
+                textAlign: 'center',
+                letterSpacing: 10,
+                marginBottom: error ? 12 : 24,
+                outline: 'none',
+                boxSizing: 'border-box',
+                transition: 'border-color 0.2s ease, box-shadow 0.2s ease',
+              }}
+            />
+
+            {error && (
+              <div style={{ color: '#f87171', fontSize: 13, marginBottom: 18 }}>
+                {error}
+              </div>
+            )}
+
+            <motion.button
+              {...buttonPressProps}
+              onClick={handleJoin}
+              disabled={code.length !== 6 || loading}
+              className="btn-primary"
+              style={{
+                width: '100%',
+                padding: '14px 20px',
+                borderRadius: 14,
+                fontSize: 15,
+                fontWeight: 600,
+                cursor: code.length === 6 && !loading ? 'pointer' : 'not-allowed',
+                opacity: code.length === 6 && !loading ? 1 : 0.45,
+              }}
+            >
+              {loading ? (
+                <>
+                  <Loader2 size={16} className="animate-spin" /> Joining room…
+                </>
+              ) : (
+                'Join room'
+              )}
+            </motion.button>
+          </div>
+        )}
+      </motion.div>
+    </div>
   );
 }
