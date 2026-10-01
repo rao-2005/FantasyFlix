@@ -35,7 +35,14 @@ import { AppDialog } from '../ui/AppDialog';
 import { AnimatedBottomSheet } from '../ui/AnimatedBottomSheet';
 import { useTheme } from '../../constants/ThemeContext';
 import { CustomPhonePlayer } from './CustomPhonePlayer';
-import { extractVaPlayerStream, ExtractedStreamData } from '../../api/vaplayerStream';
+import {
+  extractVaPlayerStream,
+  extractVidRockStream,
+  extractVidLinkStream,
+  fetchSubtitlesForTitle,
+  ExtractedStreamData,
+  SubtitleTrack,
+} from '../../api/streamExtraction';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 export const PLAYER_HEIGHT = Math.round(SCREEN_WIDTH * (9 / 16));
@@ -189,6 +196,90 @@ const FULLSCREEN_JS = `
   })();
   true;
 `;
+
+const SNIFFER_INJECTED_JS = `
+  (function() {
+    function post(data) {
+      try {
+        if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
+          window.ReactNativeWebView.postMessage(JSON.stringify(data));
+        }
+      } catch(e) {}
+    }
+
+    window.alert = function() {};
+    window.confirm = function() { return true; };
+    window.prompt = function() { return null; };
+    window.open = function() { return null; };
+
+    function checkUrl(url) {
+      if (!url || typeof url !== 'string') return;
+      var isM3u8 = (url.indexOf('.m3u8') !== -1 || url.indexOf('/playlist/') !== -1) &&
+                   url.indexOf('.ts') === -1 && url.indexOf('.m4s') === -1 &&
+                   url.indexOf('.html') === -1 && url.indexOf('.js') === -1 &&
+                   url.indexOf('.css') === -1 && url.indexOf('demo') === -1;
+      var isMp4 = url.indexOf('.mp4') !== -1 && url.indexOf('init.mp4') === -1 &&
+                  url.indexOf('/segment') === -1 && url.indexOf('/hls/') === -1 && url.indexOf('demo') === -1;
+      var isTouStream = (url.indexOf('streams.toustream.xyz') !== -1 || url.indexOf('/tou/bp/') !== -1) &&
+                        url.indexOf('.jpg') === -1 && url.indexOf('.png') === -1 &&
+                        url.indexOf('.webp') === -1 && url.indexOf('/subtitles') === -1 && url.indexOf('/intro') === -1;
+
+      if (isM3u8 || isMp4 || isTouStream) {
+        post({ type: 'STREAM_FOUND', url: url });
+      }
+      if ((url.indexOf('.vtt') !== -1 || url.indexOf('.srt') !== -1) && url.indexOf('wyzie') === -1) {
+        post({ type: 'SUBTITLE_FOUND', url: url });
+      }
+    }
+
+    var origFetch = window.fetch;
+    if (origFetch) {
+      window.fetch = function(input, init) {
+        try {
+          var u = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+          checkUrl(u);
+        } catch(e) {}
+        return origFetch.apply(this, arguments);
+      };
+    }
+
+    var origOpen = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function(method, url) {
+      try { checkUrl(url); } catch(e) {}
+      return origOpen.apply(this, arguments);
+    };
+
+    setInterval(function() {
+      try {
+        if (window.currentStreams && typeof window.currentStreams === 'object') {
+          for (var k in window.currentStreams) {
+            var v = window.currentStreams[k];
+            if (typeof v === 'string' && v.indexOf('http') === 0 && k !== 'source' && k !== 'isHls') {
+              checkUrl(v);
+            }
+          }
+        }
+        var vid = document.getElementById('vid') || document.querySelector('video');
+        if (vid && vid.src && vid.src.indexOf('http') === 0 && vid.src.indexOf('blob:') !== 0) {
+          checkUrl(vid.src);
+        }
+        var vids = document.querySelectorAll('video');
+        vids.forEach(function(v) {
+          v.muted = true;
+          v.play().catch(function() {});
+        });
+        var playBtns = document.querySelectorAll('.play-btn, .vjs-big-play-button, .jw-display-icon-container, [aria-label*="Play" i]');
+        playBtns.forEach(function(b) {
+          if (b.id !== 'download-btn' && b.id !== 'loading-skip-btn' && b.id !== 'skip-intro-btn') {
+            try { b.click(); } catch(e) {}
+          }
+        });
+      } catch(e) {}
+    }, 400);
+  })();
+  true;
+`;
+
 interface Season {
   season_number: number;
   episode_count: number;
@@ -589,60 +680,233 @@ export function VideoPlayer({
     return url;
   }, [selectedProvider, mediaType, tmdbId, imdbId, season, episode, resumeAt]);
 
-  // ─── VaPlayer Direct Stream Extraction (Mobile) ─────────────────────────
-  const [vaStreamData, setVaStreamData] = useState<ExtractedStreamData | null>(null);
-  const [isExtractingVa, setIsExtractingVa] = useState(false);
-  const [vaExtractError, setVaExtractError] = useState<string | null>(null);
+  // ─── Universal Stream Extraction & Sniffer (Mobile) ─────────────────────
+  const [extractedStreamData, setExtractedStreamData] = useState<ExtractedStreamData | null>(null);
+  const [isExtracting, setIsExtracting] = useState(false);
+  const [extractError, setExtractError] = useState<string | null>(null);
   const [fallbackToWebPlayer, setFallbackToWebPlayer] = useState(false);
+
+  // Hidden background sniffer state for iframe-based providers (TouStream, CineSrc, VidSync, etc.)
+  const [isSniffing, setIsSniffing] = useState(false);
+  const [sniffingUrl, setSniffingUrl] = useState<string | null>(null);
+  const snifferTimeoutRef = useRef<any>(null);
+  const snifferWebViewRef = useRef<WebView>(null);
+  const capturedStreamsRef = useRef<string[]>([]);
+  const capturedSubsRef = useRef<SubtitleTrack[]>([]);
+  const snifferDoneRef = useRef<boolean>(false);
 
   // Reset fallback if user intentionally switches provider, season, or episode
   useEffect(() => {
     setFallbackToWebPlayer(false);
   }, [selectedId, season, episode]);
 
+  const tryNextProvider = useCallback(() => {
+    if (!selectedProvider || providers.length <= 1) return;
+    const currentIndex = providers.findIndex(p => p.id === selectedProvider.id);
+    const nextIndex = (currentIndex + 1) % providers.length;
+    if (providers[nextIndex] && providers[nextIndex].id !== selectedProvider.id) {
+      selectProvider(providers[nextIndex].id);
+    }
+  }, [selectedProvider, providers, selectProvider]);
+
+  const finishSniffer = useCallback(async (urls: string[], subs: SubtitleTrack[]) => {
+    if (snifferDoneRef.current) return;
+    snifferDoneRef.current = true;
+    if (snifferTimeoutRef.current) clearTimeout(snifferTimeoutRef.current);
+    setIsSniffing(false);
+
+    if (urls.length > 0) {
+      const fullSubs = await fetchSubtitlesForTitle({
+        tmdbId,
+        imdbId,
+        type: mediaType,
+        season,
+        episode,
+        defaultSubs: subs,
+        providerId: selectedProvider?.id,
+        embedUrl,
+      });
+
+      setExtractedStreamData({
+        success: true,
+        providerId: selectedProvider?.id || 'provider',
+        streamUrls: urls,
+        subtitles: fullSubs,
+        embedUrl,
+      });
+      setIsExtracting(false);
+    } else {
+      setIsExtracting(false);
+      setExtractError(`Could not extract direct stream from ${selectedProvider?.name || 'this server'}.`);
+    }
+  }, [tmdbId, imdbId, mediaType, season, episode, selectedProvider, embedUrl]);
+
+  const handleSnifferMessage = useCallback((event: any) => {
+    try {
+      const data = JSON.parse(event.nativeEvent.data);
+      if (data && data.type === 'STREAM_FOUND' && data.url) {
+        if (!capturedStreamsRef.current.includes(data.url)) {
+          capturedStreamsRef.current.push(data.url);
+          setTimeout(() => {
+            if (!snifferDoneRef.current) {
+              finishSniffer(capturedStreamsRef.current, capturedSubsRef.current);
+            }
+          }, 800);
+        }
+      } else if (data && data.type === 'SUBTITLE_FOUND' && data.url) {
+        if (!capturedSubsRef.current.some(s => s.url === data.url)) {
+          capturedSubsRef.current.push({ label: 'Subtitles', lang: 'en', url: data.url });
+        }
+      }
+    } catch {}
+  }, [finishSniffer]);
+
   useEffect(() => {
-    if (selectedProvider?.id !== 'vaplayer' || fallbackToWebPlayer) {
-      setVaStreamData(null);
-      setIsExtractingVa(false);
+    if (!selectedProvider || fallbackToWebPlayer) {
+      setExtractedStreamData(null);
+      setIsExtracting(false);
+      setIsSniffing(false);
       return;
     }
 
     let isCancelled = false;
-    setIsExtractingVa(true);
-    setVaExtractError(null);
+    setIsExtracting(true);
+    setExtractError(null);
+    setExtractedStreamData(null);
+    setIsSniffing(false);
+    snifferDoneRef.current = false;
+    capturedStreamsRef.current = [];
+    capturedSubsRef.current = [];
+    if (snifferTimeoutRef.current) clearTimeout(snifferTimeoutRef.current);
 
-    extractVaPlayerStream({
-      tmdbId,
-      type: mediaType,
-      season,
-      episode,
-      imdbId,
-    })
-      .then(res => {
-        if (isCancelled) return;
-        setIsExtractingVa(false);
-        if (res.success && res.streamUrls && res.streamUrls.length > 0) {
-          setVaStreamData(res);
-        } else {
-          setVaExtractError(res.error || 'Could not extract direct stream from VaPlayer');
-        }
+    const providerId = selectedProvider.id;
+
+    // Strategy 1: VaPlayer Direct REST API
+    if (providerId === 'vaplayer') {
+      extractVaPlayerStream({
+        tmdbId,
+        type: mediaType,
+        season,
+        episode,
+        imdbId,
       })
-      .catch(err => {
-        if (isCancelled) return;
-        setIsExtractingVa(false);
-        setVaExtractError(err.message || 'Stream extraction failed');
-      });
+        .then(res => {
+          if (isCancelled) return;
+          setIsExtracting(false);
+          if (res.success && res.streamUrls && res.streamUrls.length > 0) {
+            setExtractedStreamData(res);
+          } else {
+            setExtractError(res.error || 'Could not extract direct stream from VaPlayer');
+          }
+        })
+        .catch(err => {
+          if (isCancelled) return;
+          setIsExtracting(false);
+          setExtractError(err.message || 'Stream extraction failed');
+        });
+      return () => { isCancelled = true; };
+    }
+
+    // Strategy 2: VidRock Direct REST API + AES-256-GCM Decryption
+    if (providerId === 'vidrock') {
+      extractVidRockStream({
+        tmdbId,
+        type: mediaType,
+        season,
+        episode,
+        imdbId,
+      })
+        .then(res => {
+          if (isCancelled) return;
+          if (res.success && res.streamUrls && res.streamUrls.length > 0) {
+            setIsExtracting(false);
+            setExtractedStreamData(res);
+          } else {
+            if (!embedUrl) {
+              setIsExtracting(false);
+              setExtractError(res.error || 'Could not extract direct stream from VidRock');
+              return;
+            }
+            startSniffer(embedUrl);
+          }
+        })
+        .catch(err => {
+          if (isCancelled) return;
+          if (embedUrl) {
+            startSniffer(embedUrl);
+          } else {
+            setIsExtracting(false);
+            setExtractError(err.message || 'Stream extraction failed');
+          }
+        });
+      return () => { isCancelled = true; };
+    }
+
+    // Strategy 3: VidLink Direct REST API
+    if (providerId === 'vidlink') {
+      extractVidLinkStream({
+        tmdbId,
+        type: mediaType,
+        season,
+        episode,
+        imdbId,
+      })
+        .then(res => {
+          if (isCancelled) return;
+          if (res.success && res.streamUrls && res.streamUrls.length > 0) {
+            setIsExtracting(false);
+            setExtractedStreamData(res);
+          } else {
+            if (!embedUrl) {
+              setIsExtracting(false);
+              setExtractError(res.error || 'Could not extract direct stream from VidLink');
+              return;
+            }
+            startSniffer(embedUrl);
+          }
+        })
+        .catch(err => {
+          if (isCancelled) return;
+          if (embedUrl) {
+            startSniffer(embedUrl);
+          } else {
+            setIsExtracting(false);
+            setExtractError(err.message || 'Stream extraction failed');
+          }
+        });
+      return () => { isCancelled = true; };
+    }
+
+    // Strategy 4: All other providers (TouStream, CineSrc, VidSync, etc.) via Headless Sniffer
+    function startSniffer(targetUrl: string) {
+      if (isCancelled) return;
+      setIsSniffing(true);
+      setSniffingUrl(targetUrl);
+
+      snifferTimeoutRef.current = setTimeout(() => {
+        if (!snifferDoneRef.current && !isCancelled) {
+          finishSniffer(capturedStreamsRef.current, capturedSubsRef.current);
+        }
+      }, 12000);
+    }
+
+    if (embedUrl) {
+      startSniffer(embedUrl);
+    } else {
+      setIsExtracting(false);
+      setExtractError('No valid embed URL for this provider.');
+    }
 
     return () => {
       isCancelled = true;
+      if (snifferTimeoutRef.current) clearTimeout(snifferTimeoutRef.current);
     };
-  }, [selectedProvider?.id, tmdbId, mediaType, season, episode, imdbId, fallbackToWebPlayer, playerKey]);
+  }, [selectedProvider?.id, tmdbId, mediaType, season, episode, imdbId, fallbackToWebPlayer, playerKey, embedUrl]);
 
   const isCustomPlayerActive =
-    selectedProvider?.id === 'vaplayer' &&
     !fallbackToWebPlayer &&
-    vaStreamData?.streamUrls &&
-    vaStreamData.streamUrls.length > 0;
+    extractedStreamData?.streamUrls &&
+    extractedStreamData.streamUrls.length > 0;
 
   // Save on interval and AppState changes
   useEffect(() => {
@@ -906,14 +1170,14 @@ export function VideoPlayer({
         }
       >
 
-        {isCustomPlayerActive && vaStreamData?.streamUrls ? (
+        {isCustomPlayerActive && extractedStreamData?.streamUrls ? (
           <CustomPhonePlayer
-            streamUrls={vaStreamData.streamUrls}
+            streamUrls={extractedStreamData.streamUrls}
             title={title}
             cleanTitle={title.replace(/\s*—\s*S\d+.*$/, '')}
             posterPath={posterPath}
             initialTime={resumeAt}
-            subtitles={vaStreamData.subtitles || []}
+            subtitles={extractedStreamData.subtitles || []}
             mediaType={mediaType}
             season={season}
             episode={episode}
@@ -921,6 +1185,8 @@ export function VideoPlayer({
             totalEpisodes={maxEpisodes}
             accentColor={accentColor}
             isDark={isDark}
+            providerId={selectedProvider?.id}
+            embedUrl={embedUrl}
             onBack={() => router.back()}
             onNextEpisode={() => {
               if (episode < maxEpisodes) {
@@ -973,7 +1239,11 @@ export function VideoPlayer({
               onFullscreenChange?.(fs);
             }}
             onAllMirrorsFailed={() => {
-              setFallbackToWebPlayer(true);
+              if (providers.length > 1) {
+                tryNextProvider();
+              } else {
+                setFallbackToWebPlayer(true);
+              }
             }}
             isWPActive={isWPActive}
             isWPHost={wpStore.isHost}
@@ -1070,8 +1340,51 @@ export function VideoPlayer({
           />
         ) : null}
 
-        {/* VaPlayer Stream Extracting Overlay */}
-        {isExtractingVa && (
+        {/* Hidden Background Stream Sniffer for Embed Providers */}
+        {isSniffing && sniffingUrl ? (
+          <View
+            style={{
+              position: 'absolute',
+              width: 1,
+              height: 1,
+              opacity: 0,
+              top: -50,
+              left: -50,
+              overflow: 'hidden',
+            }}
+            pointerEvents="none"
+          >
+            <WebView
+              ref={snifferWebViewRef}
+              source={{ uri: sniffingUrl }}
+              injectedJavaScriptBeforeContentLoaded={SNIFFER_INJECTED_JS}
+              injectedJavaScript={SNIFFER_INJECTED_JS}
+              onMessage={handleSnifferMessage}
+              javaScriptEnabled={true}
+              domStorageEnabled={true}
+              mediaPlaybackRequiresUserAction={false}
+              allowsInlineMediaPlayback={true}
+              userAgent={userAgent}
+              onShouldStartLoadWithRequest={(req) => {
+                const u = req.url;
+                if (u && (u.includes('.m3u8') || u.includes('/playlist/') || u.includes('/tou/bp/'))) {
+                  if (!capturedStreamsRef.current.includes(u)) {
+                    capturedStreamsRef.current.push(u);
+                    setTimeout(() => {
+                      if (!snifferDoneRef.current) {
+                        finishSniffer(capturedStreamsRef.current, capturedSubsRef.current);
+                      }
+                    }, 800);
+                  }
+                }
+                return true;
+              }}
+            />
+          </View>
+        ) : null}
+
+        {/* Universal Stream Extracting Overlay */}
+        {isExtracting && (
           <View style={styles.overlay} pointerEvents="none">
             {posterPath && (
               <AnimatedExpoImage
@@ -1093,18 +1406,18 @@ export function VideoPlayer({
                 },
               ]}
             >
-              Extracting direct stream from VaPlayer…
+              Extracting direct stream from {selectedProvider?.name || 'server'}…
             </Text>
           </View>
         )}
 
-        {/* VaPlayer Stream Extraction Error Overlay */}
-        {vaExtractError && !fallbackToWebPlayer && selectedProvider?.id === 'vaplayer' && (
+        {/* Stream Extraction Error Overlay */}
+        {extractError && !fallbackToWebPlayer && (
           <View style={styles.overlay}>
             <Ionicons name="alert-circle-outline" size={44} color="rgba(255,255,255,0.3)" />
             <Text style={styles.errTitle}>Stream Extraction Failed</Text>
-            <Text style={styles.errSub}>{vaExtractError}</Text>
-            <View style={{ flexDirection: 'row', gap: 12, marginTop: 14 }}>
+            <Text style={styles.errSub}>{extractError}</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 10, marginTop: 14 }}>
               <TouchableOpacity
                 onPress={() => setPlayerKey(k => k + 1)}
                 style={[styles.retryBtn, { borderColor: accentColor, marginTop: 0 }]}
@@ -1113,6 +1426,23 @@ export function VideoPlayer({
                 <Ionicons name="refresh" size={15} color={accentColor} />
                 <Text style={[styles.retryText, { color: accentColor }]}>Retry</Text>
               </TouchableOpacity>
+              {providers.length > 1 && (
+                <TouchableOpacity
+                  onPress={tryNextProvider}
+                  style={[
+                    styles.retryBtn,
+                    {
+                      borderColor: 'rgba(255,255,255,0.3)',
+                      backgroundColor: 'rgba(255,255,255,0.1)',
+                      marginTop: 0,
+                    },
+                  ]}
+                  activeOpacity={0.7}
+                >
+                  <Ionicons name="server-outline" size={15} color="#FFF" />
+                  <Text style={[styles.retryText, { color: '#FFF' }]}>Try Next Server</Text>
+                </TouchableOpacity>
+              )}
               <TouchableOpacity
                 onPress={() => setFallbackToWebPlayer(true)}
                 style={[

@@ -1,43 +1,49 @@
 {
-  "version": 3,
-  "lastUpdated": "2026-04-11",
+  "version": 4,
+  "lastUpdated": "2026-10-01",
   "_comment": "Host this on a static URL and set PROVIDER_CONFIG_URL in constants/providers.ts. Each provider must declare animeIdType: 'mal' | 'anilist' | 'tmdb' so the app knows which ID to fetch. Placeholders: {tmdbId} {imdbId} {malId} {anilistId} {season} {episode}",
   "providers": [
     {
       "id": "vaplayer",
       "name": "VaPlayer",
       "enabled": true,
+      "icon": "🎬",
       "movieUrl": "https://vaplayer.ru/embed/movie/{tmdbId}",
       "tvUrl": "https://vaplayer.ru/embed/tv/{tmdbId}/{season}/{episode}",
       "animeUrl": "https://vaplayer.ru/embed/anime/{malId}/{season}/{episode}",
       "animeIdType": "mal"
     },
     {
-      "id": "vidnest",
-      "name": "VidNest",
+      "id": "vidrock",
+      "name": "VidRock",
       "enabled": true,
-      "movieUrl": "https://vidnest.fun/movie/{tmdbId}",
-      "tvUrl": "https://vidnest.fun/tv/{tmdbId}/{season}/{episode}",
-      "animeUrl": "https://vidnest.fun/anime/{malId}/{season}/{episode}",
-      "animeIdType": "mal"
+      "icon": "⚡",
+      "movieUrl": "https://vidrock.net/movie/{tmdbId}",
+      "tvUrl": "https://vidrock.net/tv/{tmdbId}/{season}/{episode}"
     },
     {
-      "id": "vidplus",
-      "name": "VidPlus",
+      "id": "toustream",
+      "name": "TouStream",
       "enabled": true,
-      "movieUrl": "https://player.vidplus.to/embed/movie/{tmdbId}",
-      "tvUrl": "https://player.vidplus.to/embed/tv/{tmdbId}/{season}/{episode}",
-      "animeUrl": "https://player.vidplus.to/embed/anime/{anilistId}/{season}/{episode}",
-      "animeIdType": "anilist"
+      "icon": "🔥",
+      "movieUrl": "https://toustream.xyz/tou/movies/{tmdbId}",
+      "tvUrl": "https://toustream.xyz/tou/tv/{tmdbId}/{season}/{episode}"
     },
     {
-      "id": "primesrc",
-      "name": "PrimeSrc",
+      "id": "cinesrc",
+      "name": "CineSrc",
       "enabled": true,
-      "movieUrl": "https://primesrc.me/embed/movie?tmdb={tmdbId}",
-      "tvUrl": "https://primesrc.me/embed/tv?tmdb={tmdbId}&season={season}&episode={episode}",
-      "animeUrl": "https://primesrc.me/embed/anime?mal={malId}&season={season}&episode={episode}",
-      "animeIdType": "mal"
+      "icon": "🍿",
+      "movieUrl": "https://cinesrc.st/embed/movie/{tmdbId}",
+      "tvUrl": "https://cinesrc.st/embed/tv/{tmdbId}?s={season}&e={episode}"
+    },
+    {
+      "id": "vidsync",
+      "name": "VidSync",
+      "enabled": true,
+      "icon": "📡",
+      "movieUrl": "https://vidsync.xyz/embed/movie/{tmdbId}?autoPlay=true",
+      "tvUrl": "https://vidsync.xyz/embed/tv/{tmdbId}/{season}/{episode}?autoPlay=true&autoNext=true"
     }
   ]
 }

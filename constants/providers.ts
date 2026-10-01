@@ -76,6 +76,38 @@ export const DEFAULT_PROVIDERS: ProviderConfig[] = [
     animeUrl: 'https://vaplayer.ru/embed/anime/{malId}/{season}/{episode}',
     animeIdType: 'mal',
   },
+  {
+    id: 'vidrock',
+    name: 'VidRock',
+    enabled: true,
+    icon: '⚡',
+    movieUrl: 'https://vidrock.net/movie/{tmdbId}',
+    tvUrl: 'https://vidrock.net/tv/{tmdbId}/{season}/{episode}',
+  },
+  {
+    id: 'toustream',
+    name: 'TouStream',
+    enabled: true,
+    icon: '🔥',
+    movieUrl: 'https://toustream.xyz/tou/movies/{tmdbId}',
+    tvUrl: 'https://toustream.xyz/tou/tv/{tmdbId}/{season}/{episode}',
+  },
+  {
+    id: 'cinesrc',
+    name: 'CineSrc',
+    enabled: true,
+    icon: '🍿',
+    movieUrl: 'https://cinesrc.st/embed/movie/{tmdbId}',
+    tvUrl: 'https://cinesrc.st/embed/tv/{tmdbId}?s={season}&e={episode}',
+  },
+  {
+    id: 'vidsync',
+    name: 'VidSync',
+    enabled: true,
+    icon: '📡',
+    movieUrl: 'https://vidsync.xyz/embed/movie/{tmdbId}?autoPlay=true',
+    tvUrl: 'https://vidsync.xyz/embed/tv/{tmdbId}/{season}/{episode}?autoPlay=true&autoNext=true',
+  },
 ];
 
 /** Build the final embed URL from a template + context values */

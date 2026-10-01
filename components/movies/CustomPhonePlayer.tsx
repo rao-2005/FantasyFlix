@@ -21,7 +21,7 @@ import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
-import { SubtitleCue, SubtitleTrack, parseSubtitles, fetchSubtitleContent } from '../../api/vaplayerStream';
+import { SubtitleCue, SubtitleTrack, parseSubtitles, fetchSubtitleContent, resolvePlayerBaseUrl } from '../../api/streamExtraction';
 import { AnimatedBottomSheet } from '../ui/AnimatedBottomSheet';
 
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
@@ -43,6 +43,8 @@ export interface CustomPhonePlayerProps {
   totalEpisodes?: number;
   accentColor?: string;
   isDark?: boolean;
+  providerId?: string;
+  embedUrl?: string;
   onBack?: () => void;
   onNextEpisode?: () => void;
   hasNextEpisode?: boolean;
@@ -256,6 +258,8 @@ export function CustomPhonePlayer({
   episode = 1,
   accentColor = '#8b5cf6',
   isDark = true,
+  providerId,
+  embedUrl,
   onBack,
   onNextEpisode,
   hasNextEpisode = false,
@@ -280,6 +284,10 @@ export function CustomPhonePlayer({
   // Playback & mirror state
   const [currentMirrorIndex, setCurrentMirrorIndex] = useState(0);
   const activeStreamUrl = streamUrls[currentMirrorIndex] || streamUrls[0] || '';
+
+  const playerBaseUrl = React.useMemo(() => {
+    return resolvePlayerBaseUrl(providerId, activeStreamUrl, embedUrl);
+  }, [providerId, activeStreamUrl, embedUrl]);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const currentTimeRef = useRef(0);
@@ -412,7 +420,7 @@ export function CustomPhonePlayer({
       setCurrentMirrorIndex(next);
       onMirrorChange?.(next);
     } else {
-      console.warn('[CustomPhonePlayer] All stream mirrors failed on VaPlayer');
+      console.warn(`[CustomPhonePlayer] All stream mirrors failed on ${providerId || 'server'}`);
       webViewRef.current?.injectJavaScript(`
         if (window.__player) window.__player.destroy();
         true;
@@ -700,7 +708,7 @@ export function CustomPhonePlayer({
       <View style={styles.videoEngine} pointerEvents="none">
         <WebView
           ref={webViewRef}
-          source={{ html: PLAYER_HTML, baseUrl: 'https://nextgencloudfabric.com' }}
+          source={{ html: PLAYER_HTML, baseUrl: playerBaseUrl }}
           style={StyleSheet.absoluteFillObject}
           allowsInlineMediaPlayback={true}
           mediaPlaybackRequiresUserAction={false}
@@ -712,6 +720,11 @@ export function CustomPhonePlayer({
           javaScriptEnabled={true}
           domStorageEnabled={true}
           androidLayerType="hardware"
+          userAgent={
+            Platform.OS === 'ios'
+              ? 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1'
+              : 'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36'
+          }
         />
       </View>
 
