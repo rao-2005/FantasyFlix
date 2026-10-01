@@ -31,7 +31,7 @@ const DROPDOWN: React.CSSProperties = {
   WebkitBackdropFilter: 'blur(24px)',
   borderRadius: 14, padding: 6,
   border: '1px solid rgba(255,255,255,0.12)',
-  minWidth: 170, maxHeight: 320, overflowY: 'auto',
+  minWidth: 175, maxHeight: 380, overflowY: 'auto',
   zIndex: 100,
   boxShadow: '0 16px 36px rgba(0,0,0,0.7), 0 0 0 1px rgba(255,255,255,0.05)',
 };
