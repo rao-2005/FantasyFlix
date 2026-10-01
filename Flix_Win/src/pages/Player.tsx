@@ -13,28 +13,37 @@ import { CustomVideoPlayer } from '../components/player/CustomVideoPlayer';
 
 const PILL: React.CSSProperties = {
   display: 'flex', alignItems: 'center', gap: 8,
-  background: 'rgba(255,255,255,0.1)',
+  background: 'rgba(20,20,28,0.65)',
   padding: '8px 16px', borderRadius: 20,
-  border: '1px solid rgba(255,255,255,0.2)',
-  color: 'white', cursor: 'pointer', fontSize: 14, fontWeight: 500,
+  border: '1px solid rgba(255,255,255,0.14)',
+  color: 'white', cursor: 'pointer', fontSize: 13.5, fontWeight: 500,
   whiteSpace: 'nowrap',
+  backdropFilter: 'blur(16px)',
+  WebkitBackdropFilter: 'blur(16px)',
+  boxShadow: '0 2px 10px rgba(0,0,0,0.3)',
+  transition: 'all 0.15s cubic-bezier(0.16, 1, 0.3, 1)',
 };
 
 const DROPDOWN: React.CSSProperties = {
-  position: 'absolute', top: 50, right: 0,
-  background: 'rgba(15,15,20,0.98)',
-  borderRadius: 12, padding: 8,
+  position: 'absolute', top: 48, right: 0,
+  background: 'rgba(14,14,20,0.96)',
+  backdropFilter: 'blur(24px)',
+  WebkitBackdropFilter: 'blur(24px)',
+  borderRadius: 14, padding: 6,
   border: '1px solid rgba(255,255,255,0.12)',
-  minWidth: 160, maxHeight: 300, overflowY: 'auto',
+  minWidth: 170, maxHeight: 320, overflowY: 'auto',
   zIndex: 100,
+  boxShadow: '0 16px 36px rgba(0,0,0,0.7), 0 0 0 1px rgba(255,255,255,0.05)',
 };
 
 const ITEM = (active: boolean): React.CSSProperties => ({
-  display: 'block', width: '100%', padding: '10px 14px',
+  display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+  width: '100%', padding: '9px 14px',
   textAlign: 'left', borderRadius: 8, border: 'none', cursor: 'pointer',
-  fontSize: 14, fontWeight: active ? 700 : 400,
-  background: active ? 'rgba(139,92,246,0.25)' : 'transparent',
-  color: active ? 'var(--accent)' : 'white',
+  fontSize: 13.5, fontWeight: active ? 600 : 400,
+  background: active ? 'rgba(139,92,246,0.22)' : 'transparent',
+  color: active ? 'var(--accent, #a78bfa)' : '#ffffff',
+  transition: 'all 0.12s ease',
 });
 
 export function Player() {
@@ -632,7 +641,7 @@ export function Player() {
       {/* Season picker (TV only) */}
       {mediaType === 'tv' && (
         <div style={{ position: 'relative' }}>
-          <button style={PILL} onClick={() => { setShowSeasons(v => !v); setShowEpisodes(false); setShowProviders(false); }}>
+          <button className="player-glass-btn" style={PILL} onClick={() => { setShowSeasons(v => !v); setShowEpisodes(false); setShowProviders(false); }}>
             <Tv2 size={16} /> Season {season} <ChevronDown size={14} />
           </button>
           <AnimatePresence>
@@ -662,7 +671,7 @@ export function Player() {
       {/* Episode picker (TV only) */}
       {mediaType === 'tv' && (
         <div style={{ position: 'relative' }}>
-          <button style={PILL} onClick={() => { setShowEpisodes(v => !v); setShowSeasons(false); setShowProviders(false); }}>
+          <button className="player-glass-btn" style={PILL} onClick={() => { setShowEpisodes(v => !v); setShowSeasons(false); setShowProviders(false); }}>
             Episode {episode} <ChevronDown size={14} />
           </button>
           <AnimatePresence>
@@ -693,14 +702,23 @@ export function Player() {
       <div style={{ position: 'relative' }}>
         {isWPActive ? (
           <button 
-            style={{ ...PILL, backgroundColor: 'rgba(255,59,48,0.15)', color: '#FF3B30', borderColor: 'transparent' }} 
+            className="player-glass-btn"
+            style={{ ...PILL, backgroundColor: 'rgba(239,68,68,0.2)', color: '#f87171', borderColor: 'rgba(239,68,68,0.4)', boxShadow: '0 2px 12px rgba(239,68,68,0.25)' }} 
             onClick={() => wpStore.leaveRoom()}
           >
             <LogOut size={16} /> Leave {wpStore.roomId}
           </button>
         ) : (
           <button 
-            style={{ ...PILL, backgroundColor: 'var(--accent)', color: 'white', borderColor: 'transparent' }}
+            className="player-glass-btn"
+            style={{
+              ...PILL,
+              background: 'linear-gradient(135deg, #8b5cf6 0%, #7c3aed 100%)',
+              color: 'white',
+              borderColor: 'rgba(255, 255, 255, 0.25)',
+              boxShadow: '0 4px 16px rgba(139, 92, 246, 0.4)',
+              fontWeight: 600,
+            }}
             onClick={async () => {
               await wpStore.createRoom({
                 tmdbId: Number(id), mediaType, season, episode, server: selectedProviderId, timestamp: progressRef.current
@@ -714,7 +732,7 @@ export function Player() {
 
       {/* Server switcher */}
       <div style={{ position: 'relative' }}>
-        <button style={PILL} onClick={() => { setShowProviders(v => !v); setShowSeasons(false); setShowEpisodes(false); }}>
+        <button className="player-glass-btn" style={PILL} onClick={() => { setShowProviders(v => !v); setShowSeasons(false); setShowEpisodes(false); }}>
           <Server size={16} /> Server: {provider.name}
         </button>
         <AnimatePresence>

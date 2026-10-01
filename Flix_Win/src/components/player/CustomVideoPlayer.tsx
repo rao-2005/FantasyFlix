@@ -452,9 +452,22 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     }, 650);
   }, []);
 
+  // Central play/pause visual ripple feedback when clicking empty space
+  const [playPauseFeedback, setPlayPauseFeedback] = useState<{ type: 'play' | 'pause'; id: number } | null>(null);
+  const playPauseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const triggerPlayPauseFeedback = useCallback((type: 'play' | 'pause') => {
+    if (playPauseTimerRef.current) clearTimeout(playPauseTimerRef.current);
+    setPlayPauseFeedback({ type, id: Date.now() });
+    playPauseTimerRef.current = setTimeout(() => {
+      setPlayPauseFeedback(null);
+    }, 450);
+  }, []);
+
   useEffect(() => {
     return () => {
       if (seekTimerRef.current) clearTimeout(seekTimerRef.current);
+      if (playPauseTimerRef.current) clearTimeout(playPauseTimerRef.current);
     };
   }, []);
 
@@ -1204,9 +1217,13 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [volume, isMuted, isPlaying, subtitleSize, subtitles, selectedSubtitle, handleSubtitleOffsetChange, onCloseExternalMenus, triggerControls]);
 
-  // Double-click to seek left / right, single click center to play/pause
+  // Double-click to seek left / right, single click empty space to play/pause
   const handleVideoClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if ((e.target as HTMLElement).closest('.player-controls')) return;
+    // If click originated from interactive controls (buttons, inputs, dropdown menus, sliders), ignore
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button, input, select, textarea, .player-interactive, .player-dropdown-glass, [role="button"], a')) {
+      return;
+    }
 
     // If any menu is open, clicking video dismisses the menu instead of toggling video playback
     if (isAnyMenuOpenRef.current) {
@@ -1233,7 +1250,10 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
         toggleFullscreen();
       }
     } else if (e.detail === 1) {
+      const nextAction = isPlaying ? 'pause' : 'play';
       togglePlay();
+      triggerPlayPauseFeedback(nextAction);
+      triggerControls();
     }
   };
 
@@ -1561,6 +1581,45 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
         )}
       </AnimatePresence>
 
+      {/* Central Play/Pause Visual Feedback */}
+      <AnimatePresence>
+        {playPauseFeedback && (
+          <motion.div
+            key={playPauseFeedback.id}
+            initial={{ opacity: 0, scale: 0.65 }}
+            animate={{ opacity: 1, scale: 1 }}
+            exit={{ opacity: 0, scale: 1.25 }}
+            transition={{ duration: 0.32, ease: [0.16, 1, 0.3, 1] }}
+            style={{
+              position: 'absolute',
+              top: '50%',
+              left: '50%',
+              transform: 'translate(-50%, -50%)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              width: 72,
+              height: 72,
+              borderRadius: '50%',
+              background: 'rgba(15, 15, 22, 0.6)',
+              backdropFilter: 'blur(16px)',
+              WebkitBackdropFilter: 'blur(16px)',
+              border: '1px solid rgba(255, 255, 255, 0.22)',
+              boxShadow: '0 8px 32px rgba(0, 0, 0, 0.65), 0 0 20px rgba(139, 92, 246, 0.25)',
+              color: '#fff',
+              zIndex: 25,
+              pointerEvents: 'none',
+            }}
+          >
+            {playPauseFeedback.type === 'play' ? (
+              <Play size={34} fill="#fff" style={{ marginLeft: 3 }} />
+            ) : (
+              <Pause size={34} fill="#fff" />
+            )}
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* ── OVERLAY CONTROLS ── */}
       <AnimatePresence>
         {showControls && (
@@ -1568,9 +1627,9 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            transition={{ duration: 0.2 }}
+            transition={{ duration: 0.18 }}
             className="player-controls"
-            onClick={(e) => e.stopPropagation()}
+            onClick={handleVideoClick}
             style={{
               position: 'absolute',
               inset: 0,
@@ -1586,6 +1645,8 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
           >
             {/* Top Bar (Back Button, Title, Server Mirrors & Header Right Controls) */}
             <div
+              className="player-interactive"
+              onClick={(e) => e.stopPropagation()}
               style={{
                 display: 'flex',
                 alignItems: 'center',
@@ -1605,31 +1666,9 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                     }}
                     title="Back"
                     aria-label="Back"
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 8,
-                      background: 'rgba(255,255,255,0.12)',
-                      border: '1px solid rgba(255,255,255,0.2)',
-                      padding: '8px 16px',
-                      borderRadius: 20,
-                      color: '#fff',
-                      cursor: 'pointer',
-                      fontSize: 14,
-                      fontWeight: 500,
-                      backdropFilter: 'blur(8px)',
-                      transition: 'all 0.15s ease',
-                    }}
-                    onMouseEnter={(e) => {
-                      e.currentTarget.style.background = 'rgba(255,255,255,0.22)';
-                      e.currentTarget.style.transform = 'scale(1.03)';
-                    }}
-                    onMouseLeave={(e) => {
-                      e.currentTarget.style.background = 'rgba(255,255,255,0.12)';
-                      e.currentTarget.style.transform = 'scale(1)';
-                    }}
+                    className="player-glass-btn"
                   >
-                    <ArrowLeft size={18} />
+                    <ArrowLeft size={16} />
                     <span>Back</span>
                   </button>
                 )}
@@ -1648,20 +1687,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                         setShowSettingsMenu(false);
                         setShowSubtitlesMenu(false);
                       }}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 6,
-                        background: 'rgba(255,255,255,0.12)',
-                        border: '1px solid rgba(255,255,255,0.2)',
-                        padding: '8px 16px',
-                        borderRadius: 20,
-                        color: '#fff',
-                        fontSize: 14,
-                        fontWeight: 500,
-                        cursor: 'pointer',
-                        backdropFilter: 'blur(8px)',
-                      }}
+                      className="player-glass-btn"
                     >
                       <Layers size={14} /> Mirror {currentStreamIndex + 1}
                     </button>
@@ -1669,20 +1695,15 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                     <AnimatePresence>
                       {showServerMenu && (
                         <motion.div
-                          initial={{ opacity: 0, y: -6 }}
-                          animate={{ opacity: 1, y: 0 }}
-                          exit={{ opacity: 0, y: -6 }}
+                          initial={{ opacity: 0, y: -6, scale: 0.96 }}
+                          animate={{ opacity: 1, y: 0, scale: 1 }}
+                          exit={{ opacity: 0, y: -6, scale: 0.96 }}
+                          transition={{ duration: 0.15 }}
+                          className="player-dropdown-glass"
                           style={{
-                            position: 'absolute',
                             top: 44,
                             right: 0,
-                            background: 'rgba(18,18,24,0.98)',
-                            border: '1px solid rgba(255,255,255,0.15)',
-                            borderRadius: 12,
-                            padding: 6,
                             minWidth: 140,
-                            zIndex: 50,
-                            boxShadow: '0 8px 24px rgba(0,0,0,0.6)',
                           }}
                         >
                           {streamUrls.map((_, idx) => (
@@ -1693,21 +1714,15 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                                 setShowServerMenu(false);
                                 onMirrorChange?.(idx);
                               }}
+                              className="player-dropdown-item"
                               style={{
-                                display: 'block',
-                                width: '100%',
-                                padding: '8px 12px',
-                                textAlign: 'left',
                                 background: currentStreamIndex === idx ? 'rgba(139,92,246,0.2)' : 'transparent',
                                 color: currentStreamIndex === idx ? 'var(--accent, #8b5cf6)' : '#fff',
-                                border: 'none',
-                                borderRadius: 6,
-                                fontSize: 13,
                                 fontWeight: currentStreamIndex === idx ? 600 : 400,
-                                cursor: 'pointer',
                               }}
                             >
-                              Mirror {idx + 1} {currentStreamIndex === idx ? '✓' : ''}
+                              <span>Mirror {idx + 1}</span>
+                              {currentStreamIndex === idx && <Check size={14} />}
                             </button>
                           ))}
                         </motion.div>
@@ -1721,7 +1736,11 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
             </div>
 
             {/* Bottom Bar: Timeline + Controls */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div
+              className="player-interactive"
+              onClick={(e) => e.stopPropagation()}
+              style={{ display: 'flex', flexDirection: 'column', gap: 10 }}
+            >
               {/* Timeline Scrubber */}
               <div
                 ref={progressHoverRef}
@@ -1789,59 +1808,39 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
               {/* Control Buttons Row */}
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                 {/* Left controls: Play, Skip, Volume, Time */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
                   <button
                     onClick={togglePlay}
-                    style={{
-                      background: 'none',
-                      border: 'none',
-                      color: '#fff',
-                      cursor: 'pointer',
-                      display: 'flex',
-                      alignItems: 'center',
-                    }}
+                    className="player-play-btn"
+                    title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
                   >
-                    {isPlaying ? <Pause size={24} /> : <Play size={24} />}
+                    {isPlaying ? <Pause size={22} fill="currentColor" /> : <Play size={22} fill="currentColor" style={{ marginLeft: 2 }} />}
                   </button>
 
                   <button
                     onClick={() => seek(-10)}
                     title="Rewind 10s (J)"
-                    style={{
-                      background: 'none',
-                      border: 'none',
-                      color: 'rgba(255,255,255,0.85)',
-                      cursor: 'pointer',
-                    }}
+                    className="player-icon-btn"
                   >
-                    <RotateCcw size={20} />
+                    <RotateCcw size={18} />
                   </button>
 
                   <button
                     onClick={() => seek(10)}
                     title="Forward 10s (L)"
-                    style={{
-                      background: 'none',
-                      border: 'none',
-                      color: 'rgba(255,255,255,0.85)',
-                      cursor: 'pointer',
-                    }}
+                    className="player-icon-btn"
                   >
-                    <RotateCw size={20} />
+                    <RotateCw size={18} />
                   </button>
 
                   {/* Volume group */}
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                     <button
                       onClick={toggleMute}
-                      style={{
-                        background: 'none',
-                        border: 'none',
-                        color: 'rgba(255,255,255,0.85)',
-                        cursor: 'pointer',
-                      }}
+                      title={isMuted || volume === 0 ? 'Unmute (M)' : 'Mute (M)'}
+                      className="player-icon-btn"
                     >
-                      {isMuted || volume === 0 ? <VolumeX size={20} /> : <Volume2 size={20} />}
+                      {isMuted || volume === 0 ? <VolumeX size={18} /> : <Volume2 size={18} />}
                     </button>
                     <input
                       type="range"
@@ -1851,7 +1850,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                       value={isMuted ? 0 : volume}
                       onChange={(e) => changeVolume(parseFloat(e.target.value))}
                       style={{
-                        width: 70,
+                        width: 72,
                         cursor: 'pointer',
                         accentColor: 'var(--accent, #8b5cf6)',
                       }}
@@ -1859,7 +1858,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                   </div>
 
                   {/* Time display */}
-                  <div style={{ color: '#fff', fontSize: 13, fontWeight: 500 }}>
+                  <div style={{ color: '#fff', fontSize: 13, fontWeight: 500, paddingLeft: 4 }}>
                     <span>{formatTime(currentTime)}</span>
                     <span style={{ margin: '0 4px', opacity: 0.5 }}>/</span>
                     <span style={{ opacity: 0.8 }}>{formatTime(duration)}</span>
@@ -1867,25 +1866,15 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                 </div>
 
                 {/* Right controls: Next Episode, Quality/Speed settings, Fullscreen */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
                   {hasNextEpisode && onNextEpisode && (
                     <button
                       onClick={onNextEpisode}
-                      style={{
-                        background: 'rgba(255,255,255,0.12)',
-                        border: '1px solid rgba(255,255,255,0.2)',
-                        borderRadius: 16,
-                        padding: '6px 14px',
-                        color: '#fff',
-                        fontSize: 13,
-                        fontWeight: 600,
-                        cursor: 'pointer',
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 6,
-                      }}
+                      className="player-next-btn"
+                      title="Next Episode"
                     >
-                      Next Ep ➔
+                      <span>Next Ep</span>
+                      <span style={{ fontSize: 13 }}>➔</span>
                     </button>
                   )}
 
@@ -1899,39 +1888,29 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                           setShowServerMenu(false);
                         }}
                         title="Subtitles / Closed Captions (C)"
+                        className="player-icon-btn"
                         style={{
-                          background: selectedSubtitle >= 0 ? 'rgba(139,92,246,0.3)' : 'none',
-                          border: selectedSubtitle >= 0 ? '1px solid var(--accent, #8b5cf6)' : 'none',
-                          borderRadius: 6,
-                          padding: '3px 6px',
-                          color: selectedSubtitle >= 0 ? 'var(--accent, #8b5cf6)' : 'rgba(255,255,255,0.85)',
-                          cursor: 'pointer',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          transition: 'all 0.15s ease',
+                          background: selectedSubtitle >= 0 ? 'rgba(139,92,246,0.3)' : undefined,
+                          borderColor: selectedSubtitle >= 0 ? 'rgba(139,92,246,0.5)' : undefined,
+                          color: selectedSubtitle >= 0 ? 'var(--accent, #8b5cf6)' : undefined,
                         }}
                       >
-                        <Subtitles size={20} />
+                        <Subtitles size={18} />
                       </button>
 
                       <AnimatePresence>
                         {showSubtitlesMenu && (
                           <motion.div
-                            initial={{ opacity: 0, y: 8 }}
-                            animate={{ opacity: 1, y: 0 }}
-                            exit={{ opacity: 0, y: 8 }}
+                            initial={{ opacity: 0, y: 8, scale: 0.96 }}
+                            animate={{ opacity: 1, y: 0, scale: 1 }}
+                            exit={{ opacity: 0, y: 8, scale: 0.96 }}
+                            transition={{ duration: 0.15 }}
+                            className="player-dropdown-glass"
                             style={{
-                              position: 'absolute',
-                              bottom: 40,
+                              bottom: 46,
                               right: 0,
-                              background: 'rgba(18,18,24,0.98)',
-                              border: '1px solid rgba(255,255,255,0.15)',
-                              borderRadius: 12,
                               padding: 12,
                               minWidth: 230,
-                              zIndex: 50,
-                              boxShadow: '0 8px 24px rgba(0,0,0,0.6)',
                             }}
                           >
                             <div
@@ -2050,42 +2029,32 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                         });
                       }}
                       title="Settings"
+                      className="player-icon-btn"
                       style={{
-                        background: showSettingsMenu ? 'rgba(139,92,246,0.25)' : 'none',
-                        border: showSettingsMenu ? '1px solid rgba(139,92,246,0.5)' : 'none',
-                        borderRadius: 6,
-                        padding: '3px 6px',
-                        color: showSettingsMenu ? 'var(--accent, #8b5cf6)' : 'rgba(255,255,255,0.85)',
-                        cursor: 'pointer',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        transition: 'all 0.15s ease',
+                        background: showSettingsMenu ? 'rgba(139,92,246,0.3)' : undefined,
+                        borderColor: showSettingsMenu ? 'rgba(139,92,246,0.5)' : undefined,
+                        color: showSettingsMenu ? 'var(--accent, #8b5cf6)' : undefined,
                       }}
                     >
-                      <Settings size={20} />
+                      <Settings size={18} />
                     </button>
 
                     <AnimatePresence>
                       {showSettingsMenu && (
                         <motion.div
-                          initial={{ opacity: 0, y: 8 }}
-                          animate={{ opacity: 1, y: 0 }}
-                          exit={{ opacity: 0, y: 8 }}
+                          initial={{ opacity: 0, y: 8, scale: 0.96 }}
+                          animate={{ opacity: 1, y: 0, scale: 1 }}
+                          exit={{ opacity: 0, y: 8, scale: 0.96 }}
+                          transition={{ duration: 0.15 }}
+                          className="player-dropdown-glass"
                           style={{
-                            position: 'absolute',
-                            bottom: 40,
+                            bottom: 46,
                             right: 0,
-                            background: 'rgba(18,18,24,0.98)',
-                            border: '1px solid rgba(255,255,255,0.15)',
-                            borderRadius: 12,
                             padding: '10px 10px',
                             minWidth: 280,
                             maxWidth: 320,
                             maxHeight: 460,
                             overflowY: 'auto',
-                            zIndex: 50,
-                            boxShadow: '0 8px 28px rgba(0,0,0,0.7)',
                           }}
                         >
                           <div
@@ -2835,14 +2804,9 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                   <button
                     onClick={toggleFullscreen}
                     title="Fullscreen (F)"
-                    style={{
-                      background: 'none',
-                      border: 'none',
-                      color: 'rgba(255,255,255,0.85)',
-                      cursor: 'pointer',
-                    }}
+                    className="player-icon-btn"
                   >
-                    {isFullscreen ? <Minimize size={20} /> : <Maximize size={20} />}
+                    {isFullscreen ? <Minimize size={18} /> : <Maximize size={18} />}
                   </button>
                 </div>
               </div>
