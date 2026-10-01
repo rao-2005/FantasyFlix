@@ -42,7 +42,7 @@ export function Player() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const location = useLocation();
-  const locationState = location.state as { title?: string; poster?: string } | undefined;
+  const locationState = location.state as { title?: string; poster?: string; imdbId?: string } | undefined;
   const { providers, selectedProviderId, selectProvider, init } = useProviderStore();
   const provider = providers.find(p => p.id === selectedProviderId) || providers[0];
 
@@ -243,6 +243,7 @@ export function Player() {
 
     const template = mediaType === 'tv' ? (provider.tvUrl || provider.movieUrl) : provider.movieUrl;
     const embedUrl = buildEmbedUrl(template, { tmdbId: Number(id), season, episode });
+    const passedImdbId = locationState?.imdbId || searchParams.get('imdbId') || undefined;
 
     try {
       const res = await fetchProviderStream({
@@ -252,6 +253,7 @@ export function Player() {
         season,
         episode,
         embedUrl,
+        imdbId: passedImdbId,
       });
 
       if (res.success && res.streamUrls && res.streamUrls.length > 0) {

@@ -16,6 +16,7 @@ export async function fetchProviderStream(params: {
   season?: number;
   episode?: number;
   embedUrl: string;
+  imdbId?: string;
 }): Promise<ExtractedStreamData> {
   const electronAPI = (window as any).electronAPI;
 

@@ -31,9 +31,12 @@ export function MediaDetails() {
     });
     const params = new URLSearchParams();
     if (mediaType === 'tv') { params.set('season', String(season)); params.set('episode', String(episode)); }
+    const resolvedImdb = (movie as any)?.imdb_id || (movie as any)?.external_ids?.imdb_id;
+    if (resolvedImdb) params.set('imdbId', resolvedImdb);
     const navState = {
       title: movie?.title || movie?.name || '',
       poster: movie?.poster_path || '',
+      imdbId: resolvedImdb,
     };
     navigate(`/play/${mediaType}/${id}?${params.toString()}`, { state: navState });
   };
@@ -66,14 +69,17 @@ export function MediaDetails() {
   const isLongOverview = (movie.overview || '').length > 180;
 
   const handlePlay = () => {
+    const resolvedImdb = (movie as any)?.imdb_id || (movie as any)?.external_ids?.imdb_id;
     const navState = {
       title: movie.title || movie.name || '',
       poster: movie.poster_path || '',
+      imdbId: resolvedImdb,
     };
+    const imdbQuery = resolvedImdb ? `&imdbId=${resolvedImdb}` : '';
     if (mediaType === 'tv') {
-      navigate(`/play/tv/${movie.id}?season=${season}&episode=${episode}`, { state: navState });
+      navigate(`/play/tv/${movie.id}?season=${season}&episode=${episode}${imdbQuery}`, { state: navState });
     } else {
-      navigate(`/play/movie/${movie.id}`, { state: navState });
+      navigate(`/play/movie/${movie.id}${resolvedImdb ? `?imdbId=${resolvedImdb}` : ''}`, { state: navState });
     }
   };
 

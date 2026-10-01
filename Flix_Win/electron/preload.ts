@@ -36,7 +36,7 @@ const updatesAPI = {
 }
 
 const vaplayerAPI = {
-  extractStream: (params: { tmdbId: number; type: 'movie' | 'tv'; season?: number; episode?: number }) =>
+  extractStream: (params: { tmdbId: number; type: 'movie' | 'tv'; season?: number; episode?: number; imdbId?: string }) =>
     ipcRenderer.invoke('vaplayer:get-stream', params),
   fetchSubtitle: (url: string) =>
     ipcRenderer.invoke('vaplayer:fetch-subtitle', url),
@@ -50,6 +50,7 @@ const streamAPI = {
     season?: number;
     episode?: number;
     embedUrl?: string;
+    imdbId?: string;
   }) => ipcRenderer.invoke('stream:get', params),
   fetchSubtitle: (url: string) =>
     ipcRenderer.invoke('stream:fetch-subtitle', url),

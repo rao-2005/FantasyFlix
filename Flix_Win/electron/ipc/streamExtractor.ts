@@ -808,11 +808,12 @@ export function setupStreamExtractorIPC() {
     season?: number;
     episode?: number;
     embedUrl?: string;
+    imdbId?: string;
   }): Promise<ExtractedStreamResult> => {
-    const { providerId = 'vaplayer', tmdbId, type, season = 1, episode = 1, embedUrl } = params;
+    const { providerId = 'vaplayer', tmdbId, type, season = 1, episode = 1, embedUrl, imdbId } = params;
     log.info(`[StreamExtractor] Extracting stream for ${providerId} (${type} tmdbId=${tmdbId} s=${season} e=${episode})`);
 
-    // Strategy A: If VaPlayer, use direct pure REST API (super fast & reliable)
+    // Strategy A: If VaPlayer, use direct pure REST API (matches mobile fast extraction)
     if (providerId === 'vaplayer') {
       try {
         const apiUrl = `https://streamdata.vaplayer.ru/api.php?tmdb=${tmdbId}&type=${type}${
@@ -826,13 +827,14 @@ export function setupStreamExtractorIPC() {
             'User-Agent': CHROME_UA,
             Accept: 'application/json, text/plain, */*',
           },
-          timeout: 8000,
+          timeout: 8500,
         });
 
-        if (res.data?.data?.stream_urls && Array.isArray(res.data.data.stream_urls) && res.data.data.stream_urls.length > 0) {
-          log.info(`[StreamExtractor] VaPlayer direct API returned ${res.data.data.stream_urls.length} streams`);
+        const streamUrls = res.data?.data?.stream_urls;
+        if (Array.isArray(streamUrls) && streamUrls.length > 0) {
+          log.info(`[StreamExtractor] VaPlayer direct API returned ${streamUrls.length} streams in one shot`);
 
-          for (const u of res.data.data.stream_urls) {
+          for (const u of streamUrls) {
             try {
               const h = new URL(u).host;
               activeStreamHosts.add(h);
@@ -840,27 +842,63 @@ export function setupStreamExtractorIPC() {
             } catch {}
           }
 
-          const extractedSubs = await fetchSubtitlesForTitle({
-            tmdbId,
-            imdbId: res.data?.data?.imdb_id,
-            type,
-            season,
-            episode,
-            defaultSubs: res.data?.data?.default_subs,
-          });
+          const resolvedImdb = res.data?.data?.imdb_id || imdbId;
+          const defaultSubs = res.data?.data?.default_subs || [];
+
+          // Bounded fast subtitle fetch (max 2.5s) so subtitle network latency never stalls video start
+          let extractedSubs: Array<{ label: string; lang: string; url: string }> = [];
+          try {
+            const subPromise = fetchSubtitlesForTitle({
+              tmdbId,
+              imdbId: resolvedImdb,
+              type,
+              season,
+              episode,
+              defaultSubs,
+            });
+            const timeoutPromise = new Promise<Array<{ label: string; lang: string; url: string }>>((resolve) =>
+              setTimeout(() => {
+                const fallbackList = defaultSubs.map((s: any) => ({
+                  label: s.lang || s.label || 'Subtitles',
+                  lang: s.code || s.lang || 'en',
+                  url: s.url || s.file || '',
+                })).filter((s: any) => Boolean(s.url));
+                resolve(fallbackList);
+              }, 2500)
+            );
+            extractedSubs = await Promise.race([subPromise, timeoutPromise]);
+          } catch {
+            extractedSubs = defaultSubs.map((s: any) => ({
+              label: s.lang || s.label || 'Subtitles',
+              lang: s.code || s.lang || 'en',
+              url: s.url || s.file || '',
+            })).filter((s: any) => Boolean(s.url));
+          }
 
           return {
             success: true,
             providerId: 'vaplayer',
             title: res.data.data.title,
-            streamUrls: res.data.data.stream_urls,
+            streamUrls,
             thumbnailsUrl: res.data.data.thumbnails_url,
             subtitles: extractedSubs,
             fileName: res.data.data.file_name,
           };
         }
+
+        // Return immediately if VaPlayer returned no streams — DO NOT fall through to slow 15s sniffer!
+        return {
+          success: false,
+          providerId: 'vaplayer',
+          error: 'No stream mirrors returned by VaPlayer.',
+        };
       } catch (err: any) {
         log.warn('[StreamExtractor] VaPlayer direct API error:', err.message);
+        return {
+          success: false,
+          providerId: 'vaplayer',
+          error: err.message || 'Failed to connect to VaPlayer stream API.',
+        };
       }
     }
 

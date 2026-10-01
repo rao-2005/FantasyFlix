@@ -351,40 +351,18 @@ export function setupVaPlayerIPC() {
             fileName: res.data.data.file_name,
           };
         }
+
+        return {
+          success: false,
+          error: 'No stream mirrors returned by VaPlayer.',
+        };
       } catch (err: any) {
-        log.warn('[VaPlayer] Direct API fetch failed, trying fallback sniffer:', err.message);
+        log.warn('[VaPlayer] Direct API fetch failed:', err.message);
+        return {
+          success: false,
+          error: err.message || 'Failed to connect to VaPlayer stream API.',
+        };
       }
-
-      // Strategy 2: Fallback to invisible sniffer window
-      try {
-        const embedUrl =
-          type === 'tv'
-            ? `https://vaplayer.ru/embed/tv/${tmdbId}/${season}/${episode}`
-            : `https://vaplayer.ru/embed/movie/${tmdbId}`;
-
-        const sniffedResult = await sniffVaPlayerEmbed(embedUrl);
-        if (sniffedResult && sniffedResult.streamUrls && sniffedResult.streamUrls.length > 0) {
-          log.info(`[VaPlayer] Sniffer successfully captured stream URL: ${sniffedResult.streamUrls[0]}`);
-          const extractedSubs = await fetchSubtitlesForTitle({
-            type,
-            season,
-            episode,
-          });
-          return {
-            success: true,
-            streamUrls: sniffedResult.streamUrls,
-            title: sniffedResult.title,
-            subtitles: extractedSubs,
-          };
-        }
-      } catch (snifferErr: any) {
-        log.error('[VaPlayer] Sniffer fallback also failed:', snifferErr.message);
-      }
-
-      return {
-        success: false,
-        error: 'Could not extract stream from VaPlayer. The media might not be available yet.',
-      };
     }
   );
 
