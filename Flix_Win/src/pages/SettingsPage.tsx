@@ -205,7 +205,7 @@ function StatusCard({
     if (s === 'up-to-date' && state.currentVersion)
       return `FantasyFlix v${state.currentVersion} is completely up to date with the latest features and security fixes.`;
     if (s === 'available' && state.installMode === 'manual')
-      return state.manualReason ?? 'Download it from the releases page.';
+      return state.manualReason ?? 'Download the update to install.';
     if (s === 'available')
       return 'An update is ready for download in the background.';
     if (s === 'downloading') {
@@ -222,7 +222,7 @@ function StatusCard({
     if (s === 'ready')
       return 'The update is downloaded and verified. Restart now to apply, or it will automatically apply on your next launch.';
     if (s === 'error') return state.error ?? 'An unknown network error occurred while checking for updates.';
-    if (s === 'idle') return 'Click to check if a new version is available on GitHub.';
+    if (s === 'idle') return 'Click to check if a new version is available.';
     if (s === 'unsupported')
       return state.isDev
         ? 'Updates are disabled in development mode. Running with live HMR.'
@@ -358,7 +358,7 @@ function StatusCard({
               gap: 8,
             }}
           >
-            <ExternalLink size={14} /> Download from GitHub
+            <Download size={14} /> Download Update
           </motion.button>
         )}
 
@@ -427,7 +427,7 @@ function StatusCard({
 
 const DEFAULT_STATE: UpdateState = {
   status: 'idle',
-  currentVersion: '1.0.29',
+  currentVersion: '1.0.30',
   latestVersion: null,
   releaseNotes: null,
   releaseUrl: null,

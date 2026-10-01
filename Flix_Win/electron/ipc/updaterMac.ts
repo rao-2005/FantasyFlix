@@ -140,7 +140,7 @@ function githubJson(url: string): Promise<any> {
     let settled = false;
 
     const timer = setTimeout(() => {
-      fail(new Error('GitHub did not respond within 30 seconds'));
+      fail(new Error('Update server did not respond within 30 seconds'));
     }, REQUEST_TIMEOUT_MS);
 
     const settle = (done: () => void) => {
@@ -173,10 +173,10 @@ function githubJson(url: string): Promise<any> {
           fail(
             new Error(
               status === 404
-                ? 'No releases found (404). Has a release been published yet?'
+                ? 'No updates found (404).'
                 : status === 403
-                  ? 'GitHub rate limit reached (403). Try again later.'
-                  : `GitHub API returned HTTP ${status}`
+                  ? 'Update check rate limit reached. Try again later.'
+                  : `Update server returned HTTP ${status}`
             )
           )
         );
@@ -190,7 +190,7 @@ function githubJson(url: string): Promise<any> {
         try {
           succeed(JSON.parse(body));
         } catch {
-          fail(new Error('Could not parse the GitHub release response'));
+          fail(new Error('Could not parse the update response'));
         }
       });
       response.on('error', (err: any) =>

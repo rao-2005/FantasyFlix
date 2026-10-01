@@ -315,7 +315,7 @@ async function checkMac(): Promise<void> {
       releaseNotes: null,
       releaseUrl: `https://github.com/${OWNER}/${REPO}/releases/latest`,
       installMode: 'manual',
-      manualReason: `v${result.version} is available, but there is no build for this Mac. Download it from the releases page`,
+      manualReason: `v${result.version} is available. Click below to download the update.`,
       error: null,
     });
     return;
