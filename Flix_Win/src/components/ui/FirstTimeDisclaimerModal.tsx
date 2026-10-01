@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Database, Globe, ShieldAlert, ArrowRight, Check, UserCheck } from 'lucide-react';
 import { buttonPressProps } from '../../utils/animations';
+import appLogo from '../../assets/app-logo.png';
 
 const STORAGE_KEY = 'fantasyflix_disclaimer_accepted_v1';
 
@@ -105,9 +106,12 @@ export function FirstTimeDisclaimerModal() {
                 }}
               >
                 <img
-                  src="/app-logo.png"
+                  src={appLogo}
                   alt="FantasyFlix"
                   style={{ width: 38, height: 38, objectFit: 'contain' }}
+                  onError={(e) => {
+                    (e.currentTarget as HTMLImageElement).src = './app-logo.png';
+                  }}
                 />
               </div>
 

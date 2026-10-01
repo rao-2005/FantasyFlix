@@ -16,6 +16,7 @@ import { WatchPartyModal } from './components/ui/WatchPartyModal';
 import { LinkDevicesModal } from './components/ui/LinkDevicesModal';
 import { useUpdateStore } from './store/updateStore';
 import { useModalStore } from './store/modalStore';
+import appLogo from './assets/app-logo.png';
 
 const NAV_ITEMS: Array<{
   label: string;
@@ -47,9 +48,13 @@ function NavigationRail() {
       <div className="nav-rail-top">
         <Link to="/" className="nav-rail-logo" onClick={() => closeModal()}>
           <img
-            src="/app-logo.png"
+            src={appLogo}
             alt="FantasyFlix"
             className="nav-rail-logo-img"
+            onError={(e) => {
+              // Fallback to relative ./app-logo.png if ever needed
+              (e.currentTarget as HTMLImageElement).src = './app-logo.png';
+            }}
           />
           <span className="brand-logo">FantasyFlix</span>
         </Link>

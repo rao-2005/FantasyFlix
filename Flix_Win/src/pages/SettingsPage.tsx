@@ -23,6 +23,7 @@ import {
 import { useUpdateStore } from '../store/updateStore';
 import { useContinuityStore } from '../store/continuityStore';
 import { useModalStore } from '../store/modalStore';
+import appLogo from '../assets/app-logo.png';
 import type { UpdateState } from '../types/electron';
 import { buttonPressProps } from '../utils/animations';
 
@@ -427,7 +428,7 @@ function StatusCard({
 
 const DEFAULT_STATE: UpdateState = {
   status: 'idle',
-  currentVersion: '1.0.30',
+  currentVersion: '1.0.31',
   latestVersion: null,
   releaseNotes: null,
   releaseUrl: null,
@@ -544,9 +545,12 @@ export function SettingsPage() {
             }}
           >
             <img
-              src="/app-logo.png"
+              src={appLogo}
               alt="FantasyFlix"
               style={{ width: 44, height: 44, objectFit: 'contain' }}
+              onError={(e) => {
+                (e.currentTarget as HTMLImageElement).src = './app-logo.png';
+              }}
             />
           </div>
 
