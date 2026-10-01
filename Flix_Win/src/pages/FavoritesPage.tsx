@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Heart, Film, Tv, Play, Info, Trash2, Search, Sparkles } from 'lucide-react';
+import { Heart, Film, Tv, Play, Info, Trash2, Search } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useFavoritesStore, FavoriteItem } from '../store/favoritesStore';
 import { EASE_OUT_EXPO, buttonPressProps } from '../utils/animations';
@@ -340,11 +340,11 @@ export function FavoritesPage() {
               borderRadius: 14,
               display: 'inline-flex',
               alignItems: 'center',
-              gap: 8,
+              justifyContent: 'center',
               margin: '0 auto',
             }}
           >
-            <Sparkles size={17} /> Explore Trending Titles
+            Explore Trending Titles
           </motion.button>
         </motion.div>
       ) : filteredFavorites.length === 0 ? (
