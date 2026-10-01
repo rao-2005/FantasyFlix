@@ -108,6 +108,36 @@ export const DEFAULT_PROVIDERS: ProviderConfig[] = [
     movieUrl: 'https://vidsync.xyz/embed/movie/{tmdbId}?autoPlay=true',
     tvUrl: 'https://vidsync.xyz/embed/tv/{tmdbId}/{season}/{episode}?autoPlay=true&autoNext=true',
   },
+  {
+    id: 'vidnest',
+    name: 'VidNest',
+    enabled: true,
+    icon: '🌐',
+    movieUrl: 'https://vidnest.fun/movie/{tmdbId}',
+    tvUrl: 'https://vidnest.fun/tv/{tmdbId}/{season}/{episode}',
+    animeUrl: 'https://vidnest.fun/anime/{malId}/{season}/{episode}',
+    animeIdType: 'mal',
+  },
+  {
+    id: 'vidplus',
+    name: 'VidPlus',
+    enabled: true,
+    icon: '✨',
+    movieUrl: 'https://player.vidplus.to/embed/movie/{tmdbId}',
+    tvUrl: 'https://player.vidplus.to/embed/tv/{tmdbId}/{season}/{episode}',
+    animeUrl: 'https://player.vidplus.to/embed/anime/{anilistId}/{season}/{episode}',
+    animeIdType: 'anilist',
+  },
+  {
+    id: 'primesrc',
+    name: 'PrimeSrc',
+    enabled: true,
+    icon: '💎',
+    movieUrl: 'https://primesrc.me/embed/movie?tmdb={tmdbId}',
+    tvUrl: 'https://primesrc.me/embed/tv?tmdb={tmdbId}&season={season}&episode={episode}',
+    animeUrl: 'https://primesrc.me/embed/anime?mal={malId}&season={season}&episode={episode}',
+    animeIdType: 'mal',
+  },
 ];
 
 /** Build the final embed URL from a template + context values */

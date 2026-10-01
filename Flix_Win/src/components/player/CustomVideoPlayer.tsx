@@ -1597,7 +1597,12 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       {/* Central Play/Pause Visual Feedback */}
       <AnimatePresence>
         {playPauseFeedback && (
-          <div
+          <motion.div
+            key={playPauseFeedback.id}
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.2 }}
             style={{
               position: 'absolute',
               inset: 0,
@@ -1609,11 +1614,10 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
             }}
           >
             <motion.div
-              key={playPauseFeedback.id}
-              initial={{ opacity: 0, scale: 0.6 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 1.25 }}
-              transition={{ duration: 0.32, ease: [0.16, 1, 0.3, 1] }}
+              initial={{ scale: 0.65 }}
+              animate={{ scale: 1 }}
+              exit={{ scale: 1.25, opacity: 0 }}
+              transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
               style={{
                 display: 'flex',
                 alignItems: 'center',
@@ -1635,7 +1639,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                 <Pause size={34} fill="#fff" />
               )}
             </motion.div>
-          </div>
+          </motion.div>
         )}
       </AnimatePresence>
 

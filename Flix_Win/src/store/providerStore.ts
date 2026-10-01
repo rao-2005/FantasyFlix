@@ -79,9 +79,19 @@ export const useProviderStore = create<ProviderState>((set, get) => ({
       }
 
       const data = result.data;
-      const providers: ProviderConfig[] = (data.providers || []).filter(
+      const remoteProviders: ProviderConfig[] = (data.providers || []).filter(
         (p: ProviderConfig) => p.enabled
       );
+
+      // Merge remote configs with default providers by ID so local defaults are never lost
+      const providerMap = new Map<string, ProviderConfig>();
+      for (const p of DEFAULT_PROVIDERS.filter(p => p.enabled)) {
+        providerMap.set(p.id, p);
+      }
+      for (const p of remoteProviders) {
+        providerMap.set(p.id, { ...providerMap.get(p.id), ...p });
+      }
+      const providers = Array.from(providerMap.values());
 
       debugLog(`[ProviderStore] REST returned ${providers.length} enabled providers`);
 
@@ -108,9 +118,18 @@ export const useProviderStore = create<ProviderState>((set, get) => ({
       const result = await getDocument('config', 'providers');
       if (result.exists && result.data) {
         const data = result.data;
-        const providers: ProviderConfig[] = (data.providers || []).filter(
+        const remoteProviders: ProviderConfig[] = (data.providers || []).filter(
           (p: ProviderConfig) => p.enabled
         );
+
+        const providerMap = new Map<string, ProviderConfig>();
+        for (const p of DEFAULT_PROVIDERS.filter(p => p.enabled)) {
+          providerMap.set(p.id, p);
+        }
+        for (const p of remoteProviders) {
+          providerMap.set(p.id, { ...providerMap.get(p.id), ...p });
+        }
+        const providers = Array.from(providerMap.values());
 
         if (providers.length > 0) {
           set((state) => ({
