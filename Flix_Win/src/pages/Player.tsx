@@ -42,19 +42,47 @@ export function Player() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const location = useLocation();
-  const locationState = location.state as { title?: string; poster?: string; imdbId?: string } | undefined;
+  const locationState = location.state as {
+    title?: string;
+    poster?: string;
+    imdbId?: string;
+    server?: string;
+    provider?: string;
+    providerId?: string;
+    mirror?: number;
+    progress?: number;
+  } | undefined;
   const { providers, selectedProviderId, selectProvider, init } = useProviderStore();
-  const provider = providers.find(p => p.id === selectedProviderId) || providers[0];
 
   const mediaType = (type === 'tv' ? 'tv' : 'movie') as 'movie' | 'tv';
   const season = parseInt(searchParams.get('season') || '1', 10);
   const episode = parseInt(searchParams.get('episode') || '1', 10);
-  // Progress (seconds) handed over from another device via continuity transfer
-  const resumeProgress = parseInt(searchParams.get('progress') || '0', 10);
-  // Provider (server) handed over from another device — resume on the SAME
-  // server the primary was using (Bug B). Name is the stable cross-device key.
-  const resumeProvider = searchParams.get('provider');
+  // Progress (seconds) handed over from another device via continuity transfer or watch history
+  const resumeProgress = parseInt(
+    searchParams.get('progress') || String(locationState?.progress || '0'),
+    10
+  );
+  // Provider (server) handed over from another device or watch history
+  const resumeProvider = searchParams.get('provider') || locationState?.provider;
+  const resumeProviderId = searchParams.get('providerId') || searchParams.get('server') || locationState?.providerId || locationState?.server;
   const resumeProviderIndex = searchParams.get('providerIndex');
+  const resumeMirror = parseInt(
+    searchParams.get('mirror') || String(locationState?.mirror ?? 0),
+    10
+  );
+
+  const currentMirrorRef = useRef(resumeMirror >= 0 ? resumeMirror : 0);
+
+  // Immediate provider lookup (resolves requested server on render 1)
+  const requestedProviderKey = resumeProviderId || resumeProvider;
+  const provider = providers.find(p => p.id === selectedProviderId) ||
+    (requestedProviderKey
+      ? providers.find(
+          p => p.id.toLowerCase() === requestedProviderKey.toLowerCase() ||
+               p.name.toLowerCase() === requestedProviderKey.toLowerCase()
+        )
+      : undefined) ||
+    providers[0];
 
   const [showProviders, setShowProviders] = useState(false);
   const [showSeasons, setShowSeasons] = useState(false);
@@ -142,23 +170,40 @@ export function Player() {
     return () => clearTimeout(t);
   }, [playbackTakenOver, handleBack]);
 
-  // ─── Resume on the primary device's server (Bug B) ─────────────────────
-  // Arriving via a continuity takeover: preselect the provider the other
-  // device was using — match by name (stable across devices), fall back to
-  // the provider index. Runs once, after providers have loaded.
+  // ─── Resume on the primary device's server (Bug B) / Watch History ─────────────────────
+  // Arriving via a continuity takeover or watch history: preselect the provider
+  // the user was using — match by ID or name, fall back to the provider index.
   const hasRestoredProvider = useRef(false);
   useEffect(() => {
-    if (hasRestoredProvider.current || providers.length === 0) return;
-    if (resumeProvider) {
-      const match = providers.find(p => p.name === resumeProvider);
-      if (match) { selectProvider(match.id); hasRestoredProvider.current = true; return; }
+    if (providers.length === 0) return;
+    const targetKey = resumeProviderId || resumeProvider;
+    if (targetKey) {
+      const match = providers.find(
+        p => p.id.toLowerCase() === targetKey.toLowerCase() ||
+             p.name.toLowerCase() === targetKey.toLowerCase()
+      );
+      if (match) {
+        if (selectedProviderId !== match.id) {
+          selectProvider(match.id);
+        }
+        hasRestoredProvider.current = true;
+        return;
+      }
     }
-    if (resumeProviderIndex !== null) {
+    if (resumeProviderIndex !== null && resumeProviderIndex !== undefined) {
       const idx = parseInt(resumeProviderIndex, 10);
-      if (!Number.isNaN(idx) && providers[idx]) { selectProvider(providers[idx].id); hasRestoredProvider.current = true; return; }
+      if (!Number.isNaN(idx) && providers[idx]) {
+        if (selectedProviderId !== providers[idx].id) {
+          selectProvider(providers[idx].id);
+        }
+        hasRestoredProvider.current = true;
+        return;
+      }
     }
-    if (resumeProvider || resumeProviderIndex !== null) hasRestoredProvider.current = true;
-  }, [providers, resumeProvider, resumeProviderIndex, selectProvider]);
+    if (resumeProvider || resumeProviderId || resumeProviderIndex !== null) {
+      hasRestoredProvider.current = true;
+    }
+  }, [providers, resumeProvider, resumeProviderId, resumeProviderIndex, selectProvider, selectedProviderId]);
 
   const [movieTitle, setMovieTitle] = useState(locationState?.title || searchParams.get('title') || '');
   const [posterPath, setPosterPath] = useState(locationState?.poster || searchParams.get('poster') || '');
@@ -190,7 +235,10 @@ export function Player() {
     triedProvidersRef.current.clear();
     setAllServersFailed(false);
     isAutoFailoverRef.current = true;
-    if (providers.length > 0 && providers[0].id !== selectedProviderId) {
+    
+    // Only default to first provider if no specific server was requested in URL/state AND current selection is invalid
+    const requestedServer = resumeProviderId || resumeProvider;
+    if (!requestedServer && providers.length > 0 && !providers.some(p => p.id === selectedProviderId)) {
       selectProvider(providers[0].id);
     }
   }, [id, mediaType, season, episode]);
@@ -289,17 +337,17 @@ export function Player() {
   // Live playback position captured from the embedded player's postMessage
   // events. Seeded with the transferred progress so a takeover chain
   // (phone → laptop → phone) never loses the position.
-  const progressRef = useRef(resumeProgress);
+  const progressRef = useRef(resumeProgress > 0 ? resumeProgress : 0);
   const durationRef = useRef(0);
   const lastBroadcastTimeRef = useRef(0);
   const lastBroadcastProgressRef = useRef(0);
 
   // Reset captured position when the media / episode changes
   useEffect(() => {
-    progressRef.current = resumeProgress;
+    progressRef.current = resumeProgress > 0 ? resumeProgress : 0;
     durationRef.current = 0;
     lastBroadcastTimeRef.current = 0;
-    lastBroadcastProgressRef.current = resumeProgress;
+    lastBroadcastProgressRef.current = resumeProgress > 0 ? resumeProgress : 0;
   }, [id, mediaType, season, episode]);
 
   // ─── Watch Party sync ──────────────────────────────────────────────────
@@ -411,17 +459,22 @@ export function Player() {
     if (!id || !movieTitle) return;
 
     const save = () => {
+      const curProg = Math.floor(progressRef.current);
+      const curDur = Math.floor(durationRef.current);
+
       addToHistory({
         id: String(id),
         type: mediaType,
         title: movieTitle,
         thumbnail: posterPath,
-        progress: Math.floor(progressRef.current),
-        duration: Math.floor(durationRef.current),
+        progress: curProg > 0 ? curProg : resumeProgress,
+        duration: curDur,
         seasonNumber: mediaType === 'tv' ? season : undefined,
         episodeNumber: mediaType === 'tv' ? episode : undefined,
         selectedProvider: provider?.name,
-        selectedProviderIndex: providers.findIndex(p => p.id === selectedProviderId),
+        selectedProviderId: provider?.id || selectedProviderId,
+        selectedProviderIndex: providers.findIndex(p => p.id === (provider?.id || selectedProviderId)),
+        selectedMirror: currentMirrorRef.current,
       });
     };
 
@@ -431,7 +484,7 @@ export function Player() {
       clearInterval(interval);
       save(); // final position on unmount / episode change
     };
-  }, [id, mediaType, season, episode, movieTitle, posterPath, selectedProviderId]);
+  }, [id, mediaType, season, episode, movieTitle, posterPath, selectedProviderId, provider, providers, resumeProgress]);
 
   // ─── "Next Episode" overlay (TV only) ──────────────────────────────────
   // Appears during the last minute of an episode. Provider-agnostic: driven
@@ -877,7 +930,8 @@ export function Player() {
                 setShowEpisodes(false);
                 setShowProviders(false);
               }}
-              initialTime={(isWPActive && !wpStore.isHost && wpStore.timestamp > 0) ? wpStore.timestamp : (resumeProgress > 5 ? resumeProgress : progressRef.current)}
+              initialTime={(isWPActive && !wpStore.isHost && wpStore.timestamp > 0) ? wpStore.timestamp : (resumeProgress > 0 ? resumeProgress : progressRef.current)}
+              initialMirror={resumeMirror >= 0 ? resumeMirror : 0}
               autoPlay={isWPActive && !wpStore.isHost ? (wpStore.isPlaying ?? false) : true}
               targetIsPlaying={isWPActive && !wpStore.isHost ? wpStore.isPlaying : undefined}
               targetTimestamp={isWPActive && !wpStore.isHost ? wpStore.timestamp : undefined}
@@ -892,6 +946,7 @@ export function Player() {
                 }
               }}
               onMirrorChange={(mirrorIdx) => {
+                currentMirrorRef.current = mirrorIdx;
                 if (isWPActive && wpStore.isHost) {
                   wpStore.updateRoomState({ mirror: mirrorIdx, timestamp: progressRef.current });
                 }

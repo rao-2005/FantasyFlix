@@ -39,14 +39,17 @@ export function HistoryPage() {
   const selectProvider = useProviderStore(s => s.selectProvider);
 
   const resume = (item: HistoryItem) => {
-    // Restore the server the item was last watched on (name first, index backup)
+    // Restore the server the item was last watched on (ID first, then name, then index backup)
+    const byId = item.selectedProviderId
+      ? providers.find(p => p.id === item.selectedProviderId)
+      : undefined;
     const byName = item.selectedProvider
-      ? providers.find(p => p.name === item.selectedProvider)
+      ? providers.find(p => p.name.toLowerCase() === item.selectedProvider?.toLowerCase())
       : undefined;
     const byIndex = item.selectedProviderIndex !== undefined && item.selectedProviderIndex >= 0
       ? providers[item.selectedProviderIndex]
       : undefined;
-    const target = byName || byIndex;
+    const target = byId || byName || byIndex;
     if (target) selectProvider(target.id);
 
     const params = new URLSearchParams();
@@ -54,9 +57,33 @@ export function HistoryPage() {
       params.set('season', String(item.seasonNumber || 1));
       params.set('episode', String(item.episodeNumber || 1));
     }
-    if (item.progress > 5) params.set('progress', String(Math.floor(item.progress)));
+    if (item.progress > 0) {
+      params.set('progress', String(Math.floor(item.progress)));
+    }
+
+    const serverId = target?.id || item.selectedProviderId || (item.selectedProvider ? item.selectedProvider.toLowerCase() : undefined);
+    const serverName = target?.name || item.selectedProvider;
+    if (serverId) {
+      params.set('server', serverId);
+      params.set('providerId', serverId);
+    }
+    if (serverName) {
+      params.set('provider', serverName);
+    }
+    if (item.selectedMirror !== undefined && item.selectedMirror >= 0) {
+      params.set('mirror', String(item.selectedMirror));
+    }
+
     navigate(`/play/${item.type}/${item.id}?${params.toString()}`, {
-      state: { title: item.title, poster: item.thumbnail },
+      state: {
+        title: item.title,
+        poster: item.thumbnail,
+        server: serverId,
+        providerId: serverId,
+        provider: serverName,
+        mirror: item.selectedMirror ?? 0,
+        progress: Math.floor(item.progress || 0),
+      },
     });
   };
 

@@ -98,6 +98,7 @@ export interface CustomVideoPlayerProps {
   title?: string;
   posterUrl?: string;
   initialTime?: number;
+  initialMirror?: number;
   thumbnailsUrl?: string;
   subtitles?: Array<{ label?: string; lang?: string; file?: string; url?: string }>;
   onBack?: () => void;
@@ -140,6 +141,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   title,
   posterUrl,
   initialTime = 0,
+  initialMirror = 0,
   subtitles = [],
   onBack,
   headerRight,
@@ -170,13 +172,30 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   const hlsRef = useRef<Hls | null>(null);
   const progressHoverRef = useRef<HTMLDivElement>(null);
 
-  // Stream mirror selection - always start at Mirror 1 (index 0)
-  const [currentStreamIndex, setCurrentStreamIndex] = useState(0);
+  // Stream mirror selection - initialized to initialMirror if provided
+  const [currentStreamIndex, setCurrentStreamIndex] = useState(() => {
+    if (initialMirror !== undefined && initialMirror >= 0) {
+      return initialMirror;
+    }
+    return 0;
+  });
   const activeStreamUrl = streamUrls[currentStreamIndex] || streamUrls[0];
 
+  const appliedInitialMirrorRef = useRef(false);
   useEffect(() => {
-    setCurrentStreamIndex(0);
-  }, [streamUrls]);
+    if (!appliedInitialMirrorRef.current && initialMirror !== undefined && initialMirror > 0) {
+      if (initialMirror < streamUrls.length) {
+        setCurrentStreamIndex(initialMirror);
+        appliedInitialMirrorRef.current = true;
+      }
+    } else if (currentStreamIndex >= streamUrls.length && streamUrls.length > 0) {
+      setCurrentStreamIndex(0);
+    }
+  }, [streamUrls, initialMirror, currentStreamIndex]);
+
+  useEffect(() => {
+    onMirrorChange?.(currentStreamIndex);
+  }, [currentStreamIndex, onMirrorChange]);
 
   // ─── Watch Party Guest Sync: Play / Pause ──────────────────────────────
   useEffect(() => {
@@ -653,6 +672,13 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   }, [isAnyMenuOpen, triggerControls]);
 
   const initialTimeRef = useRef(initialTime);
+
+  useEffect(() => {
+    if (initialTime > 0 && Math.abs(currentTime - initialTime) > 3) {
+      initialTimeRef.current = initialTime;
+    }
+  }, [initialTime]);
+
   const networkRetryCountRef = useRef(0);
   const mirrorStallTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -698,6 +724,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       activeStreamUrl.includes('/hls/');
 
     if (isHls && Hls.isSupported()) {
+      const startPos = initialTimeRef.current > 0 ? initialTimeRef.current : -1;
       const hls = new Hls({
         enableWorker: true,
         lowLatencyMode: false,
@@ -705,6 +732,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
         fragLoadingMaxRetry: 4,
         manifestLoadingMaxRetry: 4,
         levelLoadingMaxRetry: 4,
+        startPosition: startPos,
         xhrSetup: (xhr) => {
           xhr.withCredentials = false;
         },
@@ -751,8 +779,12 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
         }
 
         if (initialTimeRef.current > 0) {
-          video.currentTime = initialTimeRef.current;
-          initialTimeRef.current = 0;
+          try {
+            video.currentTime = initialTimeRef.current;
+            setCurrentTime(initialTimeRef.current);
+          } catch (e) {
+            console.warn('[HLS] Failed to set currentTime on manifest parsed:', e);
+          }
         }
 
         if (autoPlay) {
@@ -852,8 +884,10 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
           }
         }
         if (initialTimeRef.current > 0) {
-          video.currentTime = initialTimeRef.current;
-          initialTimeRef.current = 0;
+          try {
+            video.currentTime = initialTimeRef.current;
+            setCurrentTime(initialTimeRef.current);
+          } catch (_) {}
         }
         if (autoPlay) {
           video.play().then(() => setIsPlaying(true)).catch(() => {
@@ -864,6 +898,15 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
           video.pause();
           setIsPlaying(false);
           setIsLoading(false);
+        }
+      };
+
+      const onLoadedMetadata = () => {
+        if (initialTimeRef.current > 0) {
+          try {
+            video.currentTime = initialTimeRef.current;
+            setCurrentTime(initialTimeRef.current);
+          } catch (_) {}
         }
       };
 
@@ -880,6 +923,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
         }
       };
 
+      video.addEventListener('loadedmetadata', onLoadedMetadata);
       video.addEventListener('canplay', onCanPlay);
       video.addEventListener('error', onError);
 
@@ -910,6 +954,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       }
 
       return () => {
+        video.removeEventListener('loadedmetadata', onLoadedMetadata);
         video.removeEventListener('canplay', onCanPlay);
         video.removeEventListener('error', onError);
       };
@@ -928,10 +973,24 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   const handleTimeUpdate = () => {
     const video = videoRef.current;
     if (!video) return;
-    if (isLoading && video.currentTime > 0) {
+
+    const cur = video.currentTime;
+
+    // Guard against browser temporarily resetting currentTime to 0 on initial playback start
+    if (initialTimeRef.current > 5 && cur < 2) {
+      try {
+        video.currentTime = initialTimeRef.current;
+      } catch (_) {}
+      return;
+    }
+
+    if (initialTimeRef.current > 0 && (cur >= initialTimeRef.current - 3 || cur > 5)) {
+      initialTimeRef.current = 0;
+    }
+
+    if (isLoading && cur > 0) {
       setIsLoading(false);
     }
-    const cur = video.currentTime;
     setCurrentTime(cur);
     if (Number.isFinite(video.duration) && video.duration > 0) {
       setDuration(video.duration);
