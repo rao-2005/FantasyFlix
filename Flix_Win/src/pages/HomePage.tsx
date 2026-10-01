@@ -3,6 +3,7 @@ import { ChevronLeft, ChevronRight, Play } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { discoverMovies, fetchTrendingMovies, Movie } from '../api/tmdb';
+import { ContinueWatchingRow } from '../components/ContinueWatchingRow';
 
 // ── Module-level cache ────────────────────────────────────────────────────────
 // Persists across React Router navigations (component unmount/remount).
@@ -180,6 +181,7 @@ export function HomePage() {
       )}
 
       <div style={{ padding: '0 40px', marginTop: trending.length === 0 ? 120 : 0 }}>
+        <ContinueWatchingRow />
         <MovieRow title="Trending Now" movies={trendingRow} loading={trending.length === 0} index={0} />
         <MovieRow title="Recommended For You" movies={recommended} loading={recommended.length === 0} index={1} />
         <MovieRow title="Discover" movies={discover} loading={discover.length === 0} index={2} />
@@ -232,7 +234,7 @@ function MovieRowInner({ title, movies, loading, index = 0 }: { title: string, m
         {isHovered && canScrollLeft && (
           <button
             onClick={() => scroll('left')}
-            style={{ position: 'absolute', left: -20, top: '50%', transform: 'translateY(-50%) translateY(-8px)', zIndex: 10, width: 44, height: 44, borderRadius: '50%', backgroundColor: 'rgba(0,0,0,0.8)', color: 'white', border: '1px solid rgba(255,255,255,0.2)', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', boxShadow: '0 4px 12px rgba(0,0,0,0.5)' }}
+            style={{ position: 'absolute', left: -20, top: '46%', transform: 'translateY(-50%)', zIndex: 20, width: 44, height: 44, borderRadius: '50%', backgroundColor: 'rgba(0,0,0,0.8)', color: 'white', border: '1px solid rgba(255,255,255,0.2)', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', boxShadow: '0 4px 12px rgba(0,0,0,0.5)' }}
           >
             <ChevronLeft size={28} />
           </button>
@@ -242,15 +244,24 @@ function MovieRowInner({ title, movies, loading, index = 0 }: { title: string, m
           ref={scrollRef}
           onScroll={checkScroll}
           style={{
-            display: 'flex', overflowX: 'auto', gap: 16, paddingBottom: 16,
+            display: 'flex',
+            overflowX: 'auto',
+            gap: 16,
+            paddingTop: 24,
+            paddingBottom: 24,
+            paddingLeft: 8,
+            paddingRight: 8,
+            marginTop: -20,
+            marginBottom: -12,
+            marginLeft: -8,
+            marginRight: -8,
             scrollBehavior: 'smooth',
-            contain: 'layout style',
           }}
         >
           {loading
             ? Array.from({ length: 8 }).map((_, i) => <div key={i} className="skeleton-tile" />)
             : movies.map(movie => (
-            <Link to={`/media/${movie.media_type || 'movie'}/${movie.id}`} key={movie.id} style={{ textDecoration: 'none' }}>
+            <Link to={`/media/${movie.media_type || 'movie'}/${movie.id}`} key={movie.id} style={{ textDecoration: 'none', display: 'block', flexShrink: 0 }}>
               <div className="poster-tile">
                 <img
                   src={`https://image.tmdb.org/t/p/w342${movie.poster_path}`}
@@ -267,7 +278,7 @@ function MovieRowInner({ title, movies, loading, index = 0 }: { title: string, m
         {isHovered && canScrollRight && (
           <button
             onClick={() => scroll('right')}
-            style={{ position: 'absolute', right: -20, top: '50%', transform: 'translateY(-50%) translateY(-8px)', zIndex: 10, width: 44, height: 44, borderRadius: '50%', backgroundColor: 'rgba(0,0,0,0.8)', color: 'white', border: '1px solid rgba(255,255,255,0.2)', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', boxShadow: '0 4px 12px rgba(0,0,0,0.5)' }}
+            style={{ position: 'absolute', right: -20, top: '46%', transform: 'translateY(-50%)', zIndex: 20, width: 44, height: 44, borderRadius: '50%', backgroundColor: 'rgba(0,0,0,0.8)', color: 'white', border: '1px solid rgba(255,255,255,0.2)', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', boxShadow: '0 4px 12px rgba(0,0,0,0.5)' }}
           >
             <ChevronRight size={28} />
           </button>

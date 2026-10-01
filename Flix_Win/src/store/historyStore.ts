@@ -7,6 +7,7 @@ export interface HistoryItem {
   type: 'movie' | 'tv';
   title: string;
   thumbnail: string;
+  backdrop?: string;       // landscape backdrop / thumbnail
   progress: number;        // seconds watched
   duration: number;        // total duration in seconds
   lastWatchedAt: number;   // Date.now() — update this EVERY time
@@ -26,6 +27,7 @@ export interface HistoryItem {
 interface HistoryState {
   history: HistoryItem[];
   addToHistory: (item: Partial<HistoryItem> & { id: string | number, type: 'movie' | 'tv' }) => void;
+  updateItem: (id: string | number, updates: Partial<HistoryItem>) => void;
   removeFromHistory: (id: string | number) => void;
   getHistoryItem: (id: string | number) => HistoryItem | undefined;
   clearHistory: () => void;
@@ -47,6 +49,7 @@ export const useHistoryStore = create<HistoryState>()(
             type: existing?.type || item.type,
             title: item.title ?? existing?.title ?? '',
             thumbnail: item.thumbnail ?? existing?.thumbnail ?? '',
+            backdrop: item.backdrop ?? existing?.backdrop,
             progress: item.progress ?? existing?.progress ?? 0,
             duration: item.duration ?? existing?.duration ?? 0,
             lastWatchedAt: now,
@@ -63,6 +66,17 @@ export const useHistoryStore = create<HistoryState>()(
 
           const filtered = state.history.filter((h) => String(h.id) !== stringId);
           return { history: [updatedItem, ...filtered].sort((a, b) => b.lastWatchedAt - a.lastWatchedAt) };
+        });
+      },
+
+      updateItem: (id, updates) => {
+        set((state) => {
+          const stringId = String(id);
+          const index = state.history.findIndex(h => String(h.id) === stringId);
+          if (index === -1) return state;
+          const updated = [...state.history];
+          updated[index] = { ...updated[index], ...updates };
+          return { history: updated };
         });
       },
 

@@ -36,6 +36,7 @@ export function MediaDetails() {
     const navState = {
       title: movie?.title || movie?.name || '',
       poster: movie?.poster_path || '',
+      backdrop: movie?.backdrop_path || '',
       imdbId: resolvedImdb,
     };
     navigate(`/play/${mediaType}/${id}?${params.toString()}`, { state: navState });
@@ -73,6 +74,7 @@ export function MediaDetails() {
     const navState = {
       title: movie.title || movie.name || '',
       poster: movie.poster_path || '',
+      backdrop: movie.backdrop_path || '',
       imdbId: resolvedImdb,
     };
     const imdbQuery = resolvedImdb ? `&imdbId=${resolvedImdb}` : '';

@@ -207,6 +207,8 @@ h1 {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
   gap: 24px;
+  padding: 16px 8px 48px;
+  margin: -16px -8px 0;
 }
 
 .movie-card {
@@ -217,12 +219,14 @@ h1 {
   transition: transform 0.3s var(--ease-out), box-shadow 0.3s var(--ease-out), border-color 0.3s var(--ease-out);
   cursor: pointer;
   overflow: hidden;
+  position: relative;
 }
 
 .movie-card:hover {
-  transform: translateY(-6px) scale(1.02);
+  transform: translateY(-8px);
+  z-index: 5;
   box-shadow: 0 16px 40px rgba(0,0,0,0.6), 0 0 24px var(--accent-glow);
-  border-color: rgba(139, 92, 246, 0.4);
+  border-color: rgba(139, 92, 246, 0.45);
 }
 
 /* Row poster tile — replaces per-element JS hover handlers */
@@ -230,6 +234,7 @@ h1 {
   width: 160px;
   flex-shrink: 0;
   cursor: pointer;
+  position: relative;
   transition: transform 0.28s var(--ease-out);
 }
 
@@ -244,22 +249,230 @@ h1 {
 }
 
 .poster-tile:hover {
-  transform: translateY(-5px) scale(1.045);
+  transform: translateY(-8px);
+  z-index: 10;
 }
 
 .poster-tile:hover img {
-  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.55), 0 0 20px var(--accent-glow);
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.65), 0 0 24px var(--accent-glow);
 }
 
 .poster-tile h3 {
   font-family: var(--font-body);
   font-size: 0.9rem;
-  margin-top: 8px;
+  margin-top: 10px;
+  padding: 0 2px 4px 2px;
   color: var(--text-primary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   font-weight: 500;
+  line-height: 1.3;
+}
+
+/* ─── Landscape Continue Watching Tile ───────────────────────────────────── */
+.landscape-tile {
+  width: 280px;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: transform 0.28s var(--ease-out);
+  position: relative;
+  user-select: none;
+}
+
+.landscape-tile:hover {
+  transform: translateY(-8px);
+  z-index: 10;
+}
+
+.landscape-tile-media {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 10px;
+  overflow: hidden;
+  background-color: rgba(25, 25, 30, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+  transition: box-shadow 0.28s var(--ease-out), border-color 0.28s var(--ease-out);
+}
+
+.landscape-tile:hover .landscape-tile-media {
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.6), 0 0 20px var(--accent-glow);
+  border-color: rgba(139, 92, 246, 0.35);
+}
+
+.landscape-tile-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transition: transform 0.35s var(--ease-out);
+  transform: translateZ(0);
+}
+
+.landscape-tile:hover .landscape-tile-img {
+  transform: scale(1.035);
+}
+
+.landscape-tile-gradient {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    to top,
+    rgba(0, 0, 0, 0.8) 0%,
+    rgba(0, 0, 0, 0.2) 40%,
+    transparent 70%
+  );
+  pointer-events: none;
+}
+
+.landscape-tile-play-badge {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.65);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.6);
+  transition: transform 0.22s var(--ease-spring), background 0.2s ease, border-color 0.2s ease;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.landscape-tile:hover .landscape-tile-play-badge {
+  transform: scale(1.12);
+  background: var(--accent);
+  border-color: rgba(255, 255, 255, 0.8);
+  box-shadow: 0 2px 12px var(--accent-glow);
+}
+
+.landscape-tile-dismiss {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.7);
+  backdrop-filter: blur(4px);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  color: rgba(255, 255, 255, 0.85);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.2s ease, transform 0.2s ease, background 0.2s ease;
+  z-index: 5;
+}
+
+.landscape-tile:hover .landscape-tile-dismiss {
+  opacity: 1;
+}
+
+.landscape-tile-dismiss:hover {
+  transform: scale(1.15);
+  background: rgba(255, 59, 48, 0.9);
+  color: #ffffff;
+  border-color: transparent;
+}
+
+.landscape-tile-progress-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3.5px;
+  background: rgba(255, 255, 255, 0.2);
+  overflow: hidden;
+  z-index: 4;
+}
+
+.landscape-tile-progress-fill {
+  height: 100%;
+  background: #0084ff;
+  box-shadow: 0 0 8px rgba(0, 132, 255, 0.8);
+  transition: width 0.3s ease;
+}
+
+.landscape-tile-info {
+  margin-top: 10px;
+  padding: 0 2px 4px 2px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.landscape-tile-title {
+  font-family: var(--font-body);
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  letter-spacing: -0.01em;
+  line-height: 1.3;
+}
+
+.landscape-tile-subtext {
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 400;
+  line-height: 1.3;
+}
+
+/* ─── Search History Chips ───────────────────────────────────────────────── */
+.search-history-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 8px;
+  color: var(--text-primary);
+  font-size: 0.9rem;
+  font-family: var(--font-body);
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.18s ease, border-color 0.18s ease, transform 0.15s ease;
+}
+
+.search-history-chip:hover {
+  background: rgba(255, 255, 255, 0.09);
+  border-color: rgba(255, 255, 255, 0.18);
+  transform: translateY(-1px);
+}
+
+.search-history-chip-remove {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: none;
+  padding: 2px;
+  margin-left: 2px;
+  color: var(--text-secondary);
+  border-radius: 4px;
+  cursor: pointer;
+  transition: color 0.15s ease, transform 0.15s ease;
+}
+
+.search-history-chip-remove:hover {
+  color: #ffffff;
+  transform: scale(1.15);
 }
 
 /* ─── Skeleton shimmer for loading rows ──────────────────────────────────── */

@@ -45,6 +45,7 @@ export function Player() {
   const locationState = location.state as {
     title?: string;
     poster?: string;
+    backdrop?: string;
     imdbId?: string;
     server?: string;
     provider?: string;
@@ -207,10 +208,12 @@ export function Player() {
 
   const [movieTitle, setMovieTitle] = useState(locationState?.title || searchParams.get('title') || '');
   const [posterPath, setPosterPath] = useState(locationState?.poster || searchParams.get('poster') || '');
+  const [backdropPath, setBackdropPath] = useState(locationState?.backdrop || searchParams.get('backdrop') || '');
 
   useEffect(() => {
     if (locationState?.title && !movieTitle) setMovieTitle(locationState.title);
     if (locationState?.poster && !posterPath) setPosterPath(locationState.poster);
+    if (locationState?.backdrop && !backdropPath) setBackdropPath(locationState.backdrop);
   }, [locationState]);
 
   // ─── Universal Stream Extraction & Auto-Failover State ───
@@ -447,6 +450,7 @@ export function Player() {
       if (!data) return;
       setMovieTitle(data.title || data.name || '');
       setPosterPath(data.poster_path || data.backdrop_path || '');
+      if (data.backdrop_path) setBackdropPath(data.backdrop_path);
     });
   }, [id, mediaType]);
 
@@ -467,6 +471,7 @@ export function Player() {
         type: mediaType,
         title: movieTitle,
         thumbnail: posterPath,
+        backdrop: backdropPath || undefined,
         progress: curProg > 0 ? curProg : resumeProgress,
         duration: curDur,
         seasonNumber: mediaType === 'tv' ? season : undefined,
@@ -506,7 +511,7 @@ export function Player() {
   }, [id, mediaType, season, episode]);
 
   const gotoNextEpisode = () => {
-    const navState = { title: movieTitle, poster: posterPath };
+    const navState = { title: movieTitle, poster: posterPath, backdrop: backdropPath };
     if (episode < episodeCount) {
       const nextEp = episode + 1;
       if (isWPActive && wpStore.isHost) {
