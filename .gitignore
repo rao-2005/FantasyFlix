@@ -48,6 +48,8 @@ Flix_Win/release/
 
 # Distributable binaries
 *.exe
+*.apk
+*.ipa
 
 # Screenshots (dropped in repo root / Flix_Win for reference)
 Screenshot *.png
