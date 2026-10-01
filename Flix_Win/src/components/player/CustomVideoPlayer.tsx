@@ -1225,6 +1225,9 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       return;
     }
 
+    // Stop event from bubbling to parent container so it only executes once
+    e.stopPropagation();
+
     // If any menu is open, clicking video dismisses the menu instead of toggling video playback
     if (isAnyMenuOpenRef.current) {
       setShowSettingsMenu(false);
@@ -1250,9 +1253,19 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
         toggleFullscreen();
       }
     } else if (e.detail === 1) {
-      const nextAction = isPlaying ? 'pause' : 'play';
-      togglePlay();
-      triggerPlayPauseFeedback(nextAction);
+      const video = videoRef.current;
+      const isCurrentlyPlaying = video ? !video.paused : isPlaying;
+      if (isCurrentlyPlaying) {
+        if (video) video.pause();
+        setIsPlaying(false);
+        onPause?.();
+        triggerPlayPauseFeedback('pause');
+      } else {
+        if (video) video.play().catch(() => {});
+        setIsPlaying(true);
+        onPlay?.();
+        triggerPlayPauseFeedback('play');
+      }
       triggerControls();
     }
   };
@@ -1584,39 +1597,45 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       {/* Central Play/Pause Visual Feedback */}
       <AnimatePresence>
         {playPauseFeedback && (
-          <motion.div
-            key={playPauseFeedback.id}
-            initial={{ opacity: 0, scale: 0.65 }}
-            animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 1.25 }}
-            transition={{ duration: 0.32, ease: [0.16, 1, 0.3, 1] }}
+          <div
             style={{
               position: 'absolute',
-              top: '50%',
-              left: '50%',
-              transform: 'translate(-50%, -50%)',
+              inset: 0,
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              width: 72,
-              height: 72,
-              borderRadius: '50%',
-              background: 'rgba(15, 15, 22, 0.6)',
-              backdropFilter: 'blur(16px)',
-              WebkitBackdropFilter: 'blur(16px)',
-              border: '1px solid rgba(255, 255, 255, 0.22)',
-              boxShadow: '0 8px 32px rgba(0, 0, 0, 0.65), 0 0 20px rgba(139, 92, 246, 0.25)',
-              color: '#fff',
-              zIndex: 25,
+              zIndex: 30,
               pointerEvents: 'none',
             }}
           >
-            {playPauseFeedback.type === 'play' ? (
-              <Play size={34} fill="#fff" style={{ marginLeft: 3 }} />
-            ) : (
-              <Pause size={34} fill="#fff" />
-            )}
-          </motion.div>
+            <motion.div
+              key={playPauseFeedback.id}
+              initial={{ opacity: 0, scale: 0.6 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 1.25 }}
+              transition={{ duration: 0.32, ease: [0.16, 1, 0.3, 1] }}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                width: 76,
+                height: 76,
+                borderRadius: '50%',
+                background: 'rgba(15, 15, 22, 0.65)',
+                backdropFilter: 'blur(20px)',
+                WebkitBackdropFilter: 'blur(20px)',
+                border: '1px solid rgba(255, 255, 255, 0.22)',
+                boxShadow: '0 8px 32px rgba(0, 0, 0, 0.65), 0 0 24px rgba(139, 92, 246, 0.3)',
+                color: '#fff',
+              }}
+            >
+              {playPauseFeedback.type === 'play' ? (
+                <Play size={34} fill="#fff" style={{ marginLeft: 3 }} />
+              ) : (
+                <Pause size={34} fill="#fff" />
+              )}
+            </motion.div>
+          </div>
         )}
       </AnimatePresence>
 
