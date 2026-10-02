@@ -428,7 +428,7 @@ function StatusCard({
 
 const DEFAULT_STATE: UpdateState = {
   status: 'idle',
-  currentVersion: '1.0.33',
+  currentVersion: '1.0.34',
   latestVersion: null,
   releaseNotes: null,
   releaseUrl: null,

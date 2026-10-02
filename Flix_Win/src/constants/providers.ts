@@ -81,6 +81,13 @@ export const DEFAULT_PROVIDERS: ProviderConfig[] = [
     tvUrl: 'https://viduki.net/2/tv/{tmdbId}/{season}/{episode}',
   },
   {
+    id: 'filmu',
+    name: 'FilmU(multi-language)',
+    enabled: true,
+    movieUrl: 'https://embed.filmu.in/movie/{tmdbId}',
+    tvUrl: 'https://embed.filmu.in/tv/{tmdbId}/{season}/{episode}',
+  },
+  {
     id: 'cinesrc',
     name: 'CineSrc',
     enabled: true,

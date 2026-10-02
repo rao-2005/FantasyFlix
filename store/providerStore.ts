@@ -58,6 +58,13 @@ export const useProviderStore = create<ProviderState>((set, get) => ({
               tvUrl: "https://viduki.net/2/tv/{tmdbId}/{season}/{episode}"
             },
             {
+              id: "filmu",
+              name: "FilmU(multi-language)",
+              enabled: true,
+              movieUrl: "https://embed.filmu.in/movie/{tmdbId}",
+              tvUrl: "https://embed.filmu.in/tv/{tmdbId}/{season}/{episode}"
+            },
+            {
               id: "vidrock",
               name: "VidRock",
               enabled: true,

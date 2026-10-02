@@ -27,6 +27,7 @@ export interface ExtractedStreamData {
 }
 
 import { extractVidukiStreamDirect } from './vidukiExtraction';
+import { extractFilmuStreamDirect } from './filmuExtraction';
 
 const CHROME_MOBILE_UA =
   'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1';
@@ -767,6 +768,60 @@ export async function extractVidukiStream(params: {
   }
 }
 
+export async function extractFilmuStream(params: {
+  tmdbId: number;
+  type: 'movie' | 'tv';
+  season?: number;
+  episode?: number;
+  imdbId?: string;
+}): Promise<ExtractedStreamData> {
+  const { tmdbId, type, season = 1, episode = 1, imdbId } = params;
+
+  try {
+    const res = await extractFilmuStreamDirect({
+      tmdbId,
+      type,
+      season,
+      episode,
+      imdbId,
+    });
+
+    if (res.success && res.streamUrls && res.streamUrls.length > 0) {
+      const subs = await fetchSubtitlesForTitle({
+        tmdbId,
+        imdbId,
+        type,
+        season,
+        episode,
+        providerId: 'filmu',
+      });
+
+      return {
+        success: true,
+        providerId: 'filmu',
+        title: res.title,
+        streamUrls: res.streamUrls,
+        languages: res.languages,
+        selectedLanguage: res.selectedLanguage,
+        subtitles: subs,
+      };
+    }
+
+    return {
+      success: false,
+      providerId: 'filmu',
+      error: res.error || 'No streams returned by FilmU.',
+    };
+  } catch (err: any) {
+    console.warn('[FilmU] Extraction error:', err.message);
+    return {
+      success: false,
+      providerId: 'filmu',
+      error: err.message || 'Failed to connect to FilmU stream API.',
+    };
+  }
+}
+
 /**
  * Resolves the appropriate BaseUrl / Origin to provide to CustomPhonePlayer's WebView
  * so that XHR and HLS requests carry the required Origin/Referer headers without 403 blocks.
@@ -774,6 +829,7 @@ export async function extractVidukiStream(params: {
 export function resolvePlayerBaseUrl(providerId?: string, streamUrl?: string, embedUrl?: string): string {
   if (providerId === 'vaplayer') return 'https://nextgencloudfabric.com';
   if (providerId === 'viduki') return 'https://slast430did.com';
+  if (providerId === 'filmu') return 'https://embed.filmu.in';
   if (providerId === 'vidrock') return 'https://vidrock.net';
   if (providerId === 'toustream') return embedUrl || 'https://toustream.xyz/tou/movies/550';
   if (providerId === 'cinesrc') return 'https://cinesrc.st';
@@ -783,6 +839,7 @@ export function resolvePlayerBaseUrl(providerId?: string, streamUrl?: string, em
   if (streamUrl) {
     try {
       const u = new URL(streamUrl);
+      if (u.hostname.includes('filmu') || u.hostname.includes('rousav') || u.hostname.includes('animecurx')) return 'https://embed.filmu.in';
       if (u.hostname.includes('nextgen') || u.hostname.includes('vaplayer')) return 'https://nextgencloudfabric.com';
       if (u.hostname.includes('slast430did') || u.hostname.includes('luxki440das') || u.hostname.includes('viduki')) return 'https://slast430did.com';
       if (u.hostname.includes('ngcorp') || u.hostname.includes('celestialdreamer') || u.hostname.includes('vidrock')) return 'https://vidrock.net';

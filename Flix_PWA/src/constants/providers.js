@@ -19,6 +19,11 @@ export const DEFAULT_PROVIDERS = [
     tvUrl: 'https://viduki.net/2/tv/{tmdbId}/{season}/{episode}',
   },
   {
+    id: 'filmu', name: 'FilmU(multi-language)', enabled: true, icon: '🎬',
+    movieUrl: 'https://embed.filmu.in/movie/{tmdbId}',
+    tvUrl: 'https://embed.filmu.in/tv/{tmdbId}/{season}/{episode}',
+  },
+  {
     id: 'vidlink', name: 'VidLink', enabled: true, icon: '🌍',
     movieUrl: 'https://vidlink.pro/movie/{tmdbId}',
     tvUrl: 'https://vidlink.pro/tv/{tmdbId}/{season}/{episode}',

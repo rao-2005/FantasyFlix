@@ -187,21 +187,34 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   const isMultiLangProvider =
     providerId === 'viduki' ||
     Boolean(providerName?.toLowerCase().includes('viduki')) ||
+    providerId === 'filmu' ||
+    Boolean(providerName?.toLowerCase().includes('filmu')) ||
     Boolean(languages && languages.length > 0);
 
-  // Multi-Language stream support
+  const [hlsAudioTracks, setHlsAudioTracks] = useState<Array<{ id: number; name: string; lang?: string }>>([]);
+
+  // Multi-Language stream support (combines extracted server language list + HLS embedded audio tracks)
   const availableLanguages = useMemo(() => {
-    if (!languages || languages.length === 0) return [];
     const seen = new Set<string>();
     const list: string[] = [];
-    for (const item of languages) {
-      if (item.language && !seen.has(item.language)) {
-        seen.add(item.language);
-        list.push(item.language);
+    if (languages && languages.length > 0) {
+      for (const item of languages) {
+        if (item.language && !seen.has(item.language.toLowerCase())) {
+          seen.add(item.language.toLowerCase());
+          list.push(item.language);
+        }
+      }
+    }
+    if (hlsAudioTracks && hlsAudioTracks.length > 0) {
+      for (const track of hlsAudioTracks) {
+        if (track.name && !seen.has(track.name.toLowerCase())) {
+          seen.add(track.name.toLowerCase());
+          list.push(track.name);
+        }
       }
     }
     return list;
-  }, [languages]);
+  }, [languages, hlsAudioTracks]);
 
   const [currentLanguage, setCurrentLanguage] = useState<string>(() => {
     if (selectedLanguage) return selectedLanguage;
@@ -214,15 +227,28 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   useEffect(() => {
     if (selectedLanguage) {
       setCurrentLanguage(selectedLanguage);
-    } else if (languages && languages.length > 0) {
+    } else if (availableLanguages.length > 0) {
       setCurrentLanguage((curr) => {
-        if (curr && languages.some((l) => l.language.toLowerCase() === curr.toLowerCase())) {
+        if (curr && availableLanguages.some((l) => l.toLowerCase() === curr.toLowerCase())) {
           return curr;
         }
-        return languages[0].language;
+        return availableLanguages.find((l) => l.toLowerCase() === 'english') || availableLanguages[0];
       });
     }
-  }, [selectedLanguage, languages]);
+  }, [selectedLanguage, availableLanguages]);
+
+  // Keep Hls.js audioTrack in sync with currentLanguage
+  useEffect(() => {
+    if (!currentLanguage || !hlsRef.current || !hlsRef.current.audioTracks) return;
+    const tracks = hlsRef.current.audioTracks;
+    const trackIdx = tracks.findIndex(
+      (t) => (t.name || '').toLowerCase() === currentLanguage.toLowerCase() ||
+             (t.lang || '').toLowerCase() === currentLanguage.toLowerCase()
+    );
+    if (trackIdx !== -1 && hlsRef.current.audioTrack !== trackIdx) {
+      hlsRef.current.audioTrack = trackIdx;
+    }
+  }, [currentLanguage, hlsAudioTracks]);
 
   const streamsForCurrentLang = useMemo(() => {
     if (!languages || languages.length === 0) return streamUrls;
@@ -256,7 +282,32 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   }, []);
 
   const handleSelectLanguage = useCallback((lang: string) => {
-    if (lang === currentLanguage) return;
+    if (lang.toLowerCase() === currentLanguage.toLowerCase()) return;
+
+    // Check if the current HLS stream has this audio track
+    if (hlsRef.current && hlsRef.current.audioTracks && hlsRef.current.audioTracks.length > 0) {
+      const trackIdx = hlsRef.current.audioTracks.findIndex(
+        (t) => (t.name || '').toLowerCase() === lang.toLowerCase() ||
+               (t.lang || '').toLowerCase() === lang.toLowerCase()
+      );
+      if (trackIdx !== -1) {
+        hlsRef.current.audioTrack = trackIdx;
+        setCurrentLanguage(lang);
+        setErrorMessage(null);
+        onLanguageChange?.(lang);
+        return;
+      }
+    }
+
+    // Check if target language uses the same stream URL (embedded audio track waiting to load)
+    const currentStream = effectiveStreamUrls[currentStreamIndex] || streamUrls[0];
+    const targetStream = languages?.find((l) => l.language.toLowerCase() === lang.toLowerCase())?.url;
+    if (targetStream && currentStream && targetStream === currentStream) {
+      setCurrentLanguage(lang);
+      onLanguageChange?.(lang);
+      return;
+    }
+
     if (videoRef.current) {
       initialTimeRef.current = videoRef.current.currentTime;
     }
@@ -267,7 +318,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     setCurrentLanguage(lang);
     setCurrentStreamIndex(0);
     onLanguageChange?.(lang);
-  }, [currentLanguage, onLanguageChange, clearMirrorStallTimer]);
+  }, [currentLanguage, effectiveStreamUrls, currentStreamIndex, streamUrls, languages, onLanguageChange, clearMirrorStallTimer]);
 
   const appliedInitialMirrorRef = useRef(false);
   useEffect(() => {
@@ -924,6 +975,55 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
           setDuration(data.details.totalduration);
           if (videoRef.current) {
             syncMediaPosition(videoRef.current.currentTime, data.details.totalduration, videoRef.current.playbackRate);
+          }
+        }
+        // Sync HLS internal audio tracks if available
+        if (hls.audioTracks && hls.audioTracks.length > 0) {
+          setHlsAudioTracks(
+            hls.audioTracks.map((t, idx) => ({
+              id: t.id ?? idx,
+              name: t.name || t.lang || `Track ${idx + 1}`,
+              lang: t.lang,
+            }))
+          );
+          if (currentLanguage) {
+            const trackIdx = hls.audioTracks.findIndex(
+              (t) => (t.name || '').toLowerCase() === currentLanguage.toLowerCase() ||
+                     (t.lang || '').toLowerCase() === currentLanguage.toLowerCase()
+            );
+            if (trackIdx !== -1 && hls.audioTrack !== trackIdx) {
+              hls.audioTrack = trackIdx;
+            }
+          }
+        }
+      });
+
+      hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, (_event, data) => {
+        if (data.audioTracks && data.audioTracks.length > 0) {
+          setHlsAudioTracks(
+            data.audioTracks.map((t, idx) => ({
+              id: t.id ?? idx,
+              name: t.name || t.lang || `Track ${idx + 1}`,
+              lang: t.lang,
+            }))
+          );
+          if (currentLanguage) {
+            const trackIdx = data.audioTracks.findIndex(
+              (t) => (t.name || '').toLowerCase() === currentLanguage.toLowerCase() ||
+                     (t.lang || '').toLowerCase() === currentLanguage.toLowerCase()
+            );
+            if (trackIdx !== -1 && hls.audioTrack !== trackIdx) {
+              hls.audioTrack = trackIdx;
+            }
+          }
+        }
+      });
+
+      hls.on(Hls.Events.AUDIO_TRACK_SWITCHED, (_event, data) => {
+        if (hls.audioTracks && hls.audioTracks[data.id]) {
+          const switched = hls.audioTracks[data.id];
+          if (switched.name && switched.name.toLowerCase() !== currentLanguage.toLowerCase()) {
+            setCurrentLanguage(switched.name);
           }
         }
       });
@@ -1921,13 +2021,13 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                                 }}
                                 className="player-dropdown-item"
                                 style={{
-                                  background: currentLanguage === lang ? 'rgba(139,92,246,0.2)' : 'transparent',
-                                  color: currentLanguage === lang ? 'var(--accent, #8b5cf6)' : '#fff',
-                                  fontWeight: currentLanguage === lang ? 600 : 400,
+                                  background: currentLanguage.toLowerCase() === lang.toLowerCase() ? 'rgba(139,92,246,0.2)' : 'transparent',
+                                  color: currentLanguage.toLowerCase() === lang.toLowerCase() ? 'var(--accent, #8b5cf6)' : '#fff',
+                                  fontWeight: currentLanguage.toLowerCase() === lang.toLowerCase() ? 600 : 400,
                                 }}
                               >
                                 <span>{lang}</span>
-                                {currentLanguage === lang && <Check size={14} />}
+                                {currentLanguage.toLowerCase() === lang.toLowerCase() && <Check size={14} />}
                               </button>
                             ))
                           ) : (
@@ -2510,18 +2610,18 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                                                 padding: '7px 8px',
                                                 borderRadius: 6,
                                                 border: 'none',
-                                                background: currentLanguage === lang ? 'rgba(139,92,246,0.2)' : 'transparent',
-                                                color: currentLanguage === lang ? 'var(--accent, #8b5cf6)' : '#fff',
+                                                background: currentLanguage.toLowerCase() === lang.toLowerCase() ? 'rgba(139,92,246,0.2)' : 'transparent',
+                                                color: currentLanguage.toLowerCase() === lang.toLowerCase() ? 'var(--accent, #8b5cf6)' : '#fff',
                                                 cursor: 'pointer',
                                                 display: 'flex',
                                                 alignItems: 'center',
                                                 justifyContent: 'space-between',
                                                 fontSize: 12,
-                                                fontWeight: currentLanguage === lang ? 600 : 400,
+                                                fontWeight: currentLanguage.toLowerCase() === lang.toLowerCase() ? 600 : 400,
                                               }}
                                             >
                                               <span>{lang}</span>
-                                              {currentLanguage === lang && <Check size={13} />}
+                                              {currentLanguage.toLowerCase() === lang.toLowerCase() && <Check size={13} />}
                                             </button>
                                           ))
                                         ) : (

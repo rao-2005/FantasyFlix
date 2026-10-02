@@ -3,6 +3,7 @@ import axios from 'axios';
 import crypto from 'crypto';
 import log from './logger';
 import { extractVidukiStreamElectron } from './vidukiExtractor';
+import { extractFilmuStreamElectron } from './filmuExtractor';
 
 export interface ExtractedStreamResult {
   success: boolean;
@@ -86,6 +87,13 @@ const activeStreamHosts = new Set<string>([
   'multilang-api.viduki.net',
   'luxki440das.com',
   'slast430did.com',
+  'embed.filmu.in',
+  'filmu.in',
+  'img.rousav.tech',
+  'img.animecurx.tech',
+  'box.filmu.in',
+  'wormhole.filmu.in',
+  'api.movy.lol',
 ]);
 
 const hostReferers = new Map<string, string>([
@@ -96,6 +104,12 @@ const hostReferers = new Map<string, string>([
   ['multilang-api.viduki.net', 'https://viduki.net/'],
   ['luxki440das.com', 'https://slast430did.com'],
   ['slast430did.com', 'https://slast430did.com'],
+  ['embed.filmu.in', 'https://embed.filmu.in/'],
+  ['filmu.in', 'https://embed.filmu.in/'],
+  ['img.rousav.tech', 'https://embed.filmu.in/'],
+  ['img.animecurx.tech', 'https://embed.filmu.in/'],
+  ['box.filmu.in', 'https://embed.filmu.in/'],
+  ['wormhole.filmu.in', 'https://embed.filmu.in/'],
   ['vidrock.net', 'https://vidrock.net/'],
   ['streamembed.cc', 'https://vidrock.net/'],
   ['cdn.ngcorp.dad', 'https://vidrock.net/'],
@@ -770,6 +784,20 @@ export function setupStreamExtractorIPC() {
         return;
       }
 
+      // 2d. FilmU CDNs and API
+      if (
+        host.includes('filmu.in') ||
+        host.includes('rousav.tech') ||
+        host.includes('animecurx.tech')
+      ) {
+        const headers = { ...details.requestHeaders };
+        headers['Referer'] = 'https://embed.filmu.in/';
+        headers['Origin'] = 'https://embed.filmu.in';
+        headers['User-Agent'] = CHROME_UA;
+        callback({ requestHeaders: headers });
+        return;
+      }
+
       // 3. VidLink CDNs (hakunaymatata - MUST NOT send Referer, otherwise 429 is returned)
       if (host.includes('hakunaymatata.com')) {
         const headers = { ...details.requestHeaders };
@@ -1088,6 +1116,81 @@ export function setupStreamExtractorIPC() {
       }
     }
 
+    // Strategy A3: FilmU Multi-Language Extraction
+    if (providerId === 'filmu') {
+      try {
+        log.info(`[StreamExtractor] Extracting FilmU (Multi-Language) for tmdbId=${tmdbId} type=${type} s=${season} e=${episode}`);
+        let resolvedImdb = imdbId;
+        if (!resolvedImdb) {
+          try {
+            resolvedImdb = await getImdbId(tmdbId, type);
+          } catch {}
+        }
+        const res = await extractFilmuStreamElectron({
+          tmdbId,
+          imdbId: resolvedImdb,
+          type,
+          season,
+          episode,
+        });
+
+        if (res.success && res.streamUrls && res.streamUrls.length > 0) {
+          log.info(`[StreamExtractor] FilmU direct extraction returned ${res.languages?.length || res.streamUrls.length} languages/streams`);
+
+          for (const u of res.streamUrls) {
+            try {
+              const h = new URL(u).host;
+              activeStreamHosts.add(h);
+              hostReferers.set(h, 'https://embed.filmu.in/');
+            } catch {}
+          }
+
+          if (res.languages) {
+            for (const item of res.languages) {
+              if (item.url) {
+                try {
+                  const h = new URL(item.url).host;
+                  activeStreamHosts.add(h);
+                  const ref = item.headers?.Referer || item.headers?.referer || 'https://embed.filmu.in/';
+                  hostReferers.set(h, ref);
+                } catch {}
+              }
+            }
+          }
+
+          let extractedSubs: Array<{ label: string; lang: string; url: string }> = [];
+          try {
+            extractedSubs = await fetchSubtitlesForTitle({
+              tmdbId,
+              imdbId,
+              type,
+              season,
+              episode,
+            });
+          } catch {}
+
+          const combinedSubs: Array<{ label?: string; lang?: string; file?: string; url?: string }> = [
+            ...(res.subtitles || []),
+            ...extractedSubs,
+          ];
+
+          return {
+            success: true,
+            providerId: 'filmu',
+            title: res.title,
+            streamUrls: res.streamUrls,
+            languages: res.languages,
+            selectedLanguage: res.selectedLanguage,
+            subtitles: combinedSubs,
+          };
+        }
+
+        log.warn(`[StreamExtractor] FilmU direct extraction returned no streams, falling through to sniffer`);
+      } catch (err: any) {
+        log.warn('[StreamExtractor] FilmU direct API error:', err.message);
+      }
+    }
+
     // Strategy B: If VidLink, use direct REST decryption API
     if (providerId === 'vidlink') {
       try {
@@ -1323,6 +1426,8 @@ export function setupStreamExtractorIPC() {
         targetEmbed = type === 'tv' ? `https://player.videasy.to/tv/${tmdbId}/${season}/${episode}` : `https://player.videasy.to/movie/${tmdbId}`;
       } else if (providerId === 'viduki') {
         targetEmbed = type === 'tv' ? `https://viduki.net/2/tv/${tmdbId}/${season}/${episode}` : `https://viduki.net/2/movie/${tmdbId}`;
+      } else if (providerId === 'filmu') {
+        targetEmbed = type === 'tv' ? `https://embed.filmu.in/tv/${tmdbId}/${season}/${episode}` : `https://embed.filmu.in/movie/${tmdbId}`;
       } else if (providerId === 'vidlink') {
         targetEmbed = type === 'tv' ? `https://vidlink.pro/tv/${tmdbId}/${season}/${episode}` : `https://vidlink.pro/movie/${tmdbId}`;
       } else if (providerId === 'cinesrc') {
@@ -1395,22 +1500,52 @@ export function setupStreamExtractorIPC() {
           }
         }
 
+        // For FilmU sniffer fallback: attempt fresh extraction to get the proper language list
+        let filmuLanguages: Array<{ language: string; url: string; headers?: Record<string, string> }> | undefined;
+        let filmuSelectedLang: string | undefined;
+        if (providerId === 'filmu') {
+          try {
+            log.info('[StreamExtractor] FilmU sniffer fallback: attempting fresh extraction for language metadata...');
+            let resolvedImdb = imdbId;
+            if (!resolvedImdb) {
+              try { resolvedImdb = await getImdbId(tmdbId, type); } catch {}
+            }
+            const freshRes = await extractFilmuStreamElectron({
+              tmdbId,
+              imdbId: resolvedImdb,
+              type,
+              season,
+              episode,
+            });
+            if (freshRes.success && freshRes.languages && freshRes.languages.length > 0) {
+              log.info(`[StreamExtractor] Fresh FilmU extraction returned ${freshRes.languages.length} languages`);
+              filmuLanguages = freshRes.languages;
+              filmuSelectedLang = freshRes.selectedLanguage;
+            }
+          } catch (langErr: any) {
+            log.warn(`[StreamExtractor] FilmU language retry also failed: ${langErr.message}`);
+          }
+        }
+
+        const activeLanguages = vidukiLanguages || filmuLanguages;
+        const activeSelectedLang = vidukiSelectedLang || filmuSelectedLang;
+
         return {
           success: true,
           providerId,
-          streamUrls: vidukiLanguages ? vidukiLanguages.map(l => l.url) : sniffedResult.streamUrls,
+          streamUrls: activeLanguages ? activeLanguages.map(l => l.url) : sniffedResult.streamUrls,
           title: sniffedResult.title,
           subtitles: extractedSubs,
-          languages: vidukiLanguages,
-          selectedLanguage: vidukiSelectedLang,
+          languages: activeLanguages,
+          selectedLanguage: activeSelectedLang,
         };
       }
     } catch (err: any) {
       log.error(`[StreamExtractor] Sniffer failed for ${providerId}:`, err.message);
     }
 
-    // If sniffer on vidrush, vidrock, videasy, or vidlink found no streams, seamlessly fallback to VaPlayer so custom player plays
-    if (providerId === 'vidrush' || providerId === 'vidrock' || providerId === 'videasy' || providerId === 'vidlink') {
+    // If sniffer on vidrush, vidrock, videasy, vidlink, or filmu found no streams, seamlessly fallback to VaPlayer so custom player plays
+    if (providerId === 'vidrush' || providerId === 'vidrock' || providerId === 'videasy' || providerId === 'vidlink' || providerId === 'filmu') {
       log.info(`[StreamExtractor] Provider ${providerId} did not return working direct streams, seamlessly falling back to VaPlayer`);
       return handleStreamExtraction({ ...params, providerId: 'vaplayer' });
     }
