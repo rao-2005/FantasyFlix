@@ -261,7 +261,7 @@ export function Player() {
 
     // Look for next enabled provider that hasn't been tried yet
     const next = providers.find(
-      p => p.enabled && !triedProvidersRef.current.has(p.id) && p.id !== 'vidking' && p.id !== 'videasy'
+      p => p.enabled && !triedProvidersRef.current.has(p.id) && p.id !== 'vidking'
     );
 
     if (next) {
@@ -291,7 +291,7 @@ export function Player() {
     setIsExtracting(true);
     setExtractError(null);
 
-    if (provider.id === 'vidking' || provider.id === 'videasy') {
+    if (provider.id === 'vidking') {
       if (isAutoFailoverRef.current) {
         tryNextProvider();
       } else {
@@ -886,7 +886,7 @@ export function Player() {
               {/* Quick switch to a specific provider manually if desired */}
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'center', maxWidth: 480, marginTop: 14 }}>
                 {providers
-                  .filter((p) => p.enabled && p.id !== 'vidking' && p.id !== 'videasy')
+                  .filter((p) => p.enabled && p.id !== 'vidking')
                   .map((p) => (
                     <button
                       key={p.id}

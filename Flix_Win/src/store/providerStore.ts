@@ -20,7 +20,7 @@ interface ProviderState {
 
 let hasInitialized = false;
 
-export const useProviderStore = create<ProviderState>((set, get) => ({
+export const useProviderStore = create<ProviderState>((set) => ({
   providers: DEFAULT_PROVIDERS.filter(p => p.enabled),
   selectedProviderId: DEFAULT_PROVIDERS.filter(p => p.enabled)[0]?.id ?? '',
   isLoading: false,
