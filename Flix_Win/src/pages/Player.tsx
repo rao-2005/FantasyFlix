@@ -227,6 +227,8 @@ export function Player() {
 
   // ─── Universal Stream Extraction & Auto-Failover State ───
   const [streamUrls, setStreamUrls] = useState<string[]>([]);
+  const [languages, setLanguages] = useState<Array<{ language: string; url: string; headers?: Record<string, string> }>>([]);
+  const [selectedLanguage, setSelectedLanguage] = useState<string>('');
   const [subtitles, setSubtitles] = useState<Array<{ label?: string; lang?: string; file?: string; url?: string }>>([]);
   const [isExtracting, setIsExtracting] = useState(true);
   const [extractError, setExtractError] = useState<string | null>(null);
@@ -287,6 +289,8 @@ export function Player() {
   const loadStream = useCallback(async () => {
     if (!id || !provider) return;
     setStreamUrls([]);
+    setLanguages([]);
+    setSelectedLanguage('');
     setSubtitles([]);
     setIsExtracting(true);
     setExtractError(null);
@@ -318,6 +322,8 @@ export function Player() {
 
       if (res.success && res.streamUrls && res.streamUrls.length > 0) {
         setStreamUrls(res.streamUrls);
+        setLanguages(res.languages || []);
+        setSelectedLanguage(res.selectedLanguage || res.languages?.[0]?.language || '');
         setSubtitles(res.subtitles || []);
         setIsExtracting(false);
       } else {
@@ -938,6 +944,11 @@ export function Player() {
             <CustomVideoPlayer
               key={`player-${provider.id}-${id}-${mediaType}-${season}-${episode}`}
               streamUrls={streamUrls}
+              languages={languages}
+              selectedLanguage={selectedLanguage}
+              onLanguageChange={setSelectedLanguage}
+              providerId={provider.id}
+              providerName={provider.name}
               title={`${movieTitle}${mediaType === 'tv' ? ` — S${season}:E${episode}` : ''}`}
               cleanTitle={movieTitle}
               mediaType={mediaType}

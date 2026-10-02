@@ -7,6 +7,8 @@ export interface ExtractedStreamData {
   thumbnailsUrl?: string;
   subtitles?: Array<{ label?: string; lang?: string; file?: string; url?: string }>;
   fileName?: string;
+  languages?: Array<{ language: string; url: string; headers?: Record<string, string> }>;
+  selectedLanguage?: string;
 }
 
 export async function fetchProviderStream(params: {

@@ -2,6 +2,7 @@ import { ipcMain, session, BrowserWindow } from 'electron';
 import axios from 'axios';
 import crypto from 'crypto';
 import log from './logger';
+import { extractVidukiStreamElectron } from './vidukiExtractor';
 
 export interface ExtractedStreamResult {
   success: boolean;
@@ -12,6 +13,8 @@ export interface ExtractedStreamResult {
   thumbnailsUrl?: string;
   subtitles?: Array<{ label?: string; lang?: string; file?: string; url?: string }>;
   fileName?: string;
+  languages?: Array<{ language: string; url: string; headers?: Record<string, string> }>;
+  selectedLanguage?: string;
 }
 
 function getPlatformUserAgent(): string {
@@ -79,12 +82,20 @@ const activeStreamHosts = new Set<string>([
   'videasy.to',
   'player.videasy.to',
   'api.speedracelight.com',
+  'viduki.net',
+  'multilang-api.viduki.net',
+  'luxki440das.com',
+  'slast430did.com',
 ]);
 
 const hostReferers = new Map<string, string>([
   ['vaplayer.ru', 'https://nextgencloudfabric.com/'],
   ['streamdata.vaplayer.ru', 'https://nextgencloudfabric.com/'],
   ['nextgencloudfabric.com', 'https://nextgencloudfabric.com/'],
+  ['viduki.net', 'https://slast430did.com'],
+  ['multilang-api.viduki.net', 'https://viduki.net/'],
+  ['luxki440das.com', 'https://slast430did.com'],
+  ['slast430did.com', 'https://slast430did.com'],
   ['vidrock.net', 'https://vidrock.net/'],
   ['streamembed.cc', 'https://vidrock.net/'],
   ['cdn.ngcorp.dad', 'https://vidrock.net/'],
@@ -736,6 +747,29 @@ export function setupStreamExtractorIPC() {
         return;
       }
 
+      // 2c. Viduki CDNs and multi-language API
+      if (host.includes('multilang-api.viduki.net')) {
+        const headers = { ...details.requestHeaders };
+        headers['Referer'] = 'https://viduki.net/';
+        headers['Origin'] = 'https://viduki.net';
+        headers['User-Agent'] = CHROME_UA;
+        callback({ requestHeaders: headers });
+        return;
+      }
+
+      if (
+        host.includes('viduki.net') ||
+        host.includes('luxki440das') ||
+        host.includes('slast430did')
+      ) {
+        const headers = { ...details.requestHeaders };
+        headers['Referer'] = 'https://slast430did.com';
+        headers['Origin'] = 'https://viduki.net';
+        headers['User-Agent'] = CHROME_UA;
+        callback({ requestHeaders: headers });
+        return;
+      }
+
       // 3. VidLink CDNs (hakunaymatata - MUST NOT send Referer, otherwise 429 is returned)
       if (host.includes('hakunaymatata.com')) {
         const headers = { ...details.requestHeaders };
@@ -984,6 +1018,76 @@ export function setupStreamExtractorIPC() {
       }
     }
 
+    // Strategy A2: Viduki Multi-Language Extraction
+    if (providerId === 'viduki') {
+      try {
+        log.info(`[StreamExtractor] Extracting Viduki (Multi-Language) for tmdbId=${tmdbId} type=${type} s=${season} e=${episode}`);
+        let resolvedImdb = imdbId;
+        if (!resolvedImdb) {
+          try {
+            resolvedImdb = await getImdbId(tmdbId, type);
+          } catch {}
+        }
+        const res = await extractVidukiStreamElectron({
+          tmdbId,
+          imdbId: resolvedImdb,
+          type,
+          season,
+          episode,
+        });
+
+        if (res.success && res.streamUrls && res.streamUrls.length > 0) {
+          log.info(`[StreamExtractor] Viduki direct extraction returned ${res.languages?.length || res.streamUrls.length} languages/streams`);
+
+          for (const u of res.streamUrls) {
+            try {
+              const h = new URL(u).host;
+              activeStreamHosts.add(h);
+              hostReferers.set(h, 'https://slast430did.com');
+            } catch {}
+          }
+
+          if (res.languages) {
+            for (const item of res.languages) {
+              if (item.url) {
+                try {
+                  const h = new URL(item.url).host;
+                  activeStreamHosts.add(h);
+                  const ref = item.headers?.Referer || item.headers?.referer || 'https://slast430did.com';
+                  hostReferers.set(h, ref);
+                } catch {}
+              }
+            }
+          }
+
+          let extractedSubs: Array<{ label: string; lang: string; url: string }> = [];
+          try {
+            extractedSubs = await fetchSubtitlesForTitle({
+              tmdbId,
+              imdbId,
+              type,
+              season,
+              episode,
+            });
+          } catch {}
+
+          return {
+            success: true,
+            providerId: 'viduki',
+            title: res.title,
+            streamUrls: res.streamUrls,
+            languages: res.languages,
+            selectedLanguage: res.selectedLanguage,
+            subtitles: extractedSubs,
+          };
+        }
+
+        log.warn(`[StreamExtractor] Viduki direct extraction returned no streams, falling through to sniffer`);
+      } catch (err: any) {
+        log.warn('[StreamExtractor] Viduki direct API error:', err.message);
+      }
+    }
+
     // Strategy B: If VidLink, use direct REST decryption API
     if (providerId === 'vidlink') {
       try {
@@ -1217,6 +1321,8 @@ export function setupStreamExtractorIPC() {
         targetEmbed = type === 'tv' ? `https://toustream.xyz/tou/tv/${tmdbId}/${season}/${episode}` : `https://toustream.xyz/tou/movies/${tmdbId}`;
       } else if (providerId === 'videasy') {
         targetEmbed = type === 'tv' ? `https://player.videasy.to/tv/${tmdbId}/${season}/${episode}` : `https://player.videasy.to/movie/${tmdbId}`;
+      } else if (providerId === 'viduki') {
+        targetEmbed = type === 'tv' ? `https://viduki.net/2/tv/${tmdbId}/${season}/${episode}` : `https://viduki.net/2/movie/${tmdbId}`;
       } else if (providerId === 'vidlink') {
         targetEmbed = type === 'tv' ? `https://vidlink.pro/tv/${tmdbId}/${season}/${episode}` : `https://vidlink.pro/movie/${tmdbId}`;
       } else if (providerId === 'cinesrc') {
@@ -1262,12 +1368,41 @@ export function setupStreamExtractorIPC() {
           defaultSubs: sniffedResult.subtitles,
         });
 
+        // For Viduki sniffer fallback: attempt fresh WASM extraction to get the proper language list
+        let vidukiLanguages: Array<{ language: string; url: string; headers?: Record<string, string> }> | undefined;
+        let vidukiSelectedLang: string | undefined;
+        if (providerId === 'viduki') {
+          try {
+            log.info('[StreamExtractor] Viduki sniffer fallback: attempting fresh WASM extraction for language metadata...');
+            let resolvedImdb = imdbId;
+            if (!resolvedImdb) {
+              try { resolvedImdb = await getImdbId(tmdbId, type); } catch {}
+            }
+            const freshRes = await extractVidukiStreamElectron({
+              tmdbId,
+              imdbId: resolvedImdb,
+              type,
+              season,
+              episode,
+            });
+            if (freshRes.success && freshRes.languages && freshRes.languages.length > 0) {
+              log.info(`[StreamExtractor] Fresh Viduki extraction returned ${freshRes.languages.length} languages`);
+              vidukiLanguages = freshRes.languages;
+              vidukiSelectedLang = freshRes.selectedLanguage;
+            }
+          } catch (langErr: any) {
+            log.warn(`[StreamExtractor] Viduki language retry also failed: ${langErr.message}`);
+          }
+        }
+
         return {
           success: true,
           providerId,
-          streamUrls: sniffedResult.streamUrls,
+          streamUrls: vidukiLanguages ? vidukiLanguages.map(l => l.url) : sniffedResult.streamUrls,
           title: sniffedResult.title,
           subtitles: extractedSubs,
+          languages: vidukiLanguages,
+          selectedLanguage: vidukiSelectedLang,
         };
       }
     } catch (err: any) {

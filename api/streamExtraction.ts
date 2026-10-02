@@ -22,7 +22,11 @@ export interface ExtractedStreamData {
   subtitles?: SubtitleTrack[];
   fileName?: string;
   embedUrl?: string;
+  languages?: Array<{ language: string; url: string; headers?: Record<string, string> }>;
+  selectedLanguage?: string;
 }
+
+import { extractVidukiStreamDirect } from './vidukiExtraction';
 
 const CHROME_MOBILE_UA =
   'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1';
@@ -708,11 +712,68 @@ export async function extractVidLinkStream(params: {
 }
 
 /**
+ * 4. Viduki Direct Multi-Language Extraction
+ */
+export async function extractVidukiStream(params: {
+  tmdbId: number;
+  type: 'movie' | 'tv';
+  season?: number;
+  episode?: number;
+  imdbId?: string;
+}): Promise<ExtractedStreamData> {
+  const { tmdbId, type, season = 1, episode = 1, imdbId } = params;
+
+  try {
+    const res = await extractVidukiStreamDirect({
+      tmdbId,
+      type,
+      season,
+      episode,
+    });
+
+    if (res.success && res.streamUrls && res.streamUrls.length > 0) {
+      const subs = await fetchSubtitlesForTitle({
+        tmdbId,
+        imdbId,
+        type,
+        season,
+        episode,
+        providerId: 'viduki',
+      });
+
+      return {
+        success: true,
+        providerId: 'viduki',
+        title: res.title,
+        streamUrls: res.streamUrls,
+        languages: res.languages,
+        selectedLanguage: res.selectedLanguage,
+        subtitles: subs,
+      };
+    }
+
+    return {
+      success: false,
+      providerId: 'viduki',
+      error: res.error || 'No streams returned by Viduki.',
+    };
+  } catch (err: any) {
+    console.warn('[Viduki] Extraction error:', err.message);
+    return {
+      success: false,
+      providerId: 'viduki',
+      error: err.message || 'Failed to connect to Viduki stream API.',
+    };
+  }
+}
+
+/**
  * Resolves the appropriate BaseUrl / Origin to provide to CustomPhonePlayer's WebView
  * so that XHR and HLS requests carry the required Origin/Referer headers without 403 blocks.
  */
 export function resolvePlayerBaseUrl(providerId?: string, streamUrl?: string, embedUrl?: string): string {
   if (providerId === 'vaplayer') return 'https://nextgencloudfabric.com';
+  if (providerId === 'viduki') return 'https://slast430did.com';
   if (providerId === 'vidrock') return 'https://vidrock.net';
   if (providerId === 'toustream') return embedUrl || 'https://toustream.xyz/tou/movies/550';
   if (providerId === 'cinesrc') return 'https://cinesrc.st';
@@ -723,6 +784,7 @@ export function resolvePlayerBaseUrl(providerId?: string, streamUrl?: string, em
     try {
       const u = new URL(streamUrl);
       if (u.hostname.includes('nextgen') || u.hostname.includes('vaplayer')) return 'https://nextgencloudfabric.com';
+      if (u.hostname.includes('slast430did') || u.hostname.includes('luxki440das') || u.hostname.includes('viduki')) return 'https://slast430did.com';
       if (u.hostname.includes('ngcorp') || u.hostname.includes('celestialdreamer') || u.hostname.includes('vidrock')) return 'https://vidrock.net';
       if (u.hostname.includes('toustream')) return embedUrl || 'https://toustream.xyz/tou/movies/550';
       if (u.hostname.includes('cinesrc') || u.hostname.includes('bright67')) return 'https://cinesrc.st';

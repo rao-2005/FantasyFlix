@@ -51,6 +51,13 @@ export const useProviderStore = create<ProviderState>((set, get) => ({
               tvUrl: "https://vaplayer.ru/embed/tv/{tmdbId}/{season}/{episode}"
             },
             {
+              id: "viduki",
+              name: "Viduki(multi-language)",
+              enabled: true,
+              movieUrl: "https://viduki.net/2/movie/{tmdbId}",
+              tvUrl: "https://viduki.net/2/tv/{tmdbId}/{season}/{episode}"
+            },
+            {
               id: "vidrock",
               name: "VidRock",
               enabled: true,

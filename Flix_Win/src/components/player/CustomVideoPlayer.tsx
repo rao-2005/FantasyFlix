@@ -21,6 +21,7 @@ import {
   ChevronDown,
   Gauge,
   Timer,
+  Globe,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { fetchSubtitleContent } from '../../api/streamApi';
@@ -95,6 +96,11 @@ function sanitizeSubtitleHtml(raw: string): string {
 
 export interface CustomVideoPlayerProps {
   streamUrls: string[];
+  languages?: Array<{ language: string; url: string; headers?: Record<string, string> }>;
+  selectedLanguage?: string;
+  onLanguageChange?: (language: string) => void;
+  providerId?: string;
+  providerName?: string;
   title?: string;
   posterUrl?: string;
   initialTime?: number;
@@ -138,6 +144,11 @@ const SUBTITLE_SIZE_PRESETS = [
 
 export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   streamUrls,
+  languages,
+  selectedLanguage,
+  onLanguageChange,
+  providerId,
+  providerName,
   title,
   posterUrl,
   initialTime = 0,
@@ -171,6 +182,60 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   const videoRef = useRef<HTMLVideoElement>(null);
   const hlsRef = useRef<Hls | null>(null);
   const progressHoverRef = useRef<HTMLDivElement>(null);
+  const initialTimeRef = useRef(initialTime);
+
+  const isMultiLangProvider =
+    providerId === 'viduki' ||
+    Boolean(providerName?.toLowerCase().includes('viduki')) ||
+    Boolean(languages && languages.length > 0);
+
+  // Multi-Language stream support
+  const availableLanguages = useMemo(() => {
+    if (!languages || languages.length === 0) return [];
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const item of languages) {
+      if (item.language && !seen.has(item.language)) {
+        seen.add(item.language);
+        list.push(item.language);
+      }
+    }
+    return list;
+  }, [languages]);
+
+  const [currentLanguage, setCurrentLanguage] = useState<string>(() => {
+    if (selectedLanguage) return selectedLanguage;
+    if (languages && languages.length > 0) return languages[0].language;
+    return '';
+  });
+
+  const [showLanguageMenu, setShowLanguageMenu] = useState(false);
+
+  useEffect(() => {
+    if (selectedLanguage) {
+      setCurrentLanguage(selectedLanguage);
+    } else if (languages && languages.length > 0) {
+      setCurrentLanguage((curr) => {
+        if (curr && languages.some((l) => l.language.toLowerCase() === curr.toLowerCase())) {
+          return curr;
+        }
+        return languages[0].language;
+      });
+    }
+  }, [selectedLanguage, languages]);
+
+  const streamsForCurrentLang = useMemo(() => {
+    if (!languages || languages.length === 0) return streamUrls;
+    const matched = languages.filter(
+      (l) => l.language.toLowerCase() === currentLanguage.toLowerCase()
+    );
+    if (matched.length > 0) {
+      return matched.map((l) => l.url);
+    }
+    return streamUrls;
+  }, [languages, currentLanguage, streamUrls]);
+
+  const effectiveStreamUrls = (languages && languages.length > 0) ? streamsForCurrentLang : streamUrls;
 
   // Stream mirror selection - initialized to initialMirror if provided
   const [currentStreamIndex, setCurrentStreamIndex] = useState(() => {
@@ -179,19 +244,42 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     }
     return 0;
   });
-  const activeStreamUrl = streamUrls[currentStreamIndex] || streamUrls[0];
+  const activeStreamUrl = effectiveStreamUrls[currentStreamIndex] || effectiveStreamUrls[0] || streamUrls[0];
+
+  const mirrorStallTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearMirrorStallTimer = useCallback(() => {
+    if (mirrorStallTimerRef.current) {
+      clearTimeout(mirrorStallTimerRef.current);
+      mirrorStallTimerRef.current = null;
+    }
+  }, []);
+
+  const handleSelectLanguage = useCallback((lang: string) => {
+    if (lang === currentLanguage) return;
+    if (videoRef.current) {
+      initialTimeRef.current = videoRef.current.currentTime;
+    }
+    // Clear any stale error overlay from the previous language/stream
+    setErrorMessage(null);
+    setIsLoading(true);
+    clearMirrorStallTimer();
+    setCurrentLanguage(lang);
+    setCurrentStreamIndex(0);
+    onLanguageChange?.(lang);
+  }, [currentLanguage, onLanguageChange, clearMirrorStallTimer]);
 
   const appliedInitialMirrorRef = useRef(false);
   useEffect(() => {
     if (!appliedInitialMirrorRef.current && initialMirror !== undefined && initialMirror > 0) {
-      if (initialMirror < streamUrls.length) {
+      if (initialMirror < effectiveStreamUrls.length) {
         setCurrentStreamIndex(initialMirror);
         appliedInitialMirrorRef.current = true;
       }
-    } else if (currentStreamIndex >= streamUrls.length && streamUrls.length > 0) {
+    } else if (currentStreamIndex >= effectiveStreamUrls.length && effectiveStreamUrls.length > 0) {
       setCurrentStreamIndex(0);
     }
-  }, [streamUrls, initialMirror, currentStreamIndex]);
+  }, [effectiveStreamUrls, initialMirror, currentStreamIndex]);
 
   useEffect(() => {
     onMirrorChange?.(currentStreamIndex);
@@ -298,7 +386,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     if (exact) return exact.height;
 
     if (hlsRef.current && hlsRef.current.currentLevel >= 0) {
-      const fromHls = qualities.find((q) => q.level === hlsRef.current.currentLevel);
+      const fromHls = qualities.find((q) => q.level === hlsRef.current?.currentLevel);
       if (fromHls) return fromHls.height;
     }
     if (activeHlsLevel >= 0) {
@@ -315,7 +403,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     if (currentQualityHeight) {
       return `${currentQualityHeight}p`;
     }
-    return preferredQuality !== 'auto' ? `${preferredQuality}p` : 'Auto';
+    return typeof preferredQuality === 'number' ? `${preferredQuality}p` : 'Auto';
   }, [preferredQuality, currentQualityHeight]);
 
   // Controls overlay visibility
@@ -326,12 +414,12 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   const [showSettingsMenu, setShowSettingsMenu] = useState(false);
   const [showServerMenu, setShowServerMenu] = useState(false);
   const [showSubtitlesMenu, setShowSubtitlesMenu] = useState(false);
-  const [expandedSetting, setExpandedSetting] = useState<'quality' | 'subtitleSize' | 'subtitleTiming' | 'speed' | null>(null);
+  const [expandedSetting, setExpandedSetting] = useState<'quality' | 'subtitleSize' | 'subtitleTiming' | 'speed' | 'language' | null>(null);
   const [selectedSubtitle, setSelectedSubtitle] = useState<number>(-1);
   const [subtitleSearch, setSubtitleSearch] = useState('');
 
-  // Track if any menu is open (subtitles, settings, server mirror, season, episode, etc.)
-  const isInternalMenuOpen = showSettingsMenu || showSubtitlesMenu || showServerMenu;
+  // Track if any menu is open (subtitles, settings, server mirror, language, season, episode, etc.)
+  const isInternalMenuOpen = showSettingsMenu || showSubtitlesMenu || showServerMenu || showLanguageMenu;
   const isAnyMenuOpen = isInternalMenuOpen || Boolean(isExternalMenuOpen);
   const isAnyMenuOpenRef = useRef(false);
   isAnyMenuOpenRef.current = isAnyMenuOpen;
@@ -684,8 +772,6 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     }
   }, [isAnyMenuOpen, triggerControls]);
 
-  const initialTimeRef = useRef(initialTime);
-
   useEffect(() => {
     if (initialTime > 0 && Math.abs(currentTime - initialTime) > 3) {
       initialTimeRef.current = initialTime;
@@ -693,14 +779,6 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   }, [initialTime]);
 
   const networkRetryCountRef = useRef(0);
-  const mirrorStallTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const clearMirrorStallTimer = useCallback(() => {
-    if (mirrorStallTimerRef.current) {
-      clearTimeout(mirrorStallTimerRef.current);
-      mirrorStallTimerRef.current = null;
-    }
-  }, []);
 
   // Initialize playback (HLS or Native MP4)
   useEffect(() => {
@@ -711,19 +789,31 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     setErrorMessage(null);
     clearMirrorStallTimer();
 
-    // 9s stall guard for dead/hanging mirrors that never emit errors
+    // 18s stall guard for dead/hanging mirrors that never emit errors
     mirrorStallTimerRef.current = setTimeout(() => {
-      if (videoRef.current && (videoRef.current.currentTime === 0 || videoRef.current.paused)) {
-        console.warn(`[CustomVideoPlayer] Mirror ${currentStreamIndex + 1} timed out loading, failing over...`);
-        if (streamUrls.length > currentStreamIndex + 1) {
-          setCurrentStreamIndex((prev) => prev + 1);
-        } else {
+      const vid = videoRef.current;
+      if (vid) {
+        // Don't trigger stall error if video is playing or has buffered data
+        const isActuallyPlaying = vid.readyState >= 3 && !vid.paused;
+        const hasData = vid.readyState >= 2;
+        if (isActuallyPlaying || (hasData && vid.currentTime > 0) || !vid.paused) {
+          clearMirrorStallTimer();
           setIsLoading(false);
-          setErrorMessage('All stream mirrors timed out on this server.');
-          onAllMirrorsFailed?.();
+          setErrorMessage(null);
+          return;
+        }
+        if (vid.currentTime === 0 || vid.paused) {
+          console.warn(`[CustomVideoPlayer] Mirror ${currentStreamIndex + 1} timed out loading, failing over...`);
+          if (effectiveStreamUrls.length > currentStreamIndex + 1) {
+            setCurrentStreamIndex((prev) => prev + 1);
+          } else {
+            setIsLoading(false);
+            setErrorMessage('All stream mirrors timed out on this server.');
+            onAllMirrorsFailed?.();
+          }
         }
       }
-    }, 9000);
+    }, 18000);
 
     if (hlsRef.current) {
       hlsRef.current.destroy();
@@ -758,6 +848,8 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
 
       hls.on(Hls.Events.MANIFEST_PARSED, (_event, data) => {
         setIsLoading(false);
+        setErrorMessage(null);
+        clearMirrorStallTimer();
         networkRetryCountRef.current = 0;
         const mappedQualities = data.levels.map((lvl, index) => ({
           height: lvl.height,
@@ -824,6 +916,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       hls.on(Hls.Events.FRAG_BUFFERED, () => {
         clearMirrorStallTimer();
         setIsLoading(false);
+        setErrorMessage(null);
       });
 
       hls.on(Hls.Events.LEVEL_LOADED, (_event, data) => {
@@ -852,7 +945,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
               } else {
                 networkRetryCountRef.current = 0;
                 hls.destroy();
-                if (streamUrls.length > currentStreamIndex + 1) {
+                if (effectiveStreamUrls.length > currentStreamIndex + 1) {
                   console.info('[HLS] Switching to next stream mirror after network failure');
                   setCurrentStreamIndex((prev) => prev + 1);
                 } else {
@@ -869,7 +962,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
             default:
               console.error('[HLS] Fatal unrecoverable error:', data);
               hls.destroy();
-              if (streamUrls.length > currentStreamIndex + 1) {
+              if (effectiveStreamUrls.length > currentStreamIndex + 1) {
                 console.info('[HLS] Automatically switching to next stream server');
                 setCurrentStreamIndex((prev) => prev + 1);
               } else {
@@ -889,6 +982,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       const onCanPlay = () => {
         clearMirrorStallTimer();
         setIsLoading(false);
+        setErrorMessage(null);
         if (video) {
           video.playbackRate = playbackSpeed;
           if (Number.isFinite(video.duration) && video.duration > 0) {
@@ -926,7 +1020,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       const onError = () => {
         clearMirrorStallTimer();
         console.warn('[Video] Playback error on:', activeStreamUrl);
-        if (streamUrls.length > currentStreamIndex + 1) {
+        if (effectiveStreamUrls.length > currentStreamIndex + 1) {
           console.info('[Video] Switching to next stream mirror');
           setCurrentStreamIndex((prev) => prev + 1);
         } else {
@@ -942,7 +1036,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
 
       // Extract quality levels if multiple MP4 resolutions are present
       const mappedQualities: Array<{ height: number; level: number }> = [];
-      streamUrls.forEach((u, idx) => {
+      effectiveStreamUrls.forEach((u, idx) => {
         const m = u.match(/(1080|720|480|360)/);
         const h = m ? parseInt(m[1], 10) : 1080 - idx * 360;
         mappedQualities.push({ height: h, level: idx });
@@ -980,7 +1074,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
         hlsRef.current = null;
       }
     };
-  }, [activeStreamUrl, streamUrls, currentStreamIndex]);
+  }, [activeStreamUrl, effectiveStreamUrls, currentStreamIndex]);
 
   // Video event handlers
   const handleTimeUpdate = () => {
@@ -1003,6 +1097,9 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
 
     if (isLoading && cur > 0) {
       setIsLoading(false);
+    }
+    if (errorMessage && (cur > 0 || (video && !video.paused))) {
+      setErrorMessage(null);
     }
     setCurrentTime(cur);
     if (Number.isFinite(video.duration) && video.duration > 0) {
@@ -1132,6 +1229,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
           setShowSettingsMenu(false);
           setShowSubtitlesMenu(false);
           setShowServerMenu(false);
+          setShowLanguageMenu(false);
           setExpandedSetting(null);
           onCloseExternalMenus?.();
           triggerControls();
@@ -1205,6 +1303,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
             setShowSettingsMenu(false);
             setShowSubtitlesMenu(false);
             setShowServerMenu(false);
+            setShowLanguageMenu(false);
             setExpandedSetting(null);
             onCloseExternalMenus?.();
             triggerControls();
@@ -1233,6 +1332,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       setShowSettingsMenu(false);
       setShowSubtitlesMenu(false);
       setShowServerMenu(false);
+      setShowLanguageMenu(false);
       setExpandedSetting(null);
       onCloseExternalMenus?.();
       triggerControls();
@@ -1315,6 +1415,8 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
           }
         }}
         onPlay={() => {
+          setErrorMessage(null);
+          clearMirrorStallTimer();
           const vid = videoRef.current;
           if (vid && vid.playbackRate !== playbackSpeed) {
             vid.playbackRate = playbackSpeed;
@@ -1339,12 +1441,16 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
         onWaiting={() => setIsLoading(true)}
         onPlaying={() => {
           setIsLoading(false);
+          setErrorMessage(null);
+          clearMirrorStallTimer();
           if (videoRef.current) {
             syncMediaPosition(videoRef.current.currentTime, videoRef.current.duration, videoRef.current.playbackRate);
           }
         }}
         onCanPlay={() => {
           setIsLoading(false);
+          setErrorMessage(null);
+          clearMirrorStallTimer();
           if (videoRef.current && Number.isFinite(videoRef.current.duration) && videoRef.current.duration > 0) {
             setDuration(videoRef.current.duration);
             syncMediaPosition(videoRef.current.currentTime, videoRef.current.duration, videoRef.current.playbackRate);
@@ -1462,7 +1568,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       </AnimatePresence>
 
       {/* ── ERROR DISPLAY ── */}
-      {errorMessage && (
+      {errorMessage && (!videoRef.current || videoRef.current.paused || videoRef.current.currentTime === 0) && (
         <div
           onClick={(e) => e.stopPropagation()}
           style={{
@@ -1533,7 +1639,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
             <button
               onClick={() => {
                 setErrorMessage(null);
-                setCurrentStreamIndex((prev) => (prev + 1) % Math.max(1, streamUrls.length));
+                setCurrentStreamIndex((prev) => (prev + 1) % Math.max(1, effectiveStreamUrls.length));
               }}
               style={{
                 display: 'flex',
@@ -1700,17 +1806,22 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                 </div>
               </div>
 
-              {/* Right: Server selector pill + Header Right controls */}
+              {/* Right: Mirror selector + Language selector + Header Right controls */}
               <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                {streamUrls.length > 1 && (
+                {(effectiveStreamUrls.length > 1 || (languages && languages.length > 0)) && (
                   <div style={{ position: 'relative' }}>
                     <button
                       onClick={() => {
                         setShowServerMenu((v) => !v);
+                        setShowLanguageMenu(false);
                         setShowSettingsMenu(false);
                         setShowSubtitlesMenu(false);
                       }}
                       className="player-glass-btn"
+                      style={{
+                        background: showServerMenu ? 'rgba(139,92,246,0.25)' : undefined,
+                        borderColor: showServerMenu ? 'rgba(139,92,246,0.45)' : undefined,
+                      }}
                     >
                       <Layers size={14} /> Mirror {currentStreamIndex + 1}
                     </button>
@@ -1729,7 +1840,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                             minWidth: 140,
                           }}
                         >
-                          {streamUrls.map((_, idx) => (
+                          {effectiveStreamUrls.map((_, idx) => (
                             <button
                               key={idx}
                               onClick={() => {
@@ -1748,6 +1859,92 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                               {currentStreamIndex === idx && <Check size={14} />}
                             </button>
                           ))}
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
+                  </div>
+                )}
+
+                {/* Language button - placed right beside mirror option */}
+                {(isMultiLangProvider || availableLanguages.length > 0) && (
+                  <div style={{ position: 'relative' }}>
+                    <button
+                      onClick={() => {
+                        setShowLanguageMenu((v) => !v);
+                        setShowServerMenu(false);
+                        setShowSettingsMenu(false);
+                        setShowSubtitlesMenu(false);
+                      }}
+                      className="player-glass-btn"
+                      style={{
+                        background: showLanguageMenu ? 'rgba(139,92,246,0.25)' : undefined,
+                        borderColor: showLanguageMenu ? 'rgba(139,92,246,0.45)' : undefined,
+                      }}
+                    >
+                      <Globe size={14} /> {currentLanguage || (availableLanguages[0] ?? 'English')}
+                    </button>
+
+                    <AnimatePresence>
+                      {showLanguageMenu && (
+                        <motion.div
+                          initial={{ opacity: 0, y: -6, scale: 0.96 }}
+                          animate={{ opacity: 1, y: 0, scale: 1 }}
+                          exit={{ opacity: 0, y: -6, scale: 0.96 }}
+                          transition={{ duration: 0.15 }}
+                          className="player-dropdown-glass"
+                          style={{
+                            top: 44,
+                            right: 0,
+                            minWidth: 170,
+                            maxHeight: 280,
+                            overflowY: 'auto',
+                          }}
+                        >
+                          <div
+                            style={{
+                              fontSize: 10,
+                              fontWeight: 700,
+                              color: 'rgba(255,255,255,0.4)',
+                              letterSpacing: '0.06em',
+                              padding: '6px 12px 4px',
+                            }}
+                          >
+                            SELECT LANGUAGE
+                          </div>
+                          {availableLanguages.length > 0 ? (
+                            availableLanguages.map((lang) => (
+                              <button
+                                key={lang}
+                                onClick={() => {
+                                  handleSelectLanguage(lang);
+                                  setShowLanguageMenu(false);
+                                }}
+                                className="player-dropdown-item"
+                                style={{
+                                  background: currentLanguage === lang ? 'rgba(139,92,246,0.2)' : 'transparent',
+                                  color: currentLanguage === lang ? 'var(--accent, #8b5cf6)' : '#fff',
+                                  fontWeight: currentLanguage === lang ? 600 : 400,
+                                }}
+                              >
+                                <span>{lang}</span>
+                                {currentLanguage === lang && <Check size={14} />}
+                              </button>
+                            ))
+                          ) : (
+                            <div
+                              style={{
+                                padding: '8px 12px',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                color: '#fff',
+                                fontSize: 13,
+                              }}
+                            >
+                              <span>English (Default)</span>
+                              <Check size={14} color="var(--accent, #8b5cf6)" />
+                            </div>
+                          )}
                         </motion.div>
                       )}
                     </AnimatePresence>
@@ -1909,6 +2106,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                           setShowSubtitlesMenu((v) => !v);
                           setShowSettingsMenu(false);
                           setShowServerMenu(false);
+                          setShowLanguageMenu(false);
                         }}
                         title="Subtitles / Closed Captions (C)"
                         className="player-icon-btn"
@@ -2043,6 +2241,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                       onClick={() => {
                         setShowServerMenu(false);
                         setShowSubtitlesMenu(false);
+                        setShowLanguageMenu(false);
                         setShowSettingsMenu((v) => {
                           if (v) {
                             setExpandedSetting(null);
@@ -2196,7 +2395,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                                             onClick={() => {
                                               if (hlsRef.current) {
                                                 hlsRef.current.currentLevel = q.level;
-                                              } else if (streamUrls[q.level]) {
+                                              } else if (effectiveStreamUrls[q.level]) {
                                                 if (videoRef.current) {
                                                   initialTimeRef.current = videoRef.current.currentTime;
                                                 }
@@ -2228,6 +2427,124 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                                 )}
                               </AnimatePresence>
                             </div>
+
+                            {/* Audio / Language Setting (when multi-language streams available) */}
+                            {(isMultiLangProvider || availableLanguages.length > 0) && (
+                              <div
+                                style={{
+                                  borderRadius: 8,
+                                  background: expandedSetting === 'language' ? 'rgba(255,255,255,0.06)' : 'rgba(255,255,255,0.03)',
+                                  border:
+                                    expandedSetting === 'language'
+                                      ? '1px solid rgba(139,92,246,0.35)'
+                                      : '1px solid rgba(255,255,255,0.06)',
+                                  overflow: 'hidden',
+                                  transition: 'all 0.15s ease',
+                                }}
+                              >
+                                <button
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setExpandedSetting((curr) => (curr === 'language' ? null : 'language'));
+                                  }}
+                                  style={{
+                                    width: '100%',
+                                    padding: '9px 10px',
+                                    background: 'transparent',
+                                    border: 'none',
+                                    color: '#fff',
+                                    cursor: 'pointer',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                  }}
+                                >
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                                    <Globe
+                                      size={16}
+                                      color={expandedSetting === 'language' ? 'var(--accent, #8b5cf6)' : 'rgba(255,255,255,0.7)'}
+                                    />
+                                    <span style={{ fontSize: 13, fontWeight: 600 }}>Audio / Language</span>
+                                  </div>
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                    <span style={{ fontSize: 12, color: 'rgba(255,255,255,0.6)', fontWeight: 500 }}>
+                                      {currentLanguage || (availableLanguages[0] ?? 'English')}
+                                    </span>
+                                    <motion.div
+                                      animate={{ rotate: expandedSetting === 'language' ? 180 : 0 }}
+                                      transition={{ duration: 0.18 }}
+                                    >
+                                      <ChevronDown size={14} color="rgba(255,255,255,0.45)" />
+                                    </motion.div>
+                                  </div>
+                                </button>
+
+                                <AnimatePresence initial={false}>
+                                  {expandedSetting === 'language' && (
+                                    <motion.div
+                                      initial={{ height: 0, opacity: 0 }}
+                                      animate={{ height: 'auto', opacity: 1 }}
+                                      exit={{ height: 0, opacity: 0 }}
+                                      transition={{ duration: 0.2 }}
+                                      style={{ overflow: 'hidden' }}
+                                    >
+                                      <div
+                                        style={{
+                                          padding: '4px 8px 8px 8px',
+                                          borderTop: '1px solid rgba(255,255,255,0.06)',
+                                          display: 'flex',
+                                          flexDirection: 'column',
+                                          gap: 2,
+                                        }}
+                                      >
+                                        {availableLanguages.length > 0 ? (
+                                          availableLanguages.map((lang) => (
+                                            <button
+                                              key={lang}
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                handleSelectLanguage(lang);
+                                                setExpandedSetting(null);
+                                              }}
+                                              style={{
+                                                padding: '7px 8px',
+                                                borderRadius: 6,
+                                                border: 'none',
+                                                background: currentLanguage === lang ? 'rgba(139,92,246,0.2)' : 'transparent',
+                                                color: currentLanguage === lang ? 'var(--accent, #8b5cf6)' : '#fff',
+                                                cursor: 'pointer',
+                                                display: 'flex',
+                                                alignItems: 'center',
+                                                justifyContent: 'space-between',
+                                                fontSize: 12,
+                                                fontWeight: currentLanguage === lang ? 600 : 400,
+                                              }}
+                                            >
+                                              <span>{lang}</span>
+                                              {currentLanguage === lang && <Check size={13} />}
+                                            </button>
+                                          ))
+                                        ) : (
+                                          <div
+                                            style={{
+                                              padding: '7px 8px',
+                                              display: 'flex',
+                                              alignItems: 'center',
+                                              justifyContent: 'space-between',
+                                              color: '#fff',
+                                              fontSize: 12,
+                                            }}
+                                          >
+                                            <span>English (Default)</span>
+                                            <Check size={13} color="var(--accent, #8b5cf6)" />
+                                          </div>
+                                        )}
+                                      </div>
+                                    </motion.div>
+                                  )}
+                                </AnimatePresence>
+                              </div>
+                            )}
 
 
 

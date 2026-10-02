@@ -14,6 +14,11 @@ export const DEFAULT_PROVIDERS = [
     animeIdType: 'mal',
   },
   {
+    id: 'viduki', name: 'Viduki(multi-language)', enabled: true, icon: '🌐',
+    movieUrl: 'https://viduki.net/2/movie/{tmdbId}',
+    tvUrl: 'https://viduki.net/2/tv/{tmdbId}/{season}/{episode}',
+  },
+  {
     id: 'vidlink', name: 'VidLink', enabled: true, icon: '🌍',
     movieUrl: 'https://vidlink.pro/movie/{tmdbId}',
     tvUrl: 'https://vidlink.pro/tv/{tmdbId}/{season}/{episode}',

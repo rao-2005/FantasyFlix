@@ -77,6 +77,14 @@ export const DEFAULT_PROVIDERS: ProviderConfig[] = [
     animeIdType: 'mal',
   },
   {
+    id: 'viduki',
+    name: 'Viduki(multi-language)',
+    enabled: true,
+    icon: '🌐',
+    movieUrl: 'https://viduki.net/2/movie/{tmdbId}',
+    tvUrl: 'https://viduki.net/2/tv/{tmdbId}/{season}/{episode}',
+  },
+  {
     id: 'vidrock',
     name: 'VidRock',
     enabled: true,

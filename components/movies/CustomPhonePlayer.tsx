@@ -62,6 +62,10 @@ export interface CustomPhonePlayerProps {
   targetTimestamp?: number;
   targetMirrorIndex?: number;
   autoPlay?: boolean;
+  // Multi-Language props
+  languages?: Array<{ language: string; url: string; headers?: Record<string, string> }>;
+  selectedLanguage?: string;
+  onLanguageChange?: (language: string) => void;
 }
 
 const PLAYER_HTML = `
@@ -276,14 +280,39 @@ export function CustomPhonePlayer({
   targetTimestamp,
   targetMirrorIndex,
   autoPlay = true,
+  languages,
+  selectedLanguage,
+  onLanguageChange,
 }: CustomPhonePlayerProps) {
   const insets = useSafeAreaInsets();
   const webViewRef = useRef<WebView>(null);
   const isWebViewReadyRef = useRef(false);
 
+  // Multi-Language state
+  const [currentLanguage, setCurrentLanguage] = useState<string>(
+    selectedLanguage ||
+    (languages && languages.find(l => l.language?.toLowerCase() === 'english')?.language) ||
+    (languages && languages[0]?.language) ||
+    ''
+  );
+
+  useEffect(() => {
+    if (selectedLanguage && selectedLanguage !== currentLanguage) {
+      setCurrentLanguage(selectedLanguage);
+    }
+  }, [selectedLanguage]);
+
   // Playback & mirror state
   const [currentMirrorIndex, setCurrentMirrorIndex] = useState(0);
-  const activeStreamUrl = streamUrls[currentMirrorIndex] || streamUrls[0] || '';
+
+  const activeLangStream = React.useMemo(() => {
+    if (languages && languages.length > 0) {
+      return languages.find(l => l.language === currentLanguage) || languages[0];
+    }
+    return null;
+  }, [languages, currentLanguage]);
+
+  const activeStreamUrl = activeLangStream?.url || streamUrls[currentMirrorIndex] || streamUrls[0] || '';
 
   const playerBaseUrl = React.useMemo(() => {
     return resolvePlayerBaseUrl(providerId, activeStreamUrl, embedUrl);
@@ -327,7 +356,38 @@ export function CustomPhonePlayer({
   // Drawers / Bottom Sheets
   const [showSubtitlesSheet, setShowSubtitlesSheet] = useState(false);
   const [showSettingsSheet, setShowSettingsSheet] = useState(false);
-  const [activeSettingsTab, setActiveSettingsTab] = useState<'speed' | 'quality' | 'mirror'>('speed');
+  const [activeSettingsTab, setActiveSettingsTab] = useState<'speed' | 'quality' | 'mirror' | 'language'>('speed');
+
+  const handleSelectLanguage = useCallback((lang: string) => {
+    if (lang === currentLanguage) {
+      setShowSettingsSheet(false);
+      return;
+    }
+    setCurrentLanguage(lang);
+    const target = languages?.find(l => l.language === lang);
+    if (target && target.url) {
+      const savedTime = currentTimeRef.current;
+      webViewRef.current?.injectJavaScript(`
+        (function() {
+          var v = document.getElementById('video');
+          if (window.Hls && window.Hls.isSupported()) {
+            if (window.__hlsInstance) {
+              window.__hlsInstance.loadSource(${JSON.stringify(target.url)});
+              window.__hlsInstance.startLoad(${savedTime});
+            }
+          }
+          if (v) {
+            v.src = ${JSON.stringify(target.url)};
+            v.currentTime = ${savedTime};
+            v.play().catch(function(){});
+          }
+        })();
+        true;
+      `);
+      onLanguageChange?.(lang);
+    }
+    setShowSettingsSheet(false);
+  }, [currentLanguage, languages, onLanguageChange]);
 
   // Stalling detection timer
   const mirrorStallTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -860,6 +920,20 @@ export function CustomPhonePlayer({
               <Text style={styles.pillText}>Mirror {currentMirrorIndex + 1}</Text>
             </TouchableOpacity>
 
+            {/* Language Pill (beside mirror option) */}
+            {languages && languages.length > 0 && (
+              <TouchableOpacity
+                style={[styles.glassPill, { borderColor: 'rgba(255,255,255,0.2)' }]}
+                onPress={() => {
+                  setActiveSettingsTab('language');
+                  setShowSettingsSheet(true);
+                }}
+              >
+                <Ionicons name="globe-outline" size={14} color="#FFF" />
+                <Text style={styles.pillText}>{currentLanguage || 'Language'}</Text>
+              </TouchableOpacity>
+            )}
+
             {/* Settings Gear */}
             <TouchableOpacity
               style={styles.circleBtn}
@@ -1021,6 +1095,22 @@ export function CustomPhonePlayer({
         <View style={styles.sheetContent}>
           {/* Tab Bar */}
           <View style={styles.tabRow}>
+            {languages && languages.length > 0 && (
+              <TouchableOpacity
+                style={[styles.tabBtn, activeSettingsTab === 'language' && styles.activeTabBtn]}
+                onPress={() => setActiveSettingsTab('language')}
+              >
+                <Text
+                  style={[
+                    styles.tabText,
+                    activeSettingsTab === 'language' && { color: accentColor, fontWeight: '700' },
+                  ]}
+                >
+                  Language
+                </Text>
+              </TouchableOpacity>
+            )}
+
             <TouchableOpacity
               style={[styles.tabBtn, activeSettingsTab === 'mirror' && styles.activeTabBtn]}
               onPress={() => setActiveSettingsTab('mirror')}
@@ -1063,6 +1153,28 @@ export function CustomPhonePlayer({
               </Text>
             </TouchableOpacity>
           </View>
+
+          {/* Languages Tab */}
+          {activeSettingsTab === 'language' && languages && (
+            <View style={styles.optionsList}>
+              {languages.map((item, idx) => {
+                const isCur = item.language === currentLanguage;
+                return (
+                  <TouchableOpacity
+                    key={idx}
+                    style={[styles.sheetOption, isCur && { backgroundColor: `${accentColor}20` }]}
+                    onPress={() => handleSelectLanguage(item.language)}
+                  >
+                    <Ionicons name="globe-outline" size={18} color={isCur ? accentColor : '#FFF'} />
+                    <Text style={[styles.sheetOptionText, isCur && { color: accentColor, fontWeight: '700' }]}>
+                      {item.language}
+                    </Text>
+                    {isCur && <Ionicons name="checkmark" size={18} color={accentColor} />}
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          )}
 
           {/* Mirrors Tab */}
           {activeSettingsTab === 'mirror' && (
