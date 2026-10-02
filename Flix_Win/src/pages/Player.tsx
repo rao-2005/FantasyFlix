@@ -758,7 +758,7 @@ export function Player() {
                     }
                   }}
                 >
-                  {p.icon ? `${p.icon} ` : ''}{p.name}
+                  {p.name}
                 </button>
               ))}
             </motion.div>
@@ -909,7 +909,7 @@ export function Player() {
                         gap: 6,
                       }}
                     >
-                      <span>{p.icon || '🎬'}</span> Try {p.name} manually
+                      Try {p.name} manually
                     </button>
                   ))}
               </div>
@@ -1134,7 +1134,7 @@ export function Player() {
                         gap: 6,
                       }}
                     >
-                      <span>{p.icon || '🎬'}</span> Switch to {p.name}
+                      Switch to {p.name}
                     </button>
                   ))}
               </div>
