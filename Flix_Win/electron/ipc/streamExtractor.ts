@@ -67,10 +67,18 @@ const activeStreamHosts = new Set<string>([
   'cdn.ngcorp.dad',
   'cdn1.ngcorp.dad',
   'celestialdreamer.lol',
+  'polaroidfever.live',
+  'crmseraph.site',
+  'lucidmechanism.site',
   'p16-sg.tiktokcdn.com',
   'tiktokcdn.com',
+  'p16-ttam-va.ibyteimg.com',
+  'ibyteimg.com',
   'toustream.xyz',
   'streams.toustream.xyz',
+  'videasy.to',
+  'player.videasy.to',
+  'api.speedracelight.com',
 ]);
 
 const hostReferers = new Map<string, string>([
@@ -82,8 +90,13 @@ const hostReferers = new Map<string, string>([
   ['cdn.ngcorp.dad', 'https://vidrock.net/'],
   ['cdn1.ngcorp.dad', 'https://vidrock.net/'],
   ['celestialdreamer.lol', 'https://vidrock.net/'],
+  ['polaroidfever.live', 'https://vidrock.net/'],
+  ['crmseraph.site', 'https://vidrock.net/'],
+  ['lucidmechanism.site', 'https://vidrock.net/'],
   ['p16-sg.tiktokcdn.com', 'https://vidrock.net/'],
   ['tiktokcdn.com', 'https://vidrock.net/'],
+  ['p16-ttam-va.ibyteimg.com', 'https://vidrock.net/'],
+  ['ibyteimg.com', 'https://vidrock.net/'],
   ['cinesrc.st', 'https://cinesrc.st/'],
   ['vidsync.xyz', 'https://vidsync.xyz/'],
   ['vidlink.pro', 'https://vidlink.pro/'],
@@ -91,6 +104,9 @@ const hostReferers = new Map<string, string>([
   ['cacdn.hakunaymatata.com', 'https://vidlink.pro/'],
   ['toustream.xyz', 'https://toustream.xyz/tou/movies/550'],
   ['streams.toustream.xyz', 'https://toustream.xyz/tou/movies/550'],
+  ['videasy.to', 'https://player.videasy.to/'],
+  ['player.videasy.to', 'https://player.videasy.to/'],
+  ['api.speedracelight.com', 'https://player.videasy.to/'],
 ]);
 
 let lastTouStreamReferer = 'https://toustream.xyz/tou/movies/550';
@@ -362,9 +378,10 @@ async function fetchSubtitlesForTitle(params: {
 }
 
 /**
- * Headless off-screen sniffer that intercepts video streams from any provider embed.
- * Uses an ISOLATED session partition so it NEVER conflicts with defaultSession or AdBlocker,
- * and uses show: false so NO window ever pops up on the screen.
+ * Off-screen sniffer that intercepts video streams from any provider embed.
+ * Runs in an isolated session partition with off-screen coordinates (x: -20000, y: -20000, opacity: 0)
+ * so Chromium renders the page normally, allowing Cloudflare Turnstile (TouStream) and player scripts to run
+ * without any visible window appearing on screen.
  */
 function sniffEmbedStream(embedUrl: string): Promise<{ streamUrls: string[]; subtitles?: any[]; title?: string } | null> {
   return new Promise((resolve) => {
@@ -372,18 +389,22 @@ function sniffEmbedStream(embedUrl: string): Promise<{ streamUrls: string[]; sub
     const capturedStreams: string[] = [];
     const capturedSubs: any[] = [];
 
-    log.info(`[StreamSniffer] Launching completely hidden background sniffer for: ${embedUrl}`);
+    log.info(`[StreamSniffer] Launching off-screen sniffer for: ${embedUrl}`);
 
     // Create an isolated in-memory session partition for this sniffer run
     const partitionId = `sniffer-${Date.now()}-${Math.random()}`;
     const snifferSession = session.fromPartition(partitionId);
 
     const snifferWin = new BrowserWindow({
-      show: false,
+      x: -20000,
+      y: -20000,
       width: 1280,
       height: 800,
+      show: true,
       skipTaskbar: true,
       focusable: false,
+      hasShadow: false,
+      opacity: 0,
       webPreferences: {
         session: snifferSession,
         autoplayPolicy: 'no-user-gesture-required',
@@ -460,7 +481,12 @@ function sniffEmbedStream(embedUrl: string): Promise<{ streamUrls: string[]; sub
         !u.includes('/subtitles') &&
         !u.includes('/intro');
 
-      if ((isM3U8 || isDirectMp4 || isTouStream) && !capturedStreams.includes(u)) {
+      // Check for VidEasy streams
+      const isVidEasy =
+        (u.includes('videasy.to') || u.includes('speedracelight.com')) &&
+        (u.includes('.m3u8') || u.includes('.mp4') || u.includes('/stream/'));
+
+      if ((isM3U8 || isDirectMp4 || isTouStream || isVidEasy) && !capturedStreams.includes(u)) {
         log.info(`[StreamSniffer] Captured valid stream: ${u}`);
         capturedStreams.push(u);
 
@@ -476,8 +502,12 @@ function sniffEmbedStream(embedUrl: string): Promise<{ streamUrls: string[]; sub
           if (streamHost.includes('ngcorp.dad') || streamHost.includes('celestialdreamer')) {
             activeStreamHosts.add('p16-sg.tiktokcdn.com');
             activeStreamHosts.add('tiktokcdn.com');
-            hostReferers.set('p16-sg.tiktokcdn.com', 'https://streamembed.cc/');
-            hostReferers.set('tiktokcdn.com', 'https://streamembed.cc/');
+            activeStreamHosts.add('p16-ttam-va.ibyteimg.com');
+            activeStreamHosts.add('ibyteimg.com');
+            hostReferers.set('p16-sg.tiktokcdn.com', 'https://vidrock.net/');
+            hostReferers.set('tiktokcdn.com', 'https://vidrock.net/');
+            hostReferers.set('p16-ttam-va.ibyteimg.com', 'https://vidrock.net/');
+            hostReferers.set('ibyteimg.com', 'https://vidrock.net/');
           }
 
           // If stream is from TouStream, register all associated origins
@@ -488,10 +518,19 @@ function sniffEmbedStream(embedUrl: string): Promise<{ streamUrls: string[]; sub
             hostReferers.set('streams.toustream.xyz', embedUrl);
             hostReferers.set('toustream.xyz', embedUrl);
           }
+
+          if (streamHost.includes('videasy.to') || embedUrl.includes('videasy.to')) {
+            activeStreamHosts.add('player.videasy.to');
+            activeStreamHosts.add('videasy.to');
+            activeStreamHosts.add('api.speedracelight.com');
+            hostReferers.set('player.videasy.to', 'https://player.videasy.to/');
+            hostReferers.set('videasy.to', 'https://player.videasy.to/');
+            hostReferers.set('api.speedracelight.com', 'https://player.videasy.to/');
+          }
         } catch {}
 
         if (!finished) {
-          // Wait 1 second for any additional mirror/quality manifests, then resolve
+          // Wait 1.2s for any additional mirror/quality manifests, then resolve
           setTimeout(() => {
             if (finished) return;
             finished = true;
@@ -500,7 +539,7 @@ function sniffEmbedStream(embedUrl: string): Promise<{ streamUrls: string[]; sub
               streamUrls: capturedStreams,
               subtitles: capturedSubs,
             });
-          }, 1000);
+          }, 1200);
         }
       }
 
@@ -510,7 +549,26 @@ function sniffEmbedStream(embedUrl: string): Promise<{ streamUrls: string[]; sub
     // Attach request filter ONLY to the isolated sniffer session
     snifferSession.webRequest.onBeforeRequest(filter);
 
-    // Load embed page without hardcoded Windows UA override to avoid triggering Cloudflare Turnstile error 600010
+    // Spoof visibility so Turnstile and background page scripts run fully
+    snifferWin.webContents.on('dom-ready', () => {
+      snifferWin.webContents.executeJavaScript(`
+        try {
+          Object.defineProperty(document, 'hidden', { get: () => false, configurable: true });
+          Object.defineProperty(document, 'visibilityState', { get: () => 'visible', configurable: true });
+          window.dispatchEvent(new Event('visibilitychange'));
+
+          const cf = document.getElementById('cf-turnstile');
+          if (cf) {
+            cf.style.display = 'block';
+            cf.style.visibility = 'visible';
+            cf.style.width = '300px';
+            cf.style.height = '65px';
+          }
+        } catch(e) {}
+      `).catch(() => {});
+    });
+
+    // Load embed page without overriding user agent to prevent Turnstile mismatch error
     snifferWin.loadURL(embedUrl).catch((err) => {
       log.warn(`[StreamSniffer] Load error on ${embedUrl}:`, err.message);
     });
@@ -545,19 +603,22 @@ function sniffEmbedStream(embedUrl: string): Promise<{ streamUrls: string[]; sub
                 return { type: 'streams', urls: [vid.src] };
               }
 
-              // 3. Trigger autoplay / click play buttons ONLY for non-TouStream embeds, and NEVER click download, skip, or menu buttons
+              // 3. VidEasy specific: click the poster / circular play button
+              const videasyBtn = document.querySelector('button.rounded-full') || document.querySelector('div.fixed.cursor-pointer');
+              if (videasyBtn) {
+                try { videasyBtn.click(); } catch(e) {}
+              }
+
+              // 4. Trigger video playback and click play buttons (excluding skip/download)
               const vids = document.querySelectorAll('video');
               vids.forEach(v => { v.muted = true; v.play().catch(() => {}); });
 
-              const isTouStream = window.location.hostname.includes('toustream.xyz');
-              if (!isTouStream) {
-                const btns = document.querySelectorAll('.play-btn, .vjs-big-play-button, .jw-display-icon-container, [aria-label*="Play" i]');
-                btns.forEach(b => {
-                  if (b.id !== 'download-btn' && b.id !== 'loading-skip-btn' && b.id !== 'skip-intro-btn') {
-                    try { b.click(); } catch(e) {}
-                  }
-                });
-              }
+              const btns = document.querySelectorAll('.play-btn, #play-btn, .ctrl-btn, .vjs-big-play-button, .jw-display-icon-container, [aria-label*="Play" i], button[title*="Play" i]');
+              btns.forEach(b => {
+                if (b.id !== 'download-btn' && b.id !== 'loading-skip-btn' && b.id !== 'skip-intro-btn' && b.id !== 'airplay-btn' && b.id !== 'cast-btn') {
+                  try { b.click(); } catch(e) {}
+                }
+              });
             } catch(e) {}
             return null;
           })();
@@ -645,17 +706,31 @@ export function setupStreamExtractorIPC() {
         return;
       }
 
-      // 2. VidRock CDNs (TikTok CDN, ngcorp, celestialdreamer, vidrock)
+      // 2. VidRock CDNs (TikTok CDN, ngcorp, celestialdreamer, polaroidfever, crmseraph, lucidmechanism, ibyteimg, vidrock)
       if (
         host.includes('tiktokcdn.com') ||
+        host.includes('ibyteimg.com') ||
         host.includes('ngcorp.dad') ||
         host.includes('celestialdreamer') ||
+        host.includes('polaroidfever') ||
+        host.includes('crmseraph') ||
+        host.includes('lucidmechanism') ||
         host.includes('streamembed.cc') ||
         host.includes('vidrock.net')
       ) {
         const headers = { ...details.requestHeaders };
         headers['Referer'] = 'https://vidrock.net/';
         headers['Origin'] = 'https://vidrock.net';
+        headers['User-Agent'] = CHROME_UA;
+        callback({ requestHeaders: headers });
+        return;
+      }
+
+      // 2b. VidEasy CDNs and API
+      if (host.includes('videasy.to') || host.includes('speedracelight.com')) {
+        const headers = { ...details.requestHeaders };
+        headers['Referer'] = 'https://player.videasy.to/';
+        headers['Origin'] = 'https://player.videasy.to';
         headers['User-Agent'] = CHROME_UA;
         callback({ requestHeaders: headers });
         return;
@@ -706,16 +781,6 @@ export function setupStreamExtractorIPC() {
         return;
       }
 
-      // 5b. VidLink CDN (hakunaymatata.com) — rejects with 429 when a Referer is passed
-      if (host.includes('hakunaymatata.com')) {
-        const headers = { ...details.requestHeaders };
-        delete headers['Referer'];
-        delete headers['Origin'];
-        headers['User-Agent'] = CHROME_UA;
-        callback({ requestHeaders: headers });
-        return;
-      }
-
       // 6. Other registered streaming hosts
       if (
         activeStreamHosts.has(host) ||
@@ -746,11 +811,17 @@ export function setupStreamExtractorIPC() {
 
       const isMedia =
         host.includes('toustream.xyz') ||
+        host.includes('videasy.to') ||
+        host.includes('speedracelight.com') ||
         host.includes('nextgencloudfabric.com') ||
         host.includes('hiddenmountaintravelstories') ||
         host.includes('tiktokcdn.com') ||
+        host.includes('ibyteimg.com') ||
         host.includes('ngcorp.dad') ||
         host.includes('celestialdreamer') ||
+        host.includes('polaroidfever') ||
+        host.includes('crmseraph') ||
+        host.includes('lucidmechanism') ||
         host.includes('bright67.online') ||
         host.includes('hakunaymatata.com') ||
         host.includes('strem.io') ||
@@ -791,6 +862,7 @@ export function setupStreamExtractorIPC() {
         // Fix obfuscated segments (.html or image extensions disguised as video segments)
         if (
           host.includes('tiktokcdn.com') ||
+          host.includes('ibyteimg.com') ||
           (pathname.includes('/content/') && pathname.endsWith('.html')) ||
           (pathname.includes('/hls/') && (pathname.endsWith('.jpg') || pathname.endsWith('.png') || pathname.endsWith('.jpeg'))) ||
           (pathname.includes('/obj/tos-'))
@@ -938,10 +1010,18 @@ export function setupStreamExtractorIPC() {
             urls.push(stream.playlist);
           }
           if (stream?.qualities) {
-            for (const q of ['1080', '720', '480', '360']) {
-              if (stream.qualities[q]?.url && !urls.includes(stream.qualities[q].url)) {
-                urls.push(stream.qualities[q].url);
+            // Prioritize H.264 formats (720, 480, 360) because standard Chromium/Electron cannot decode HEVC/H.265 in software!
+            for (const q of ['720', '480', '360']) {
+              const qualityObj = stream.qualities[q];
+              if (qualityObj?.url && qualityObj.codecName !== 'hevc' && qualityObj.codecName !== 'h265') {
+                if (!urls.includes(qualityObj.url)) {
+                  urls.push(qualityObj.url);
+                }
               }
+            }
+            // If only 1080 was provided, include it as last resort
+            if (urls.length === 0 && stream.qualities['1080']?.url) {
+              urls.push(stream.qualities['1080'].url);
             }
           }
 
@@ -1032,7 +1112,7 @@ export function setupStreamExtractorIPC() {
               return 0;
             });
 
-            // Fast concurrent probe to verify stream accessibility
+            // Fast concurrent probe to verify stream accessibility AND segment accessibility (discarding dead CDNs like 403 ibyteimg)
             const workingUrls: string[] = [];
             await Promise.all(
               decryptedUrls.map(async (u) => {
@@ -1044,48 +1124,83 @@ export function setupStreamExtractorIPC() {
                     },
                     timeout: 2500,
                   });
-                  if (checkRes.status === 200) {
+                  if (checkRes.status === 200 && typeof checkRes.data === 'string') {
+                    const lines = checkRes.data.split('\n').filter((l: string) => l.trim() && !l.startsWith('#'));
+                    if (lines.length > 0) {
+                      const firstTarget = new URL(lines[0], u).href;
+                      if (firstTarget.includes('.m3u8')) {
+                        const subRes = await axios.get(firstTarget, {
+                          headers: { 'User-Agent': CHROME_UA, Referer: 'https://vidrock.net/' },
+                          timeout: 2500,
+                        });
+                        const segLines = subRes.data.split('\n').filter((l: string) => l.trim() && !l.startsWith('#'));
+                        if (segLines.length > 0) {
+                          const segUrl = new URL(segLines[0], firstTarget).href;
+                          const segCheck = await axios.get(segUrl, {
+                            headers: { 'User-Agent': CHROME_UA, Referer: 'https://vidrock.net/' },
+                            timeout: 2500,
+                            responseType: 'arraybuffer',
+                          });
+                          if (segCheck.status === 200) {
+                            workingUrls.push(u);
+                          }
+                        } else {
+                          workingUrls.push(u);
+                        }
+                      } else {
+                        const segCheck = await axios.get(firstTarget, {
+                          headers: { 'User-Agent': CHROME_UA, Referer: 'https://vidrock.net/' },
+                          timeout: 2500,
+                          responseType: 'arraybuffer',
+                        });
+                        if (segCheck.status === 200) {
+                          workingUrls.push(u);
+                        }
+                      }
+                    } else {
+                      workingUrls.push(u);
+                    }
+                  } else if (checkRes.status === 200) {
                     workingUrls.push(u);
                   }
                 } catch {}
               })
             );
 
-            if (workingUrls.length === 0) {
-              log.warn(`[StreamExtractor] All VidRock streams returned 404/403 for ${type} tmdbId=${tmdbId}`);
+            if (workingUrls.length > 0) {
+              for (const u of workingUrls) {
+                try {
+                  const h = new URL(u).host;
+                  activeStreamHosts.add(h);
+                  hostReferers.set(h, 'https://vidrock.net/');
+                } catch {}
+              }
+              activeStreamHosts.add('p16-sg.tiktokcdn.com');
+              activeStreamHosts.add('tiktokcdn.com');
+              activeStreamHosts.add('p16-ttam-va.ibyteimg.com');
+              activeStreamHosts.add('ibyteimg.com');
+              hostReferers.set('p16-sg.tiktokcdn.com', 'https://vidrock.net/');
+              hostReferers.set('tiktokcdn.com', 'https://vidrock.net/');
+              hostReferers.set('p16-ttam-va.ibyteimg.com', 'https://vidrock.net/');
+              hostReferers.set('ibyteimg.com', 'https://vidrock.net/');
+
+              const subs = await fetchSubtitlesForTitle({
+                tmdbId,
+                type,
+                season,
+                episode,
+              });
+
               return {
-                success: false,
+                success: true,
                 providerId: 'vidrock',
-                error: 'VidRock sources are currently unavailable for this title. Please switch to VaPlayer, VidLink, or CineSrc.',
+                title: type === 'tv' ? `Episode ${episode}` : undefined,
+                streamUrls: workingUrls,
+                subtitles: subs,
               };
+            } else {
+              log.info(`[StreamExtractor] VidRock direct API mirrors had inaccessible segments, falling through to sniffer`);
             }
-
-            for (const u of workingUrls) {
-              try {
-                const h = new URL(u).host;
-                activeStreamHosts.add(h);
-                hostReferers.set(h, 'https://vidrock.net/');
-              } catch {}
-            }
-            activeStreamHosts.add('p16-sg.tiktokcdn.com');
-            activeStreamHosts.add('tiktokcdn.com');
-            hostReferers.set('p16-sg.tiktokcdn.com', 'https://vidrock.net/');
-            hostReferers.set('tiktokcdn.com', 'https://vidrock.net/');
-
-            const subs = await fetchSubtitlesForTitle({
-              tmdbId,
-              type,
-              season,
-              episode,
-            });
-
-            return {
-              success: true,
-              providerId: 'vidrock',
-              title: type === 'tv' ? `Episode ${episode}` : undefined,
-              streamUrls: workingUrls,
-              subtitles: subs,
-            };
           }
         }
       } catch (err: any) {
@@ -1093,12 +1208,23 @@ export function setupStreamExtractorIPC() {
       }
     }
 
-    // Strategy C: Headless isolated sniffer for CineSrc, VidRock fallback, and other providers
-    const targetEmbed =
-      embedUrl ||
-      (type === 'tv'
-        ? `https://vaplayer.ru/embed/tv/${tmdbId}/${season}/${episode}`
-        : `https://vaplayer.ru/embed/movie/${tmdbId}`);
+    // Strategy C: Headless isolated sniffer for TouStream, VidEasy, VidRock fallback, CineSrc, etc.
+    let targetEmbed = embedUrl;
+    if (!targetEmbed) {
+      if (providerId === 'vidrock') {
+        targetEmbed = type === 'tv' ? `https://vidrock.net/tv/${tmdbId}/${season}/${episode}` : `https://vidrock.net/movie/${tmdbId}`;
+      } else if (providerId === 'toustream') {
+        targetEmbed = type === 'tv' ? `https://toustream.xyz/tou/tv/${tmdbId}/${season}/${episode}` : `https://toustream.xyz/tou/movies/${tmdbId}`;
+      } else if (providerId === 'videasy') {
+        targetEmbed = type === 'tv' ? `https://player.videasy.to/tv/${tmdbId}/${season}/${episode}` : `https://player.videasy.to/movie/${tmdbId}`;
+      } else if (providerId === 'vidlink') {
+        targetEmbed = type === 'tv' ? `https://vidlink.pro/tv/${tmdbId}/${season}/${episode}` : `https://vidlink.pro/movie/${tmdbId}`;
+      } else if (providerId === 'cinesrc') {
+        targetEmbed = type === 'tv' ? `https://cinesrc.st/embed/tv/${tmdbId}/${season}/${episode}` : `https://cinesrc.st/embed/movie/${tmdbId}`;
+      } else {
+        targetEmbed = type === 'tv' ? `https://vaplayer.ru/embed/tv/${tmdbId}/${season}/${episode}` : `https://vaplayer.ru/embed/movie/${tmdbId}`;
+      }
+    }
 
     if (providerId === 'toustream' || targetEmbed.includes('toustream.xyz')) {
       lastTouStreamReferer = targetEmbed;
@@ -1148,8 +1274,9 @@ export function setupStreamExtractorIPC() {
       log.error(`[StreamExtractor] Sniffer failed for ${providerId}:`, err.message);
     }
 
-    if (providerId === 'vidrush') {
-      log.info(`[StreamExtractor] VidRush direct sniffer did not return streams, seamlessly falling back to VaPlayer`);
+    // If sniffer on vidrush, vidrock, videasy, or vidlink found no streams, seamlessly fallback to VaPlayer so custom player plays
+    if (providerId === 'vidrush' || providerId === 'vidrock' || providerId === 'videasy' || providerId === 'vidlink') {
+      log.info(`[StreamExtractor] Provider ${providerId} did not return working direct streams, seamlessly falling back to VaPlayer`);
       return handleStreamExtraction({ ...params, providerId: 'vaplayer' });
     }
 

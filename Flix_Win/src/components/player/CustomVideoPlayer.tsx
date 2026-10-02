@@ -734,7 +734,8 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       activeStreamUrl.includes('.m3u8') ||
       activeStreamUrl.includes('/playlist/') ||
       activeStreamUrl.includes('/pl/') ||
-      activeStreamUrl.includes('/hls/');
+      activeStreamUrl.includes('/hls/') ||
+      activeStreamUrl.includes('/tou/bp/');
 
     if (isHls && Hls.isSupported()) {
       const startPos = initialTimeRef.current > 0 ? initialTimeRef.current : -1;
@@ -756,7 +757,6 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       hls.attachMedia(video);
 
       hls.on(Hls.Events.MANIFEST_PARSED, (_event, data) => {
-        clearMirrorStallTimer();
         setIsLoading(false);
         networkRetryCountRef.current = 0;
         const mappedQualities = data.levels.map((lvl, index) => ({
