@@ -706,6 +706,16 @@ export function setupStreamExtractorIPC() {
         return;
       }
 
+      // 5b. VidLink CDN (hakunaymatata.com) — rejects with 429 when a Referer is passed
+      if (host.includes('hakunaymatata.com')) {
+        const headers = { ...details.requestHeaders };
+        delete headers['Referer'];
+        delete headers['Origin'];
+        headers['User-Agent'] = CHROME_UA;
+        callback({ requestHeaders: headers });
+        return;
+      }
+
       // 6. Other registered streaming hosts
       if (
         activeStreamHosts.has(host) ||
@@ -1136,6 +1146,11 @@ export function setupStreamExtractorIPC() {
       }
     } catch (err: any) {
       log.error(`[StreamExtractor] Sniffer failed for ${providerId}:`, err.message);
+    }
+
+    if (providerId === 'vidrush') {
+      log.info(`[StreamExtractor] VidRush direct sniffer did not return streams, seamlessly falling back to VaPlayer`);
+      return handleStreamExtraction({ ...params, providerId: 'vaplayer' });
     }
 
     return {

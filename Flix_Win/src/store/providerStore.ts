@@ -40,38 +40,9 @@ export const useProviderStore = create<ProviderState>((set, get) => ({
         // Seed default providers via REST
         debugLog('[ProviderStore] No config found, seeding defaults...');
         const seedData = {
-          version: 1,
+          version: 3,
           lastUpdated: new Date().toISOString(),
-          providers: [
-            {
-              id: "vaplayer",
-              name: "VaPlayer",
-              enabled: true,
-              movieUrl: "https://vaplayer.ru/embed/movie/{tmdbId}",
-              tvUrl: "https://vaplayer.ru/embed/tv/{tmdbId}/{season}/{episode}"
-            },
-            {
-              id: "vidrock",
-              name: "VidRock",
-              enabled: true,
-              movieUrl: "https://vidrock.net/movie/{tmdbId}",
-              tvUrl: "https://vidrock.net/tv/{tmdbId}/{season}/{episode}"
-            },
-            {
-              id: "cinesrc",
-              name: "Cinesrc",
-              enabled: true,
-              movieUrl: "https://cinesrc.st/embed/movie/{tmdbId}",
-              tvUrl: "https://cinesrc.st/embed/tv/{tmdbId}?s={season}&e={episode}"
-            },
-            {
-              id: "vidsync",
-              name: "VidSync",
-              enabled: true,
-              movieUrl: "https://vidsync.xyz/embed/movie/{tmdbId}?autoPlay=true",
-              tvUrl: "https://vidsync.xyz/embed/tv/{tmdbId}/{season}/{episode}?autoPlay=true&autoNext=true"
-            }
-          ]
+          providers: DEFAULT_PROVIDERS
         };
         await setDocument('config', 'providers', seedData);
         set({ isLoading: false });
