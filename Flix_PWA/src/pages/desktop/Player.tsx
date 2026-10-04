@@ -140,6 +140,12 @@ export function Player() {
       selectProvider(wpStore.server);
     }
 
+    // Language change
+    if (wpStore.language && wpStore.language !== selectedProviderId) {
+      // PWA uses iframe players — language is provider-level, log only
+      console.info(`[WatchParty PWA] Host language: ${wpStore.language}`);
+    }
+
     // Seek detection: remote timestamp jumped much more than wall-clock elapsed
     const prevTs = prevRemoteTimestampRef.current;
     const prevAt = prevRemoteUpdatedAtRef.current;
@@ -186,13 +192,11 @@ export function Player() {
             if (player_progress !== undefined) progressRef.current = player_progress;
             const wp = wpStoreRef.current;
             if (wpActiveRef.current && wp.isHost) {
-              if (!wp.isPlaying || Math.abs(wp.timestamp - (player_progress ?? 0)) > 5) {
-                wp.updateRoomState({ timestamp: player_progress ?? progressRef.current, isPlaying: true });
-              }
+              wp.updateRoomState({ timestamp: player_progress ?? progressRef.current, isPlaying: true });
             }
           } else if (player_status === 'paused' || player_status === 'idle') {
             const wp = wpStoreRef.current;
-            if (wpActiveRef.current && wp.isHost && wp.isPlaying) {
+            if (wpActiveRef.current && wp.isHost) {
               wp.updateRoomState({ timestamp: player_progress || progressRef.current, isPlaying: false });
             }
           }
@@ -201,13 +205,11 @@ export function Player() {
             if (currentTime !== undefined) progressRef.current = currentTime;
             const wp = wpStoreRef.current;
             if (wpActiveRef.current && wp.isHost) {
-              if (!wp.isPlaying || Math.abs(wp.timestamp - (currentTime ?? 0)) > 5) {
-                wp.updateRoomState({ timestamp: currentTime ?? progressRef.current, isPlaying: true });
-              }
+              wp.updateRoomState({ timestamp: currentTime ?? progressRef.current, isPlaying: true });
             }
           } else if (ev === 'pause') {
             const wp = wpStoreRef.current;
-            if (wpActiveRef.current && wp.isHost && wp.isPlaying) {
+            if (wpActiveRef.current && wp.isHost) {
               wp.updateRoomState({ timestamp: currentTime || progressRef.current, isPlaying: false });
             }
           }

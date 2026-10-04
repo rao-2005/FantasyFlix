@@ -18,9 +18,10 @@ interface WatchPartyState {
   server: string | null;
   timestamp: number;
   isPlaying: boolean;
+  language: string | null;
   lastUpdatedAt: number;
   notification: WatchPartyNotification | null;
-  
+
   createRoom: (initialState: Partial<WatchPartyState>) => Promise<string>;
   joinRoom: (roomId: string) => Promise<boolean>;
   leaveRoom: () => void;
@@ -52,6 +53,7 @@ export const useWatchPartyStore = create<WatchPartyState>((set, get) => {
       server: null,
       timestamp: 0,
       isPlaying: false,
+      language: null,
       lastUpdatedAt: 0,
     });
   };
@@ -103,6 +105,7 @@ export const useWatchPartyStore = create<WatchPartyState>((set, get) => {
             server: data.server,
             timestamp: data.timestamp,
             isPlaying: data.isPlaying,
+            language: data.language ?? null,
             lastUpdatedAt: data.lastUpdatedAt,
           });
         }
@@ -122,6 +125,7 @@ export const useWatchPartyStore = create<WatchPartyState>((set, get) => {
     server: null,
     timestamp: 0,
     isPlaying: false,
+    language: null,
     lastUpdatedAt: 0,
     notification: null,
 
@@ -138,6 +142,7 @@ export const useWatchPartyStore = create<WatchPartyState>((set, get) => {
         server: initialState.server ?? null,
         timestamp: initialState.timestamp ?? 0,
         isPlaying: initialState.isPlaying ?? false,
+        language: initialState.language ?? null,
         lastUpdatedAt: Date.now(),
         hostActive: true,
       };

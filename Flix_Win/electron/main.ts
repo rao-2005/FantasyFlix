@@ -169,9 +169,15 @@ function createWindow() {
   // ─── Deferred heavy tasks (don't block startup) ────────────────────────
   // Wait 2 seconds after window shows, then init adblocker
   setTimeout(() => {
-    // Ad-blocking at network level
+    // Ad-blocking at network level.
+    // YouTube domains are whitelisted so the player config and video
+    // segments are never blocked (which would cause Error 153 / blank player).
     ElectronBlocker.fromPrebuiltAdsAndTracking(fetch).then((blocker) => {
       blocker.enableBlockingInSession(session.defaultSession)
+      session.defaultSession.webRequest.onBeforeRequest(
+        { urls: ['*://*.youtube.com/*', '*://*.youtube-nocookie.com/*', '*://*.ytimg.com/*', '*://*.googlevideo.com/*'] },
+        (_details, callback) => callback({ cancel: false })
+      )
     }).catch((err) => {
       log.error('Failed to initialize adblocker', err)
     })
@@ -299,6 +305,21 @@ app.whenReady().then(() => {
       log.warn('[Main] Failed to set dock icon:', err)
     }
   }
+
+  // ─── YouTube embed fix (Error 153) ───────────────────────────────────────
+  // In production, the app loads from file:// which YouTube rejects as an
+  // invalid embed origin, causing Error 153. We intercept all requests to
+  // YouTube / youtube-nocookie and inject a valid Referer + Origin so the
+  // player config endpoint accepts the embed.
+  session.defaultSession.webRequest.onBeforeSendHeaders(
+    { urls: ['*://*.youtube.com/*', '*://*.youtube-nocookie.com/*', '*://*.ytimg.com/*', '*://*.googlevideo.com/*'] },
+    (details, callback) => {
+      const headers = { ...details.requestHeaders }
+      headers['Referer'] = 'https://www.youtube.com/'
+      headers['Origin'] = 'https://www.youtube.com'
+      callback({ requestHeaders: headers })
+    }
+  )
 
   // Register updater IPC BEFORE creating the window so the renderer never
   // calls an unregistered channel.

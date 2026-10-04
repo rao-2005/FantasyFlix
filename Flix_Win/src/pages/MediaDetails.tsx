@@ -971,7 +971,7 @@ export function MediaDetails() {
               {/* Video Player (16:9) */}
               <div style={{ position: 'relative', width: '100%', paddingTop: '56.25%', background: '#000' }}>
                 <iframe
-                  src={`https://www.youtube-nocookie.com/embed/${activeTrailer.key}?autoplay=1&rel=0&modestbranding=1`}
+                  src={`https://www.youtube-nocookie.com/embed/${activeTrailer.key}?autoplay=1&rel=0&modestbranding=1&origin=https://www.youtube.com`}
                   title={activeTrailer.name || 'Trailer'}
                   style={{
                     position: 'absolute',

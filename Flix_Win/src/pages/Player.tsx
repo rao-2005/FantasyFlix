@@ -302,6 +302,10 @@ export function Player() {
     if (id) {
       useHistoryStore.getState().updateItem(String(id), { selectedLanguage: lang });
     }
+    // Broadcast language change to all watch party guests
+    if (wpStoreRef.current.roomId && wpStoreRef.current.isHost) {
+      wpStoreRef.current.updateRoomState({ language: lang });
+    }
   }, [id]);
 
   // Auto-failover across servers and mirrors
@@ -539,6 +543,12 @@ export function Player() {
       console.info(`[WatchParty] Host switched server to ${wpStore.server} -> guest following`);
       selectProvider(wpStore.server);
     }
+
+    // Language change
+    if (wpStore.language && wpStore.language !== selectedLanguageRef.current) {
+      console.info(`[WatchParty] Host switched language to ${wpStore.language} -> guest following`);
+      handleLanguageChange(wpStore.language);
+    }
   }, [
     isWPActive,
     wpStore.isHost,
@@ -547,6 +557,7 @@ export function Player() {
     wpStore.season,
     wpStore.episode,
     wpStore.server,
+    wpStore.language,
     id,
     mediaType,
     season,
@@ -554,6 +565,7 @@ export function Player() {
     selectedProviderId,
     navigate,
     selectProvider,
+    handleLanguageChange,
   ]);
 
   // Fetch show metadata to know how many seasons/episodes exist

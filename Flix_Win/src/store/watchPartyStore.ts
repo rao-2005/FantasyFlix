@@ -19,9 +19,10 @@ interface WatchPartyState {
   mirror: number;
   timestamp: number;
   isPlaying: boolean;
+  language: string | null;
   lastUpdatedAt: number;
   notification: WatchPartyNotification | null;
-  
+
   createRoom: (initialState: Partial<WatchPartyState>) => Promise<string>;
   joinRoom: (roomId: string) => Promise<boolean>;
   leaveRoom: () => void;
@@ -54,6 +55,7 @@ export const useWatchPartyStore = create<WatchPartyState>((set, get) => {
       mirror: 0,
       timestamp: 0,
       isPlaying: false,
+      language: null,
       lastUpdatedAt: 0,
     });
   };
@@ -110,6 +112,7 @@ export const useWatchPartyStore = create<WatchPartyState>((set, get) => {
           mirror: data.mirror ?? 0,
           timestamp: data.timestamp ?? 0,
           isPlaying: data.isPlaying ?? false,
+          language: data.language ?? null,
           lastUpdatedAt: data.lastUpdatedAt ?? Date.now(),
         });
       } catch (e) {
@@ -129,6 +132,7 @@ export const useWatchPartyStore = create<WatchPartyState>((set, get) => {
     mirror: 0,
     timestamp: 0,
     isPlaying: false,
+    language: null,
     lastUpdatedAt: 0,
     notification: null,
 
@@ -146,6 +150,7 @@ export const useWatchPartyStore = create<WatchPartyState>((set, get) => {
         mirror: initialState.mirror ?? 0,
         timestamp: initialState.timestamp ?? 0,
         isPlaying: initialState.isPlaying ?? false,
+        language: initialState.language ?? null,
         lastUpdatedAt: Date.now(),
         hostActive: true,
       };
@@ -202,17 +207,11 @@ export const useWatchPartyStore = create<WatchPartyState>((set, get) => {
       const { roomId, isHost } = get();
       if (!roomId || !isHost) return;
 
-      set((current) => {
-        let changed = false;
-        for (const [k, v] of Object.entries(updates)) {
-          if ((current as any)[k] !== v) {
-            changed = true;
-            break;
-          }
-        }
-        return changed ? { ...current, ...updates } : current;
-      });
+      // Always update local state
+      set((current) => ({ ...current, ...updates }));
 
+      // Always write to Firestore — skipping the equality check so rapid
+      // pause → resume sequences (and language changes) always reach guests.
       await mergeDocument('watchParties', roomId, {
         ...updates,
         lastUpdatedAt: Date.now()
