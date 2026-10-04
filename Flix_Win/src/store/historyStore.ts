@@ -89,7 +89,7 @@ export const useHistoryStore = create<HistoryState>()(
       },
 
       getHistoryItem: (id) => {
-        return get().history.find(h => String(h.id) === String(id));
+        return (get().history || []).find(h => String(h.id) === String(id));
       },
 
       clearHistory: () => set({ history: [] }),

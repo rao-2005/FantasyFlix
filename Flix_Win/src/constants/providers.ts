@@ -150,6 +150,7 @@ export function buildEmbedUrl(
     episode?: number;
   }
 ): string {
+  if (!template) return '';
   let url = template
     .replace('{tmdbId}',    String(ctx.tmdbId))
     .replace('{imdbId}',    ctx.imdbId ?? String(ctx.tmdbId))

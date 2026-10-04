@@ -14,6 +14,7 @@ import { UpdatePrompt } from './components/ui/UpdatePrompt';
 import { FirstTimeDisclaimerModal } from './components/ui/FirstTimeDisclaimerModal';
 import { WatchPartyModal } from './components/ui/WatchPartyModal';
 import { LinkDevicesModal } from './components/ui/LinkDevicesModal';
+import { ErrorBoundary } from './components/ui/ErrorBoundary';
 import { useUpdateStore } from './store/updateStore';
 import { useModalStore } from './store/modalStore';
 import appLogo from './assets/app-logo.png';
@@ -176,19 +177,21 @@ function Layout() {
             transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
             style={{ width: '100%', height: '100%' }}
           >
-            <Routes location={location}>
-              <Route path="/" element={<HomePage />} />
-              <Route path="/search" element={<SearchPage />} />
-              <Route path="/favourites" element={<FavoritesPage />} />
-              <Route path="/movie/:id" element={<MediaDetails />} />
-              <Route path="/media/:type/:id" element={<MediaDetails />} />
-              <Route path="/play/:type/:id" element={<Player />} />
-              <Route path="/play/:id" element={<Player />} />
-              <Route path="/watchparty" element={<WatchPartyRedirect />} />
-              <Route path="/link-devices" element={<LinkDevicesRedirect />} />
-              <Route path="/history" element={<HistoryPage />} />
-              <Route path="/settings" element={<SettingsPage />} />
-            </Routes>
+            <ErrorBoundary>
+              <Routes location={location}>
+                <Route path="/" element={<HomePage />} />
+                <Route path="/search" element={<SearchPage />} />
+                <Route path="/favourites" element={<FavoritesPage />} />
+                <Route path="/movie/:id" element={<MediaDetails />} />
+                <Route path="/media/:type/:id" element={<MediaDetails />} />
+                <Route path="/play/:type/:id" element={<Player />} />
+                <Route path="/play/:id" element={<Player />} />
+                <Route path="/watchparty" element={<WatchPartyRedirect />} />
+                <Route path="/link-devices" element={<LinkDevicesRedirect />} />
+                <Route path="/history" element={<HistoryPage />} />
+                <Route path="/settings" element={<SettingsPage />} />
+              </Routes>
+            </ErrorBoundary>
           </motion.div>
         </AnimatePresence>
       </main>

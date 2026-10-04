@@ -150,6 +150,17 @@ function createWindow() {
     log.error(`[FantasyFlix] did-fail-load: ${code} ${desc} ${url}`)
   })
 
+  // Forward renderer console errors to main log
+  win.webContents.on('console-message', (_event, level, message, line, sourceId) => {
+    if (level >= 2) {
+      log.warn(`[Renderer] [L${level}] ${message} (${sourceId}:${line})`)
+    }
+  })
+
+  win.webContents.on('render-process-gone', (_event, details) => {
+    log.error(`[Renderer] Render process gone: reason=${details.reason} exitCode=${details.exitCode}`)
+  })
+
   // Prevent any new windows (popups / click ads) from opening
   win.webContents.setWindowOpenHandler(() => {
     return { action: 'deny' }

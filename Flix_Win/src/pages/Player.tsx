@@ -1,6 +1,6 @@
 import { AnimatePresence, motion } from 'framer-motion';
 import { ArrowLeft, ChevronDown, MonitorSmartphone, Server, SkipForward, Tv2, Users, LogOut, Loader2, AlertTriangle, RefreshCw } from 'lucide-react';
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import { useNavigate, useParams, useSearchParams, useLocation } from 'react-router-dom';
 import { fetchMovieDetails } from '../api/tmdb';
 import { buildEmbedUrl } from '../constants/providers';
@@ -61,6 +61,8 @@ export function Player() {
     providerId?: string;
     mirror?: number;
     progress?: number;
+    selectedLanguage?: string;
+    language?: string;
   } | undefined;
   const { providers, selectedProviderId, selectProvider, init } = useProviderStore();
 
@@ -121,11 +123,13 @@ export function Player() {
 
   // Immediate provider lookup (resolves requested server on render 1)
   const requestedProviderKey = resumeProviderId || resumeProvider;
-  const provider = providers.find(p => p.id === selectedProviderId) ||
-    (requestedProviderKey
+  const reqLower = requestedProviderKey ? String(requestedProviderKey).toLowerCase() : '';
+  const provider =
+    providers.find(p => p.id === selectedProviderId) ||
+    (reqLower
       ? providers.find(
-          p => p.id.toLowerCase() === requestedProviderKey.toLowerCase() ||
-               p.name.toLowerCase() === requestedProviderKey.toLowerCase()
+          p => (p.id && p.id.toLowerCase() === reqLower) ||
+               (p.name && p.name.toLowerCase() === reqLower)
         )
       : undefined) ||
     providers[0];
@@ -224,9 +228,10 @@ export function Player() {
     if (providers.length === 0) return;
     const targetKey = resumeProviderId || resumeProvider;
     if (targetKey) {
+      const targetLower = String(targetKey).toLowerCase();
       const match = providers.find(
-        p => p.id.toLowerCase() === targetKey.toLowerCase() ||
-             p.name.toLowerCase() === targetKey.toLowerCase()
+        p => (p.id && p.id.toLowerCase() === targetLower) ||
+             (p.name && p.name.toLowerCase() === targetLower)
       );
       if (match) {
         if (selectedProviderId !== match.id) {
@@ -397,8 +402,9 @@ export function Player() {
 
         let chosenLang = '';
         if (preferredLang && extractedLangs.length > 0) {
+          const prefLower = String(preferredLang).trim().toLowerCase();
           const match = extractedLangs.find(
-            (l: any) => l.language && l.language.trim().toLowerCase() === preferredLang.trim().toLowerCase()
+            (l: any) => l && l.language && String(l.language).trim().toLowerCase() === prefLower
           );
           if (match) {
             chosenLang = match.language;
@@ -406,7 +412,7 @@ export function Player() {
         }
 
         if (!chosenLang) {
-          chosenLang = preferredLang || res.selectedLanguage || extractedLangs[0]?.language || '';
+          chosenLang = (preferredLang ? String(preferredLang) : '') || res.selectedLanguage || extractedLangs[0]?.language || '';
         }
 
         setSelectedLanguage(chosenLang);

@@ -226,16 +226,17 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
 
   useEffect(() => {
     if (selectedLanguage) {
+      const selLower = String(selectedLanguage).toLowerCase();
       const match = availableLanguages.find(
-        (l) => l.toLowerCase() === selectedLanguage.toLowerCase()
+        (l) => l && l.toLowerCase() === selLower
       );
       setCurrentLanguage(match || selectedLanguage);
     } else if (availableLanguages.length > 0) {
       setCurrentLanguage((curr) => {
-        if (curr && availableLanguages.some((l) => l.toLowerCase() === curr.toLowerCase())) {
+        if (curr && availableLanguages.some((l) => l && l.toLowerCase() === curr.toLowerCase())) {
           return curr;
         }
-        return availableLanguages.find((l) => l.toLowerCase() === 'english') || availableLanguages[0];
+        return availableLanguages.find((l) => l && l.toLowerCase() === 'english') || availableLanguages[0];
       });
     }
   }, [selectedLanguage, availableLanguages]);
@@ -243,10 +244,11 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   // Keep Hls.js audioTrack in sync with currentLanguage
   useEffect(() => {
     if (!currentLanguage || !hlsRef.current || !hlsRef.current.audioTracks) return;
+    const curLower = (currentLanguage || '').toLowerCase();
     const tracks = hlsRef.current.audioTracks;
     const trackIdx = tracks.findIndex(
-      (t) => (t.name || '').toLowerCase() === currentLanguage.toLowerCase() ||
-             (t.lang || '').toLowerCase() === currentLanguage.toLowerCase()
+      (t) => (t.name || '').toLowerCase() === curLower ||
+             (t.lang || '').toLowerCase() === curLower
     );
     if (trackIdx !== -1 && hlsRef.current.audioTrack !== trackIdx) {
       hlsRef.current.audioTrack = trackIdx;
@@ -255,8 +257,9 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
 
   const streamsForCurrentLang = useMemo(() => {
     if (!languages || languages.length === 0) return streamUrls;
+    const curLower = (currentLanguage || '').toLowerCase();
     const matched = languages.filter(
-      (l) => l.language.toLowerCase() === currentLanguage.toLowerCase()
+      (l) => l && l.language && l.language.toLowerCase() === curLower
     );
     if (matched.length > 0) {
       return matched.map((l) => l.url);
