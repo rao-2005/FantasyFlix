@@ -51,6 +51,13 @@ export function ContinuityBanner() {
     if (playback.providerIndex !== undefined) {
       params.set('providerIndex', String(playback.providerIndex));
     }
+    if (playback.mirror !== undefined && playback.mirror >= 0) {
+      params.set('mirror', String(playback.mirror));
+    }
+    if (playback.language) {
+      params.set('lang', playback.language);
+      params.set('language', playback.language);
+    }
 
     navigate(`/play/${playback.mediaType}/${playback.tmdbId}?${params.toString()}`);
   }, [takeOverPlayback, navigate]);

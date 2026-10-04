@@ -40,52 +40,9 @@ export const useProviderStore = create<ProviderState>((set, get) => ({
         // Seed default providers via REST
         debugLog('[ProviderStore] No config found, seeding defaults...');
         const seedData = {
-          version: 1,
+          version: 7,
           lastUpdated: new Date().toISOString(),
-          providers: [
-            {
-              id: "vaplayer",
-              name: "VaPlayer",
-              enabled: true,
-              movieUrl: "https://vaplayer.ru/embed/movie/{tmdbId}",
-              tvUrl: "https://vaplayer.ru/embed/tv/{tmdbId}/{season}/{episode}"
-            },
-            {
-              id: "viduki",
-              name: "Viduki(multi-language)",
-              enabled: true,
-              movieUrl: "https://viduki.net/2/movie/{tmdbId}",
-              tvUrl: "https://viduki.net/2/tv/{tmdbId}/{season}/{episode}"
-            },
-            {
-              id: "filmu",
-              name: "FilmU(multi-language)",
-              enabled: true,
-              movieUrl: "https://embed.filmu.in/movie/{tmdbId}",
-              tvUrl: "https://embed.filmu.in/tv/{tmdbId}/{season}/{episode}"
-            },
-            {
-              id: "vidrock",
-              name: "VidRock",
-              enabled: true,
-              movieUrl: "https://vidrock.net/movie/{tmdbId}",
-              tvUrl: "https://vidrock.net/tv/{tmdbId}/{season}/{episode}"
-            },
-            {
-              id: "cinesrc",
-              name: "Cinesrc",
-              enabled: true,
-              movieUrl: "https://cinesrc.st/embed/movie/{tmdbId}",
-              tvUrl: "https://cinesrc.st/embed/tv/{tmdbId}?s={season}&e={episode}"
-            },
-            {
-              id: "vidsync",
-              name: "VidSync",
-              enabled: true,
-              movieUrl: "https://vidsync.xyz/embed/movie/{tmdbId}?autoPlay=true",
-              tvUrl: "https://vidsync.xyz/embed/tv/{tmdbId}/{season}/{episode}?autoPlay=true&autoNext=true"
-            }
-          ]
+          providers: DEFAULT_PROVIDERS
         };
         await setDocument('config', 'providers', seedData);
         set({ isLoading: false });
@@ -102,7 +59,9 @@ export const useProviderStore = create<ProviderState>((set, get) => ({
         providerMap.set(p.id, p);
       }
       for (const p of remoteProviders) {
-        providerMap.set(p.id, { ...providerMap.get(p.id), ...p });
+        if (providerMap.has(p.id)) {
+          providerMap.set(p.id, { ...providerMap.get(p.id), ...p });
+        }
       }
       const providers = Array.from(providerMap.values());
 
@@ -140,7 +99,9 @@ export const useProviderStore = create<ProviderState>((set, get) => ({
           providerMap.set(p.id, p);
         }
         for (const p of remoteProviders) {
-          providerMap.set(p.id, { ...providerMap.get(p.id), ...p });
+          if (providerMap.has(p.id)) {
+            providerMap.set(p.id, { ...providerMap.get(p.id), ...p });
+          }
         }
         const providers = Array.from(providerMap.values());
 

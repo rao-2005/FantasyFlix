@@ -70,33 +70,41 @@ export const DEFAULT_PROVIDERS: ProviderConfig[] = [
     id: 'vaplayer',
     name: 'VaPlayer',
     enabled: true,
-    icon: '🎬',
     movieUrl: 'https://vaplayer.ru/embed/movie/{tmdbId}',
     tvUrl: 'https://vaplayer.ru/embed/tv/{tmdbId}/{season}/{episode}',
-    animeUrl: 'https://vaplayer.ru/embed/anime/{malId}/{season}/{episode}',
-    animeIdType: 'mal',
   },
   {
     id: 'viduki',
     name: 'Viduki(multi-language)',
     enabled: true,
-    icon: '🌐',
-    movieUrl: 'https://viduki.net/2/movie/{tmdbId}',
-    tvUrl: 'https://viduki.net/2/tv/{tmdbId}/{season}/{episode}',
+    movieUrl: 'https://www.viduki.net/2/movie/{tmdbId}',
+    tvUrl: 'https://www.viduki.net/2/tv/{tmdbId}/{season}/{episode}',
   },
   {
     id: 'filmu',
     name: 'FilmU(multi-language)',
     enabled: true,
-    icon: '🎬',
     movieUrl: 'https://embed.filmu.in/movie/{tmdbId}',
     tvUrl: 'https://embed.filmu.in/tv/{tmdbId}/{season}/{episode}',
+  },
+  {
+    id: 'cinesrc',
+    name: 'CineSrc',
+    enabled: true,
+    movieUrl: 'https://cinesrc.st/embed/movie/{tmdbId}',
+    tvUrl: 'https://cinesrc.st/embed/tv/{tmdbId}?s={season}&e={episode}',
+  },
+  {
+    id: 'vidplus',
+    name: 'VidPlus',
+    enabled: true,
+    movieUrl: 'https://player.vidplus.to/embed/movie/{tmdbId}',
+    tvUrl: 'https://player.vidplus.to/embed/tv/{tmdbId}/{season}/{episode}',
   },
   {
     id: 'vidrock',
     name: 'VidRock',
     enabled: true,
-    icon: '⚡',
     movieUrl: 'https://vidrock.net/movie/{tmdbId}',
     tvUrl: 'https://vidrock.net/tv/{tmdbId}/{season}/{episode}',
   },
@@ -104,55 +112,29 @@ export const DEFAULT_PROVIDERS: ProviderConfig[] = [
     id: 'toustream',
     name: 'TouStream',
     enabled: true,
-    icon: '🔥',
     movieUrl: 'https://toustream.xyz/tou/movies/{tmdbId}',
     tvUrl: 'https://toustream.xyz/tou/tv/{tmdbId}/{season}/{episode}',
   },
   {
-    id: 'cinesrc',
-    name: 'CineSrc',
+    id: 'videasy',
+    name: 'VidEasy',
     enabled: true,
-    icon: '🍿',
-    movieUrl: 'https://cinesrc.st/embed/movie/{tmdbId}',
-    tvUrl: 'https://cinesrc.st/embed/tv/{tmdbId}?s={season}&e={episode}',
+    movieUrl: 'https://player.videasy.net/movie/{tmdbId}',
+    tvUrl: 'https://player.videasy.net/tv/{tmdbId}/{season}/{episode}',
   },
   {
-    id: 'vidsync',
-    name: 'VidSync',
+    id: 'vidlink',
+    name: 'VidLink',
     enabled: true,
-    icon: '📡',
+    movieUrl: 'https://vidlink.pro/movie/{tmdbId}',
+    tvUrl: 'https://vidlink.pro/tv/{tmdbId}/{season}/{episode}',
+  },
+  {
+    id: 'vidrush',
+    name: 'VidRush',
+    enabled: true,
     movieUrl: 'https://vidsync.xyz/embed/movie/{tmdbId}?autoPlay=true',
     tvUrl: 'https://vidsync.xyz/embed/tv/{tmdbId}/{season}/{episode}?autoPlay=true&autoNext=true',
-  },
-  {
-    id: 'vidnest',
-    name: 'VidNest',
-    enabled: true,
-    icon: '🌐',
-    movieUrl: 'https://vidnest.fun/movie/{tmdbId}',
-    tvUrl: 'https://vidnest.fun/tv/{tmdbId}/{season}/{episode}',
-    animeUrl: 'https://vidnest.fun/anime/{malId}/{season}/{episode}',
-    animeIdType: 'mal',
-  },
-  {
-    id: 'vidplus',
-    name: 'VidPlus',
-    enabled: true,
-    icon: '✨',
-    movieUrl: 'https://player.vidplus.to/embed/movie/{tmdbId}',
-    tvUrl: 'https://player.vidplus.to/embed/tv/{tmdbId}/{season}/{episode}',
-    animeUrl: 'https://player.vidplus.to/embed/anime/{anilistId}/{season}/{episode}',
-    animeIdType: 'anilist',
-  },
-  {
-    id: 'primesrc',
-    name: 'PrimeSrc',
-    enabled: true,
-    icon: '💎',
-    movieUrl: 'https://primesrc.me/embed/movie?tmdb={tmdbId}',
-    tvUrl: 'https://primesrc.me/embed/tv?tmdb={tmdbId}&season={season}&episode={episode}',
-    animeUrl: 'https://primesrc.me/embed/anime?mal={malId}&season={season}&episode={episode}',
-    animeIdType: 'mal',
   },
 ];
 
@@ -168,11 +150,18 @@ export function buildEmbedUrl(
     episode?: number;
   }
 ): string {
-  return template
+  let url = template
     .replace('{tmdbId}',    String(ctx.tmdbId))
     .replace('{imdbId}',    ctx.imdbId ?? String(ctx.tmdbId))
     .replace('{malId}',     ctx.malId     != null ? String(ctx.malId)     : String(ctx.tmdbId))
     .replace('{anilistId}', ctx.anilistId != null ? String(ctx.anilistId) : String(ctx.tmdbId))
     .replace('{season}',    String(ctx.season  ?? 1))
     .replace('{episode}',   String(ctx.episode ?? 1));
+
+  // Handle known domain migrations
+  if (url.includes('player.videasy.net')) {
+    url = url.replace('player.videasy.net', 'player.videasy.to');
+  }
+
+  return url;
 }

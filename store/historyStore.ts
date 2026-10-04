@@ -19,6 +19,8 @@ export interface HistoryItem {
   // player state:
   selectedProvider?: string;   // e.g. "VidSrc", "SuperEmbed" etc — exact provider name
   selectedProviderIndex?: number; // index in provider list as backup
+  selectedMirror?: number;
+  selectedLanguage?: string;
 }
 
 interface HistoryState {
@@ -55,6 +57,8 @@ export const useHistoryStore = create<HistoryState>()(
 
             selectedProvider: item.selectedProvider ?? existing?.selectedProvider,
             selectedProviderIndex: item.selectedProviderIndex ?? existing?.selectedProviderIndex,
+            selectedMirror: item.selectedMirror ?? existing?.selectedMirror,
+            selectedLanguage: item.selectedLanguage ?? existing?.selectedLanguage,
           };
 
           const filtered = state.history.filter((h) => String(h.id) !== stringId);

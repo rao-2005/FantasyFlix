@@ -226,7 +226,10 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
 
   useEffect(() => {
     if (selectedLanguage) {
-      setCurrentLanguage(selectedLanguage);
+      const match = availableLanguages.find(
+        (l) => l.toLowerCase() === selectedLanguage.toLowerCase()
+      );
+      setCurrentLanguage(match || selectedLanguage);
     } else if (availableLanguages.length > 0) {
       setCurrentLanguage((curr) => {
         if (curr && availableLanguages.some((l) => l.toLowerCase() === curr.toLowerCase())) {

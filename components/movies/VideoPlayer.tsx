@@ -39,6 +39,8 @@ import {
   extractVaPlayerStream,
   extractVidRockStream,
   extractVidLinkStream,
+  extractVidukiStream,
+  extractFilmuStream,
   fetchSubtitlesForTitle,
   ExtractedStreamData,
   SubtitleTrack,
@@ -735,6 +737,27 @@ export function VideoPlayer({
         embedUrl,
       });
       setIsExtracting(false);
+    } else if (selectedProvider?.id !== 'vaplayer') {
+      // Seamlessly fallback to VaPlayer direct extraction (matching Flix_Win desktop behavior)
+      console.info(`[StreamExtractor] Sniffer found no stream for ${selectedProvider?.id}, seamlessly falling back to VaPlayer`);
+      try {
+        const vaRes = await extractVaPlayerStream({
+          tmdbId,
+          type: mediaType,
+          season,
+          episode,
+          imdbId,
+        });
+        if (vaRes.success && vaRes.streamUrls && vaRes.streamUrls.length > 0) {
+          setExtractedStreamData(vaRes);
+          setIsExtracting(false);
+          return;
+        }
+      } catch (vaErr: any) {
+        console.warn('[StreamExtractor] VaPlayer fallback error:', vaErr.message);
+      }
+      setIsExtracting(false);
+      setExtractError(`Could not extract direct stream from ${selectedProvider?.name || 'this server'}.`);
     } else {
       setIsExtracting(false);
       setExtractError(`Could not extract direct stream from ${selectedProvider?.name || 'this server'}.`);
@@ -795,14 +818,90 @@ export function VideoPlayer({
           setIsExtracting(false);
           if (res.success && res.streamUrls && res.streamUrls.length > 0) {
             setExtractedStreamData(res);
+          } else if (embedUrl) {
+            startSniffer(embedUrl);
           } else {
             setExtractError(res.error || 'Could not extract direct stream from VaPlayer');
           }
         })
         .catch(err => {
           if (isCancelled) return;
-          setIsExtracting(false);
-          setExtractError(err.message || 'Stream extraction failed');
+          if (embedUrl) {
+            startSniffer(embedUrl);
+          } else {
+            setIsExtracting(false);
+            setExtractError(err.message || 'Stream extraction failed');
+          }
+        });
+      return () => { isCancelled = true; };
+    }
+
+    // Strategy 1.5: Viduki Direct API
+    if (providerId === 'viduki') {
+      extractVidukiStream({
+        tmdbId,
+        type: mediaType,
+        season,
+        episode,
+        imdbId,
+      })
+        .then(res => {
+          if (isCancelled) return;
+          if (res.success && res.streamUrls && res.streamUrls.length > 0) {
+            setIsExtracting(false);
+            setExtractedStreamData(res);
+          } else {
+            if (!embedUrl) {
+              setIsExtracting(false);
+              setExtractError(res.error || 'Could not extract direct stream from Viduki');
+              return;
+            }
+            startSniffer(embedUrl);
+          }
+        })
+        .catch(err => {
+          if (isCancelled) return;
+          if (embedUrl) {
+            startSniffer(embedUrl);
+          } else {
+            setIsExtracting(false);
+            setExtractError(err.message || 'Stream extraction failed');
+          }
+        });
+      return () => { isCancelled = true; };
+    }
+
+    // Strategy 1.6: FilmU Direct API
+    if (providerId === 'filmu') {
+      extractFilmuStream({
+        tmdbId,
+        type: mediaType,
+        season,
+        episode,
+        imdbId,
+      })
+        .then(res => {
+          if (isCancelled) return;
+          if (res.success && res.streamUrls && res.streamUrls.length > 0) {
+            setIsExtracting(false);
+            setExtractedStreamData(res);
+          } else {
+            if (!embedUrl) {
+              setIsExtracting(false);
+              setExtractError(res.error || 'Could not extract direct stream from FilmU');
+              return;
+            }
+            startSniffer(embedUrl);
+          }
+        })
+        .catch(err => {
+          if (isCancelled) return;
+          if (embedUrl) {
+            startSniffer(embedUrl);
+          } else {
+            setIsExtracting(false);
+            setExtractError(err.message || 'Stream extraction failed');
+          }
         });
       return () => { isCancelled = true; };
     }
@@ -887,7 +986,7 @@ export function VideoPlayer({
         if (!snifferDoneRef.current && !isCancelled) {
           finishSniffer(capturedStreamsRef.current, capturedSubsRef.current);
         }
-      }, 12000);
+      }, 6000);
     }
 
     if (embedUrl) {
@@ -1173,6 +1272,11 @@ export function VideoPlayer({
         {isCustomPlayerActive && extractedStreamData?.streamUrls ? (
           <CustomPhonePlayer
             streamUrls={extractedStreamData.streamUrls}
+            languages={extractedStreamData.languages}
+            selectedLanguage={extractedStreamData.selectedLanguage}
+            onLanguageChange={(lang) => {
+              setExtractedStreamData(prev => prev ? ({ ...prev, selectedLanguage: lang }) : null);
+            }}
             title={title}
             cleanTitle={title.replace(/\s*—\s*S\d+.*$/, '')}
             posterPath={posterPath}
@@ -1239,11 +1343,8 @@ export function VideoPlayer({
               onFullscreenChange?.(fs);
             }}
             onAllMirrorsFailed={() => {
-              if (providers.length > 1) {
-                tryNextProvider();
-              } else {
-                setFallbackToWebPlayer(true);
-              }
+              setExtractedStreamData(null);
+              setExtractError(`All stream mirrors failed on ${selectedProvider?.name || 'this server'}.`);
             }}
             isWPActive={isWPActive}
             isWPHost={wpStore.isHost}
@@ -1345,12 +1446,13 @@ export function VideoPlayer({
           <View
             style={{
               position: 'absolute',
-              width: 1,
-              height: 1,
-              opacity: 0,
-              top: -50,
-              left: -50,
+              width: 10,
+              height: 10,
+              opacity: 0.01,
+              top: 0,
+              left: 0,
               overflow: 'hidden',
+              zIndex: -1,
             }}
             pointerEvents="none"
           >

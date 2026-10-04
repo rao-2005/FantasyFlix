@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
   View,
   Text,
@@ -28,6 +28,13 @@ const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
 export const DEFAULT_PLAYER_HEIGHT = Math.round(SCREEN_WIDTH * (9 / 16));
 
 const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2];
+
+export interface AvailableLanguageItem {
+  label: string;
+  type: 'stream' | 'hls';
+  url?: string;
+  trackId?: number;
+}
 
 export interface CustomPhonePlayerProps {
   streamUrls: string[];
@@ -79,9 +86,19 @@ const PLAYER_HTML = `
     #video { width: 100%; height: 100%; object-fit: contain; background: #000; display: block; }
   </style>
   <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.15/dist/hls.min.js"></script>
+  <script>
+    if (!window.Hls) {
+      document.write('<script src="https://cdnjs.cloudflare.com/ajax/libs/hls.js/1.5.15/hls.min.js"><\\/script>');
+    }
+  </script>
+  <script>
+    if (!window.Hls) {
+      document.write('<script src="https://unpkg.com/hls.js@1.5.15/dist/hls.min.js"><\\/script>');
+    }
+  </script>
 </head>
 <body>
-  <video id="video" playsinline webkit-playsinline x-webkit-airplay="allow" preload="auto"></video>
+  <video id="video" playsinline webkit-playsinline disableRemotePlayback x-webkit-airplay="allow" preload="auto"></video>
   <script>
     (function() {
       var video = document.getElementById('video');
@@ -94,9 +111,45 @@ const PLAYER_HTML = `
         }
       };
 
+      function playNative(u, st, ap) {
+        video.src = u;
+        video.load();
+        var onMeta = function() {
+          video.removeEventListener('loadedmetadata', onMeta);
+          post({ type: 'MANIFEST_PARSED', levels: [] });
+          if (video.audioTracks && video.audioTracks.length > 0) {
+            var nativeTracks = [];
+            for (var i = 0; i < video.audioTracks.length; i++) {
+              var at = video.audioTracks[i];
+              nativeTracks.push({
+                id: i,
+                name: at.label || at.language || ('Audio ' + (i + 1)),
+                lang: at.language || ''
+              });
+            }
+            post({ type: 'AUDIO_TRACKS_UPDATED', audioTracks: nativeTracks });
+          }
+          if (st && st > 0) {
+            video.currentTime = st;
+          }
+          if (ap) {
+            video.play().catch(function(e) {
+              post({ type: 'PLAY_ERROR', message: e.message });
+            });
+          }
+        };
+        video.addEventListener('loadedmetadata', onMeta);
+        var onCanPlay = function() {
+          video.removeEventListener('canplay', onCanPlay);
+          if (ap && video.paused) {
+            video.play().catch(function(){});
+          }
+        };
+        video.addEventListener('canplay', onCanPlay);
+      }
+
       function initPlayer(url, startTime, autoPlay) {
-        if (activeUrl === url && hls) {
-          // Same stream already loaded, do not re-initialize
+        if (activeUrl === url && (hls || video.src)) {
           if (startTime && Math.abs(video.currentTime - startTime) > 2) {
             video.currentTime = startTime;
           }
@@ -113,21 +166,68 @@ const PLAYER_HTML = `
           hls = null;
         }
 
-        if (window.Hls && Hls.isSupported()) {
+        var isHls = url.indexOf('.m3u8') !== -1 || url.indexOf('/playlist/') !== -1 || (!url.includes('.mp4') && !url.includes('.mkv'));
+
+        if (isHls && window.Hls && Hls.isSupported()) {
           hls = new Hls({
-            enableWorker: true,
+            enableWorker: false,
             lowLatencyMode: false,
             backBufferLength: 60,
-            fragLoadingMaxRetry: 5,
-            manifestLoadingMaxRetry: 5,
-            levelLoadingMaxRetry: 5,
-            xhrSetup: function(xhr, url) {
+            fragLoadingMaxRetry: 6,
+            manifestLoadingMaxRetry: 6,
+            levelLoadingMaxRetry: 6,
+            xhrSetup: function(xhr, u) {
               xhr.withCredentials = false;
+            },
+            pLoader: function(config) {
+              var loader = new Hls.DefaultConfig.loader(config);
+              this.abort = function() { loader.abort(); };
+              this.destroy = function() { loader.destroy(); };
+              this.load = function(context, cfg, callbacks) {
+                var originalOnSuccess = callbacks.onSuccess;
+                callbacks.onSuccess = function(response, stats, ctx, networkDetails) {
+                  if (typeof response.data === 'string' && response.data.indexOf('#EXTM3U') !== -1) {
+                    var lines = response.data.split(/\r?\n/);
+                    for (var i = 0; i < lines.length; i++) {
+                      var line = lines[i].trim();
+                      if (line && line.indexOf('#') !== 0) {
+                        try {
+                          lines[i] = new URL(line, ctx.url).href;
+                        } catch(e){}
+                      } else if (line.indexOf('#EXT-X-MEDIA') === 0 && line.indexOf('URI="') !== -1) {
+                        lines[i] = lines[i].replace(/URI="([^"]+)"/g, function(match, uri) {
+                          try {
+                            return 'URI="' + new URL(uri, ctx.url).href + '"';
+                          } catch(e) {
+                            return match;
+                          }
+                        });
+                      }
+                    }
+                    response.data = lines.join(String.fromCharCode(10));
+                  }
+                  originalOnSuccess(response, stats, ctx, networkDetails);
+                };
+                loader.load(context, cfg, callbacks);
+              };
             }
           });
 
-          hls.loadSource(url);
           hls.attachMedia(video);
+          hls.loadSource(url);
+
+          function extractAudioTracks() {
+            if (hls && hls.audioTracks && hls.audioTracks.length > 0) {
+              var tracks = hls.audioTracks.map(function(t, idx) {
+                return {
+                  id: t.id !== undefined ? t.id : idx,
+                  name: t.name || t.lang || ('Track ' + (idx + 1)),
+                  lang: t.lang || ''
+                };
+              });
+              post({ type: 'AUDIO_TRACKS_UPDATED', audioTracks: tracks, currentTrack: hls.audioTrack });
+            }
+          }
 
           hls.on(Hls.Events.MANIFEST_PARSED, function(event, data) {
             netRetries = 0;
@@ -135,6 +235,7 @@ const PLAYER_HTML = `
               return { height: lvl.height, level: idx };
             });
             post({ type: 'MANIFEST_PARSED', levels: levels });
+            extractAudioTracks();
 
             if (startTime && startTime > 0) {
               video.currentTime = startTime;
@@ -144,6 +245,14 @@ const PLAYER_HTML = `
                 post({ type: 'PLAY_ERROR', message: e.message });
               });
             }
+          });
+
+          hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, function(event, data) {
+            extractAudioTracks();
+          });
+
+          hls.on(Hls.Events.AUDIO_TRACK_SWITCHED, function(event, data) {
+            post({ type: 'AUDIO_TRACK_SWITCHED', id: data.id });
           });
 
           hls.on(Hls.Events.LEVEL_SWITCHED, function(event, data) {
@@ -155,12 +264,11 @@ const PLAYER_HTML = `
             if (data.fatal) {
               switch (data.type) {
                 case Hls.ErrorTypes.NETWORK_ERROR:
-                  if (netRetries < 2) {
+                  if (netRetries < 3) {
                     netRetries++;
                     hls.startLoad();
                   } else {
                     netRetries = 0;
-                    try { hls.destroy(); } catch(e){}
                     post({ type: 'FATAL_NETWORK_ERROR', details: data.details });
                   }
                   break;
@@ -169,25 +277,14 @@ const PLAYER_HTML = `
                   break;
                 default:
                   try { hls.destroy(); } catch(e){}
+                  hls = null;
                   post({ type: 'FATAL_ERROR', details: data.details });
                   break;
               }
             }
           });
-        } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
-          // Native Safari / iOS fallback
-          video.src = url;
-          video.addEventListener('loadedmetadata', function() {
-            post({ type: 'MANIFEST_PARSED', levels: [] });
-            if (startTime && startTime > 0) {
-              video.currentTime = startTime;
-            }
-            if (autoPlay) {
-              video.play().catch(function(e) {
-                post({ type: 'PLAY_ERROR', message: e.message });
-              });
-            }
-          }, { once: true });
+        } else if (video.canPlayType('application/vnd.apple.mpegurl') || url.indexOf('.mp4') !== -1) {
+          playNative(url, startTime, autoPlay);
         }
       }
 
@@ -209,7 +306,18 @@ const PLAYER_HTML = `
       video.addEventListener('pause', function() { post({ type: 'PAUSE' }); });
       video.addEventListener('waiting', function() { post({ type: 'WAITING' }); });
       video.addEventListener('playing', function() { post({ type: 'PLAYING' }); });
+      video.addEventListener('canplay', function() { post({ type: 'PLAYING' }); });
+      video.addEventListener('loadeddata', function() { post({ type: 'PLAYING' }); });
       video.addEventListener('ended', function() { post({ type: 'ENDED' }); });
+      video.addEventListener('error', function() {
+        var err = video.error;
+        if (!hls) {
+          post({
+            type: 'FATAL_ERROR',
+            details: err ? ('Video element error code: ' + err.code) : 'Video element error'
+          });
+        }
+      });
 
       window.__player = {
         load: function(url, startTime, autoPlay) {
@@ -240,10 +348,26 @@ const PLAYER_HTML = `
         setRate: function(rate) { video.playbackRate = rate; },
         setLevel: function(level) {
           if (hls) hls.currentLevel = level;
+        },
+        setAudioTrack: function(trackId) {
+          if (hls && hls.audioTracks && hls.audioTracks.length > 0) {
+            hls.audioTrack = trackId;
+          } else if (video.audioTracks && video.audioTracks[trackId]) {
+            for (var i = 0; i < video.audioTracks.length; i++) {
+              video.audioTracks[i].enabled = (i === trackId);
+            }
+          }
         }
       };
 
-      post({ type: 'PLAYER_READY' });
+      function notifyReady() {
+        if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
+          post({ type: 'PLAYER_READY' });
+        } else {
+          setTimeout(notifyReady, 60);
+        }
+      }
+      notifyReady();
     })();
   </script>
 </body>
@@ -288,26 +412,75 @@ export function CustomPhonePlayer({
   const webViewRef = useRef<WebView>(null);
   const isWebViewReadyRef = useRef(false);
 
-  // Multi-Language state
-  const [currentLanguage, setCurrentLanguage] = useState<string>(
-    selectedLanguage ||
-    (languages && languages.find(l => l.language?.toLowerCase() === 'english')?.language) ||
-    (languages && languages[0]?.language) ||
-    ''
-  );
+  // Multi-Language & Audio Track state
+  const [hlsAudioTracks, setHlsAudioTracks] = useState<Array<{ id: number; name: string; lang?: string }>>([]);
+
+  // Combines server-provided multi-language streams + stream-embedded HLS audio tracks
+  const availableLanguages = useMemo<AvailableLanguageItem[]>(() => {
+    const list: AvailableLanguageItem[] = [];
+    const seen = new Set<string>();
+
+    if (languages && languages.length > 0) {
+      for (const item of languages) {
+        if (item.language && !seen.has(item.language.toLowerCase())) {
+          seen.add(item.language.toLowerCase());
+          list.push({ label: item.language, type: 'stream', url: item.url });
+        }
+      }
+    }
+
+    if (hlsAudioTracks && hlsAudioTracks.length > 0) {
+      for (const track of hlsAudioTracks) {
+        if (track.name && !seen.has(track.name.toLowerCase())) {
+          seen.add(track.name.toLowerCase());
+          list.push({ label: track.name, type: 'hls', trackId: track.id });
+        }
+      }
+    }
+
+    return list;
+  }, [languages, hlsAudioTracks]);
+
+  const [currentLanguage, setCurrentLanguage] = useState<string>(() => {
+    if (selectedLanguage) return selectedLanguage;
+    if (languages && languages.length > 0) {
+      return (languages.find(l => l.language?.toLowerCase() === 'english')?.language) || languages[0].language;
+    }
+    return '';
+  });
 
   useEffect(() => {
-    if (selectedLanguage && selectedLanguage !== currentLanguage) {
+    if (selectedLanguage) {
       setCurrentLanguage(selectedLanguage);
+    } else if (availableLanguages.length > 0) {
+      setCurrentLanguage((curr: string) => {
+        if (curr && availableLanguages.some((l: AvailableLanguageItem) => l.label.toLowerCase() === curr.toLowerCase())) {
+          return curr;
+        }
+        const eng = availableLanguages.find((l: AvailableLanguageItem) => l.label.toLowerCase() === 'english');
+        return eng ? eng.label : availableLanguages[0].label;
+      });
     }
-  }, [selectedLanguage]);
+  }, [selectedLanguage, availableLanguages]);
+
+  // Keep HLS audioTrack in sync with currentLanguage
+  useEffect(() => {
+    if (!currentLanguage || hlsAudioTracks.length === 0) return;
+    const match = hlsAudioTracks.find(
+      t => (t.name || '').toLowerCase() === currentLanguage.toLowerCase() ||
+           (t.lang || '').toLowerCase() === currentLanguage.toLowerCase()
+    );
+    if (match) {
+      webViewRef.current?.injectJavaScript(`window.__player?.setAudioTrack(${match.id}); true;`);
+    }
+  }, [currentLanguage, hlsAudioTracks]);
 
   // Playback & mirror state
   const [currentMirrorIndex, setCurrentMirrorIndex] = useState(0);
 
   const activeLangStream = React.useMemo(() => {
     if (languages && languages.length > 0) {
-      return languages.find(l => l.language === currentLanguage) || languages[0];
+      return languages.find(l => l.language.toLowerCase() === currentLanguage.toLowerCase()) || languages[0];
     }
     return null;
   }, [languages, currentLanguage]);
@@ -356,15 +529,31 @@ export function CustomPhonePlayer({
   // Drawers / Bottom Sheets
   const [showSubtitlesSheet, setShowSubtitlesSheet] = useState(false);
   const [showSettingsSheet, setShowSettingsSheet] = useState(false);
-  const [activeSettingsTab, setActiveSettingsTab] = useState<'speed' | 'quality' | 'mirror' | 'language'>('speed');
+  const [activeSettingsTab, setActiveSettingsTab] = useState<'speed' | 'quality' | 'mirror' | 'language'>('language');
 
-  const handleSelectLanguage = useCallback((lang: string) => {
-    if (lang === currentLanguage) {
+  const handleSelectLanguage = useCallback((langItem: AvailableLanguageItem | string) => {
+    const label = typeof langItem === 'string' ? langItem : langItem.label;
+    if (label.toLowerCase() === currentLanguage.toLowerCase()) {
       setShowSettingsSheet(false);
       return;
     }
-    setCurrentLanguage(lang);
-    const target = languages?.find(l => l.language === lang);
+
+    setCurrentLanguage(label);
+
+    // 1. Check if it is an internal HLS audio track
+    const hlsTrack = hlsAudioTracks.find(
+      t => (t.name || '').toLowerCase() === label.toLowerCase() ||
+           (t.lang || '').toLowerCase() === label.toLowerCase()
+    );
+    if (hlsTrack) {
+      webViewRef.current?.injectJavaScript(`window.__player?.setAudioTrack(${hlsTrack.id}); true;`);
+      onLanguageChange?.(label);
+      setShowSettingsSheet(false);
+      return;
+    }
+
+    // 2. Check if target language uses a separate stream URL
+    const target = languages?.find(l => l.language.toLowerCase() === label.toLowerCase());
     if (target && target.url) {
       const savedTime = currentTimeRef.current;
       webViewRef.current?.injectJavaScript(`
@@ -384,10 +573,10 @@ export function CustomPhonePlayer({
         })();
         true;
       `);
-      onLanguageChange?.(lang);
+      onLanguageChange?.(label);
     }
     setShowSettingsSheet(false);
-  }, [currentLanguage, languages, onLanguageChange]);
+  }, [currentLanguage, hlsAudioTracks, languages, onLanguageChange]);
 
   // Stalling detection timer
   const mirrorStallTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -616,6 +805,11 @@ export function CustomPhonePlayer({
             setQualities(unique);
           }
           break;
+        case 'AUDIO_TRACKS_UPDATED':
+          if (Array.isArray(data.audioTracks) && data.audioTracks.length > 0) {
+            setHlsAudioTracks(data.audioTracks);
+          }
+          break;
         case 'TIME_UPDATE':
           if (mirrorStallTimerRef.current) clearTimeout(mirrorStallTimerRef.current);
           setIsLoading(false);
@@ -773,9 +967,14 @@ export function CustomPhonePlayer({
           allowsInlineMediaPlayback={true}
           mediaPlaybackRequiresUserAction={false}
           allowsFullscreenVideo={false}
+          allowsAirPlayForMediaPlayback={false}
           scrollEnabled={false}
           bounces={false}
           onMessage={handleMessage}
+          onLoadEnd={() => {
+            isWebViewReadyRef.current = true;
+            loadActiveStream();
+          }}
           originWhitelist={['*']}
           javaScriptEnabled={true}
           domStorageEnabled={true}
@@ -920,25 +1119,15 @@ export function CustomPhonePlayer({
               <Text style={styles.pillText}>Mirror {currentMirrorIndex + 1}</Text>
             </TouchableOpacity>
 
-            {/* Language Pill (beside mirror option) */}
-            {languages && languages.length > 0 && (
-              <TouchableOpacity
-                style={[styles.glassPill, { borderColor: 'rgba(255,255,255,0.2)' }]}
-                onPress={() => {
-                  setActiveSettingsTab('language');
-                  setShowSettingsSheet(true);
-                }}
-              >
-                <Ionicons name="globe-outline" size={14} color="#FFF" />
-                <Text style={styles.pillText}>{currentLanguage || 'Language'}</Text>
-              </TouchableOpacity>
-            )}
-
             {/* Settings Gear */}
             <TouchableOpacity
               style={styles.circleBtn}
               onPress={() => {
-                setActiveSettingsTab('speed');
+                if (languages && languages.length > 0 && activeSettingsTab !== 'mirror' && activeSettingsTab !== 'quality' && activeSettingsTab !== 'speed') {
+                  setActiveSettingsTab('language');
+                } else if (!languages || languages.length === 0) {
+                  if (activeSettingsTab === 'language') setActiveSettingsTab('speed');
+                }
                 setShowSettingsSheet(true);
               }}
             >
@@ -1095,24 +1284,28 @@ export function CustomPhonePlayer({
         <View style={styles.sheetContent}>
           {/* Tab Bar */}
           <View style={styles.tabRow}>
-            {languages && languages.length > 0 && (
-              <TouchableOpacity
-                style={[styles.tabBtn, activeSettingsTab === 'language' && styles.activeTabBtn]}
-                onPress={() => setActiveSettingsTab('language')}
+            <TouchableOpacity
+              style={[
+                styles.tabBtn,
+                activeSettingsTab === 'language' && [styles.activeTabBtn, { borderColor: accentColor }],
+              ]}
+              onPress={() => setActiveSettingsTab('language')}
+            >
+              <Text
+                style={[
+                  styles.tabText,
+                  activeSettingsTab === 'language' && { color: accentColor, fontWeight: '700' },
+                ]}
               >
-                <Text
-                  style={[
-                    styles.tabText,
-                    activeSettingsTab === 'language' && { color: accentColor, fontWeight: '700' },
-                  ]}
-                >
-                  Language
-                </Text>
-              </TouchableOpacity>
-            )}
+                Language
+              </Text>
+            </TouchableOpacity>
 
             <TouchableOpacity
-              style={[styles.tabBtn, activeSettingsTab === 'mirror' && styles.activeTabBtn]}
+              style={[
+                styles.tabBtn,
+                activeSettingsTab === 'mirror' && [styles.activeTabBtn, { borderColor: accentColor }],
+              ]}
               onPress={() => setActiveSettingsTab('mirror')}
             >
               <Text
@@ -1126,7 +1319,10 @@ export function CustomPhonePlayer({
             </TouchableOpacity>
 
             <TouchableOpacity
-              style={[styles.tabBtn, activeSettingsTab === 'speed' && styles.activeTabBtn]}
+              style={[
+                styles.tabBtn,
+                activeSettingsTab === 'speed' && [styles.activeTabBtn, { borderColor: accentColor }],
+              ]}
               onPress={() => setActiveSettingsTab('speed')}
             >
               <Text
@@ -1140,7 +1336,10 @@ export function CustomPhonePlayer({
             </TouchableOpacity>
 
             <TouchableOpacity
-              style={[styles.tabBtn, activeSettingsTab === 'quality' && styles.activeTabBtn]}
+              style={[
+                styles.tabBtn,
+                activeSettingsTab === 'quality' && [styles.activeTabBtn, { borderColor: accentColor }],
+              ]}
               onPress={() => setActiveSettingsTab('quality')}
             >
               <Text
@@ -1155,24 +1354,42 @@ export function CustomPhonePlayer({
           </View>
 
           {/* Languages Tab */}
-          {activeSettingsTab === 'language' && languages && (
+          {activeSettingsTab === 'language' && (
             <View style={styles.optionsList}>
-              {languages.map((item, idx) => {
-                const isCur = item.language === currentLanguage;
-                return (
+              {availableLanguages.length > 0 ? (
+                availableLanguages.map((item: AvailableLanguageItem, idx: number) => {
+                  const isCur = item.label.toLowerCase() === currentLanguage.toLowerCase();
+                  return (
+                    <TouchableOpacity
+                      key={`${item.label}-${idx}`}
+                      style={[styles.sheetOption, isCur && { backgroundColor: `${accentColor}20` }]}
+                      onPress={() => handleSelectLanguage(item)}
+                    >
+                      <Ionicons name="globe-outline" size={18} color={isCur ? accentColor : '#FFF'} />
+                      <Text style={[styles.sheetOptionText, isCur && { color: accentColor, fontWeight: '700' }]}>
+                        {item.label}
+                      </Text>
+                      {isCur && <Ionicons name="checkmark" size={18} color={accentColor} />}
+                    </TouchableOpacity>
+                  );
+                })
+              ) : (
+                <View style={{ paddingVertical: 10, paddingHorizontal: 4 }}>
                   <TouchableOpacity
-                    key={idx}
-                    style={[styles.sheetOption, isCur && { backgroundColor: `${accentColor}20` }]}
-                    onPress={() => handleSelectLanguage(item.language)}
+                    style={[styles.sheetOption, { backgroundColor: `${accentColor}20` }]}
+                    activeOpacity={0.8}
                   >
-                    <Ionicons name="globe-outline" size={18} color={isCur ? accentColor : '#FFF'} />
-                    <Text style={[styles.sheetOptionText, isCur && { color: accentColor, fontWeight: '700' }]}>
-                      {item.language}
+                    <Ionicons name="volume-high-outline" size={18} color={accentColor} />
+                    <Text style={[styles.sheetOptionText, { color: accentColor, fontWeight: '700' }]}>
+                      {currentLanguage || 'Default (Original Audio)'}
                     </Text>
-                    {isCur && <Ionicons name="checkmark" size={18} color={accentColor} />}
+                    <Ionicons name="checkmark" size={18} color={accentColor} />
                   </TouchableOpacity>
-                );
-              })}
+                  <Text style={{ color: 'rgba(255,255,255,0.45)', fontSize: 12, marginTop: 12, lineHeight: 18 }}>
+                    Playing default audio track. For multi-language dubs, switch to Viduki or FilmU from the server list below.
+                  </Text>
+                </View>
+              )}
             </View>
           )}
 
@@ -1626,7 +1843,8 @@ const styles = StyleSheet.create({
   },
   tabText: {
     color: 'rgba(255,255,255,0.7)',
-    fontSize: 13,
+    fontSize: 12.5,
+    textAlign: 'center',
   },
   optionsList: {
     gap: 4,

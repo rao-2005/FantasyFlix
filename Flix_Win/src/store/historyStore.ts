@@ -22,6 +22,7 @@ export interface HistoryItem {
   selectedProviderId?: string;    // e.g. "cinesrc", "vaplayer" — exact provider ID
   selectedProviderIndex?: number; // index in provider list as backup
   selectedMirror?: number;        // 0-indexed mirror number
+  selectedLanguage?: string;      // e.g. "Hindi", "English" etc — last selected audio language
 }
 
 interface HistoryState {
@@ -62,6 +63,7 @@ export const useHistoryStore = create<HistoryState>()(
             selectedProviderId: item.selectedProviderId ?? existing?.selectedProviderId,
             selectedProviderIndex: item.selectedProviderIndex ?? existing?.selectedProviderIndex,
             selectedMirror: item.selectedMirror ?? existing?.selectedMirror ?? 0,
+            selectedLanguage: item.selectedLanguage ?? existing?.selectedLanguage,
           };
 
           const filtered = state.history.filter((h) => String(h.id) !== stringId);

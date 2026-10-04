@@ -831,23 +831,18 @@ export function resolvePlayerBaseUrl(providerId?: string, streamUrl?: string, em
   if (providerId === 'viduki') return 'https://slast430did.com';
   if (providerId === 'filmu') return 'https://embed.filmu.in';
   if (providerId === 'vidrock') return 'https://vidrock.net';
-  if (providerId === 'toustream') return embedUrl || 'https://toustream.xyz/tou/movies/550';
-  if (providerId === 'cinesrc') return 'https://cinesrc.st';
-  if (providerId === 'vidsync') return 'https://vidsync.xyz';
   if (providerId === 'vidlink') return 'https://vidlink.pro';
+  if (providerId === 'cinesrc') return 'https://cinesrc.st';
+  if (providerId === 'videasy') return 'https://player.videasy.to';
+  if (providerId === 'vidrush' || providerId === 'vidsync') return 'https://vidsync.xyz';
+  if (providerId === 'toustream') return embedUrl || 'https://toustream.xyz';
 
   if (streamUrl) {
     try {
       const u = new URL(streamUrl);
-      if (u.hostname.includes('filmu') || u.hostname.includes('rousav') || u.hostname.includes('animecurx')) return 'https://embed.filmu.in';
-      if (u.hostname.includes('nextgen') || u.hostname.includes('vaplayer')) return 'https://nextgencloudfabric.com';
-      if (u.hostname.includes('slast430did') || u.hostname.includes('luxki440das') || u.hostname.includes('viduki')) return 'https://slast430did.com';
-      if (u.hostname.includes('ngcorp') || u.hostname.includes('celestialdreamer') || u.hostname.includes('vidrock')) return 'https://vidrock.net';
-      if (u.hostname.includes('toustream')) return embedUrl || 'https://toustream.xyz/tou/movies/550';
-      if (u.hostname.includes('cinesrc') || u.hostname.includes('bright67')) return 'https://cinesrc.st';
-      if (u.hostname.includes('vidsync')) return 'https://vidsync.xyz';
-      if (u.hostname.includes('vidlink') || u.hostname.includes('hakunaymatata')) return 'https://vidlink.pro';
-      return u.origin;
+      if (u.origin && u.origin.startsWith('http')) {
+        return u.origin;
+      }
     } catch {}
   }
 

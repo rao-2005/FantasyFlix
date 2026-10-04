@@ -1,14 +1,135 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useRef, useMemo } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { fetchMovieDetails } from '../api/tmdb';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Play, ArrowLeft, Users, ChevronDown, Clock, Calendar, Star, Film } from 'lucide-react';
+import {
+  Play,
+  ArrowLeft,
+  Users,
+  ChevronDown,
+  Clock,
+  Calendar,
+  Star,
+  Film,
+  X,
+  ChevronLeft,
+  ChevronRight,
+  User,
+} from 'lucide-react';
 import { useWatchPartyStore } from '../store/watchPartyStore';
 import { useProviderStore } from '../store/providerStore';
 import { useFavoritesStore } from '../store/favoritesStore';
+import { useHistoryStore } from '../store/historyStore';
 import { FavoriteToggleButton } from '../components/ui/FavoriteToggleButton';
 import { FavoriteHeartBadge } from '../components/ui/FavoriteHeartBadge';
 import { EASE_OUT_EXPO, popoverVariants, buttonPressProps } from '../utils/animations';
+
+function CastCard({ person }: { person: any }) {
+  const [imgError, setImgError] = useState(false);
+  const profileUrl = person.profile_path && !imgError
+    ? `https://image.tmdb.org/t/p/w185${person.profile_path}`
+    : null;
+
+  return (
+    <motion.div
+      whileHover={{ y: -6 }}
+      transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+      style={{
+        width: 136,
+        minWidth: 136,
+        display: 'flex',
+        flexDirection: 'column',
+        userSelect: 'none',
+      }}
+    >
+      <div
+        style={{
+          width: '100%',
+          aspectRatio: '2/3',
+          borderRadius: 14,
+          overflow: 'hidden',
+          background: 'var(--surface)',
+          border: '1px solid var(--line)',
+          position: 'relative',
+          boxShadow: '0 8px 24px rgba(0,0,0,0.5)',
+          transition: 'border-color 0.2s, box-shadow 0.2s',
+        }}
+        onMouseEnter={(e) => {
+          e.currentTarget.style.borderColor = 'rgba(139, 92, 247, 0.5)';
+          e.currentTarget.style.boxShadow = '0 12px 28px rgba(0,0,0,0.7), 0 0 20px var(--accent-glow)';
+        }}
+        onMouseLeave={(e) => {
+          e.currentTarget.style.borderColor = 'var(--line)';
+          e.currentTarget.style.boxShadow = '0 8px 24px rgba(0,0,0,0.5)';
+        }}
+      >
+        {profileUrl ? (
+          <img
+            src={profileUrl}
+            alt={person.name}
+            loading="lazy"
+            decoding="async"
+            onError={() => setImgError(true)}
+            style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+          />
+        ) : (
+          <div
+            style={{
+              width: '100%',
+              height: '100%',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              justifyContent: 'center',
+              background: 'linear-gradient(145deg, rgba(21, 18, 31, 0.9), rgba(14, 12, 22, 0.95))',
+              color: 'var(--muted)',
+              gap: 8,
+            }}
+          >
+            <User size={32} style={{ opacity: 0.45 }} />
+            <span style={{ fontSize: '0.75rem', fontWeight: 600, opacity: 0.6, letterSpacing: '0.04em' }}>
+              {person.name ? person.name.split(' ').map((n: string) => n[0]).slice(0, 2).join('') : ''}
+            </span>
+          </div>
+        )}
+      </div>
+
+      <div style={{ marginTop: 10, padding: '0 2px' }}>
+        <p
+          title={person.name}
+          style={{
+            fontSize: '0.88rem',
+            fontWeight: 600,
+            color: 'var(--text)',
+            margin: 0,
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            letterSpacing: '-0.01em',
+          }}
+        >
+          {person.name}
+        </p>
+        {person.character && (
+          <p
+            title={person.character}
+            style={{
+              fontSize: '0.78rem',
+              color: 'var(--muted)',
+              margin: '3px 0 0 0',
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              lineHeight: 1.3,
+            }}
+          >
+            {person.character}
+          </p>
+        )}
+      </div>
+    </motion.div>
+  );
+}
 
 export function MediaDetails() {
   const { id, type } = useParams<{ id: string; type?: string }>();
@@ -20,10 +141,64 @@ export function MediaDetails() {
   const [showSeasonPicker, setShowSeasonPicker] = useState(false);
   const [showEpisodePicker, setShowEpisodePicker] = useState(false);
   const [isExpanded, setIsExpanded] = useState(false);
+  const [showTrailerModal, setShowTrailerModal] = useState(false);
+  const [selectedTrailerKey, setSelectedTrailerKey] = useState<string | null>(null);
+  const castScrollRef = useRef<HTMLDivElement>(null);
 
   const wpStore = useWatchPartyStore();
   const selectedProviderId = useProviderStore(s => s.selectedProviderId);
   const isFavorite = useFavoritesStore(s => s.isFavorite(movie?.id));
+
+  // Extract YouTube trailers & clips
+  const trailers = useMemo(() => {
+    if (!movie?.videos?.results) return [];
+    return (movie.videos.results as any[]).filter(
+      (v: any) => v.site === 'YouTube' && (v.type === 'Trailer' || v.type === 'Teaser' || v.type === 'Clip')
+    );
+  }, [movie]);
+
+  const defaultTrailer = useMemo(() => {
+    if (!trailers.length) return null;
+    return (
+      trailers.find((v: any) => v.type === 'Trailer' && v.official) ||
+      trailers.find((v: any) => v.type === 'Trailer') ||
+      trailers.find((v: any) => v.type === 'Teaser') ||
+      trailers[0]
+    );
+  }, [trailers]);
+
+  const activeTrailer = useMemo(() => {
+    if (selectedTrailerKey) {
+      return trailers.find((t: any) => t.key === selectedTrailerKey) || defaultTrailer;
+    }
+    return defaultTrailer;
+  }, [selectedTrailerKey, defaultTrailer, trailers]);
+
+  // Cast list
+  const castList = useMemo(() => {
+    return (movie?.credits?.cast as any[]) || [];
+  }, [movie]);
+
+  const scrollCast = (direction: 'left' | 'right') => {
+    if (castScrollRef.current) {
+      const scrollAmount = 480;
+      castScrollRef.current.scrollBy({
+        left: direction === 'left' ? -scrollAmount : scrollAmount,
+        behavior: 'smooth',
+      });
+    }
+  };
+
+  // Close trailer on Escape
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && showTrailerModal) {
+        setShowTrailerModal(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [showTrailerModal]);
 
   const handleWatchParty = async () => {
     const resolvedImdb = (movie as any)?.imdb_id || (movie as any)?.external_ids?.imdb_id;
@@ -84,6 +259,19 @@ export function MediaDetails() {
             <div className="skeleton-tile" style={{ width: '80%', height: 90, borderRadius: 10 }} />
           </div>
         </div>
+        {/* Cast skeleton row */}
+        <div style={{ marginTop: 52, padding: '0 24px' }}>
+          <div className="skeleton-tile" style={{ width: 140, height: 28, borderRadius: 8, marginBottom: 18 }} />
+          <div style={{ display: 'flex', gap: 16, overflow: 'hidden' }}>
+            {Array.from({ length: 6 }).map((_, i) => (
+              <div key={i} style={{ width: 136, flexShrink: 0 }}>
+                <div className="skeleton-tile" style={{ width: '100%', height: 180, borderRadius: 14, marginBottom: 10 }} />
+                <div className="skeleton-tile" style={{ width: '85%', height: 14, borderRadius: 6, marginBottom: 6 }} />
+                <div className="skeleton-tile" style={{ width: '60%', height: 12, borderRadius: 6 }} />
+              </div>
+            ))}
+          </div>
+        </div>
       </div>
     );
   }
@@ -97,18 +285,43 @@ export function MediaDetails() {
 
   const handlePlay = () => {
     const resolvedImdb = (movie as any)?.imdb_id || (movie as any)?.external_ids?.imdb_id;
+    const hist = useHistoryStore.getState().getHistoryItem(movie?.id || id);
+
+    const isMatch = hist && (mediaType === 'movie' || (hist.seasonNumber === season && hist.episodeNumber === episode));
+    const targetServer = (isMatch && hist.selectedProviderId) || selectedProviderId || 'vaplayer';
+    const targetMirror = isMatch && hist.selectedMirror !== undefined ? hist.selectedMirror : 0;
+    const targetLang = hist?.selectedLanguage;
+    const targetProgress = isMatch && hist.progress > 0 ? Math.floor(hist.progress) : 0;
+
     const navState = {
       title: movie.title || movie.name || '',
       poster: movie.poster_path || '',
       backdrop: movie.backdrop_path || '',
       imdbId: resolvedImdb,
+      server: targetServer,
+      providerId: targetServer,
+      mirror: targetMirror,
+      selectedLanguage: targetLang,
+      language: targetLang,
+      progress: targetProgress,
     };
-    const imdbQuery = resolvedImdb ? `&imdbId=${resolvedImdb}` : '';
+
+    const params = new URLSearchParams();
     if (mediaType === 'tv') {
-      navigate(`/play/tv/${movie.id}?season=${season}&episode=${episode}${imdbQuery}`, { state: navState });
-    } else {
-      navigate(`/play/movie/${movie.id}${resolvedImdb ? `?imdbId=${resolvedImdb}` : ''}`, { state: navState });
+      params.set('season', String(season));
+      params.set('episode', String(episode));
     }
+    if (resolvedImdb) params.set('imdbId', resolvedImdb);
+    if (targetServer) params.set('server', targetServer);
+    if (targetMirror > 0) params.set('mirror', String(targetMirror));
+    if (targetLang) {
+      params.set('lang', targetLang);
+      params.set('language', targetLang);
+    }
+    if (targetProgress > 0) params.set('progress', String(targetProgress));
+
+    const query = params.toString() ? `?${params.toString()}` : '';
+    navigate(`/play/${mediaType}/${movie.id}${query}`, { state: navState });
   };
 
   const releaseYear = movie.release_date?.substring(0, 4) || movie.first_air_date?.substring(0, 4);
@@ -427,7 +640,7 @@ export function MediaDetails() {
             </div>
           )}
 
-          {/* Action Row: Play is solid purple, Watch Party is quiet ghost */}
+          {/* Action Row: Play is solid purple, Watch Party & Trailer are quiet ghost/secondary */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginBottom: 28, flexWrap: 'wrap' }}>
             <motion.button
               {...buttonPressProps}
@@ -442,6 +655,29 @@ export function MediaDetails() {
               <Play size={18} fill="currentColor" />
               {mediaType === 'tv' ? `Play S${season}:E${episode}` : 'Play Now'}
             </motion.button>
+
+            {defaultTrailer && (
+              <motion.button
+                {...buttonPressProps}
+                className="btn-secondary"
+                onClick={() => {
+                  setSelectedTrailerKey(defaultTrailer.key);
+                  setShowTrailerModal(true);
+                }}
+                style={{
+                  padding: '13px 22px',
+                  fontSize: 15,
+                  borderRadius: 14,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  borderColor: 'rgba(139, 92, 247, 0.35)',
+                }}
+                title="Watch Trailer"
+              >
+                <Film size={18} style={{ color: 'var(--accent)' }} /> Watch Trailer
+              </motion.button>
+            )}
 
             <motion.button
               {...buttonPressProps}
@@ -494,6 +730,316 @@ export function MediaDetails() {
           )}
         </motion.div>
       </div>
+
+      {/* ── Cast & Roles Section at the bottom for all movies & series ── */}
+      {castList.length > 0 && (
+        <motion.div
+          initial={{ opacity: 0, y: 24 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.55, delay: 0.28, ease: EASE_OUT_EXPO }}
+          style={{
+            padding: '0 48px 80px 84px',
+            position: 'relative',
+            zIndex: 15,
+          }}
+        >
+          {/* Header with Title, Count badge and Scroll arrows */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              marginBottom: 20,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+              <h2
+                style={{
+                  fontSize: '1.45rem',
+                  fontWeight: 700,
+                  letterSpacing: '-0.025em',
+                  margin: 0,
+                  color: 'var(--text)',
+                }}
+              >
+                Top Cast
+              </h2>
+              <span
+                style={{
+                  fontSize: '0.75rem',
+                  fontWeight: 600,
+                  padding: '3px 10px',
+                  borderRadius: 12,
+                  background: 'var(--accent-soft)',
+                  color: 'var(--accent)',
+                  border: '1px solid rgba(139, 92, 247, 0.25)',
+                }}
+              >
+                {castList.length}
+              </span>
+            </div>
+
+            {/* Left / Right Carousel Scroll Buttons */}
+            <div style={{ display: 'flex', gap: 8 }}>
+              <motion.button
+                {...buttonPressProps}
+                onClick={() => scrollCast('left')}
+                aria-label="Scroll left"
+                style={{
+                  width: 38,
+                  height: 38,
+                  borderRadius: '50%',
+                  background: 'rgba(255, 255, 255, 0.05)',
+                  border: '1px solid var(--line)',
+                  color: 'var(--text)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: 'pointer',
+                  transition: 'background 0.2s, border-color 0.2s',
+                }}
+                onMouseEnter={(e) => {
+                  e.currentTarget.style.background = 'rgba(255, 255, 255, 0.12)';
+                  e.currentTarget.style.borderColor = 'var(--line-strong)';
+                }}
+                onMouseLeave={(e) => {
+                  e.currentTarget.style.background = 'rgba(255, 255, 255, 0.05)';
+                  e.currentTarget.style.borderColor = 'var(--line)';
+                }}
+              >
+                <ChevronLeft size={20} />
+              </motion.button>
+              <motion.button
+                {...buttonPressProps}
+                onClick={() => scrollCast('right')}
+                aria-label="Scroll right"
+                style={{
+                  width: 38,
+                  height: 38,
+                  borderRadius: '50%',
+                  background: 'rgba(255, 255, 255, 0.05)',
+                  border: '1px solid var(--line)',
+                  color: 'var(--text)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: 'pointer',
+                  transition: 'background 0.2s, border-color 0.2s',
+                }}
+                onMouseEnter={(e) => {
+                  e.currentTarget.style.background = 'rgba(255, 255, 255, 0.12)';
+                  e.currentTarget.style.borderColor = 'var(--line-strong)';
+                }}
+                onMouseLeave={(e) => {
+                  e.currentTarget.style.background = 'rgba(255, 255, 255, 0.05)';
+                  e.currentTarget.style.borderColor = 'var(--line)';
+                }}
+              >
+                <ChevronRight size={20} />
+              </motion.button>
+            </div>
+          </div>
+
+          {/* Cast Cards Horizontal Slider */}
+          <div
+            ref={castScrollRef}
+            style={{
+              display: 'flex',
+              gap: 18,
+              overflowX: 'auto',
+              paddingBottom: 16,
+              scrollBehavior: 'smooth',
+            }}
+          >
+            {castList.slice(0, 30).map((person: any) => (
+              <CastCard key={person.id || person.credit_id || person.name} person={person} />
+            ))}
+          </div>
+        </motion.div>
+      )}
+
+      {/* ── Cinematic Trailer Modal Overlay ── */}
+      <AnimatePresence>
+        {showTrailerModal && activeTrailer && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.22 }}
+            onClick={() => setShowTrailerModal(false)}
+            style={{
+              position: 'fixed',
+              inset: 0,
+              zIndex: 9999,
+              background: 'rgba(7, 6, 12, 0.88)',
+              backdropFilter: 'blur(20px)',
+              WebkitBackdropFilter: 'blur(20px)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: '24px',
+            }}
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.94, y: 16 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.94, y: 16 }}
+              transition={{ duration: 0.28, ease: EASE_OUT_EXPO }}
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                width: '100%',
+                maxWidth: 960,
+                background: 'var(--surface)',
+                border: '1px solid var(--line-strong)',
+                borderRadius: 20,
+                overflow: 'hidden',
+                boxShadow: '0 32px 80px rgba(0, 0, 0, 0.92), 0 0 40px var(--accent-glow)',
+                display: 'flex',
+                flexDirection: 'column',
+              }}
+            >
+              {/* Header */}
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  padding: '16px 24px',
+                  borderBottom: '1px solid var(--line)',
+                  background: 'rgba(21, 18, 31, 0.7)',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
+                  <div
+                    style={{
+                      width: 32,
+                      height: 32,
+                      borderRadius: 10,
+                      background: 'var(--accent-soft)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      color: 'var(--accent)',
+                      flexShrink: 0,
+                    }}
+                  >
+                    <Film size={18} />
+                  </div>
+                  <h3
+                    style={{
+                      fontSize: '1.05rem',
+                      fontWeight: 600,
+                      margin: 0,
+                      whiteSpace: 'nowrap',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      color: 'var(--text)',
+                    }}
+                  >
+                    {movie.title || movie.name} &bull; {activeTrailer.name || 'Trailer'}
+                  </h3>
+                </div>
+                <button
+                  onClick={() => setShowTrailerModal(false)}
+                  aria-label="Close trailer"
+                  style={{
+                    background: 'rgba(255, 255, 255, 0.08)',
+                    border: '1px solid var(--line)',
+                    borderRadius: '50%',
+                    width: 36,
+                    height: 36,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    color: 'var(--text)',
+                    cursor: 'pointer',
+                    transition: 'all 0.2s',
+                  }}
+                  onMouseEnter={(e) => {
+                    e.currentTarget.style.background = 'rgba(255, 255, 255, 0.16)';
+                    e.currentTarget.style.transform = 'scale(1.05)';
+                  }}
+                  onMouseLeave={(e) => {
+                    e.currentTarget.style.background = 'rgba(255, 255, 255, 0.08)';
+                    e.currentTarget.style.transform = 'scale(1)';
+                  }}
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              {/* Video Player (16:9) */}
+              <div style={{ position: 'relative', width: '100%', paddingTop: '56.25%', background: '#000' }}>
+                <iframe
+                  src={`https://www.youtube-nocookie.com/embed/${activeTrailer.key}?autoplay=1&rel=0&modestbranding=1`}
+                  title={activeTrailer.name || 'Trailer'}
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    left: 0,
+                    width: '100%',
+                    height: '100%',
+                    border: 'none',
+                  }}
+                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                  allowFullScreen
+                />
+              </div>
+
+              {/* Multi-trailer selector footer if more than 1 trailer exists */}
+              {trailers.length > 1 && (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 10,
+                    padding: '12px 24px',
+                    borderTop: '1px solid var(--line)',
+                    background: 'rgba(14, 12, 22, 0.95)',
+                    overflowX: 'auto',
+                  }}
+                >
+                  <span
+                    style={{
+                      fontSize: '0.78rem',
+                      color: 'var(--muted)',
+                      textTransform: 'uppercase',
+                      letterSpacing: '0.06em',
+                      fontWeight: 600,
+                      flexShrink: 0,
+                    }}
+                  >
+                    Clips & Trailers:
+                  </span>
+                  {trailers.map((t: any) => {
+                    const isSelected = t.key === activeTrailer.key;
+                    return (
+                      <button
+                        key={t.id || t.key}
+                        onClick={() => setSelectedTrailerKey(t.key)}
+                        style={{
+                          background: isSelected ? 'var(--accent)' : 'rgba(255, 255, 255, 0.06)',
+                          color: isSelected ? '#fff' : 'var(--muted)',
+                          border: '1px solid ' + (isSelected ? 'transparent' : 'var(--line)'),
+                          borderRadius: 14,
+                          padding: '5px 14px',
+                          fontSize: '0.8rem',
+                          cursor: 'pointer',
+                          whiteSpace: 'nowrap',
+                          fontWeight: isSelected ? 600 : 400,
+                          transition: 'all 0.18s ease',
+                        }}
+                      >
+                        {t.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

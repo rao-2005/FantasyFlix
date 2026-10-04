@@ -1,3 +1,5 @@
+import axios from 'axios';
+
 /**
  * FilmU Multi-Language Stream Extractor
  * Fetches streams from FilmU (https://embed.filmu.in/#api)
@@ -44,33 +46,34 @@ export async function extractFilmuStreamDirect(params: {
           ? `${FILMU_ORIGIN}/api/singularity-tv?tmdb=${encodeURIComponent(tmdbId)}&s=${encodeURIComponent(season)}&e=${encodeURIComponent(episode)}`
           : `${FILMU_ORIGIN}/api/singularity-movie?id=${encodeURIComponent(tmdbId)}`;
 
-      const res = await fetch(endpoint, {
+      const res = await axios.get(endpoint, {
         headers: {
           Accept: 'application/json',
           Referer: `${FILMU_ORIGIN}/`,
           Origin: FILMU_ORIGIN,
           'User-Agent': CHROME_UA,
         },
+        timeout: 7000,
       });
 
-      if (res.ok) {
-        const data = await res.json();
-        const sources = data?.sources || [];
+      if (res.status === 200 && res.data) {
+        const sources = res.data?.sources || [];
         for (const s of sources) {
           if (s.url) {
             streamUrls.push(s.url);
 
             let foundAudioTracks: string[] = [];
             try {
-              const manifestRes = await fetch(s.url, {
+              const manifestRes = await axios.get(s.url, {
                 headers: {
                   Referer: `${FILMU_ORIGIN}/`,
                   Origin: FILMU_ORIGIN,
                   'User-Agent': CHROME_UA,
                 },
+                timeout: 5000,
               });
-              if (manifestRes.ok) {
-                const manifestText = await manifestRes.text();
+              if (manifestRes.status === 200 && typeof manifestRes.data === 'string') {
+                const manifestText = manifestRes.data;
                 const audioRegex = /#EXT-X-MEDIA:TYPE=AUDIO,[^\r\n]*NAME="([^"]+)"[^\r\n]*/gi;
                 let m: RegExpExecArray | null;
                 while ((m = audioRegex.exec(manifestText)) !== null) {
@@ -114,17 +117,18 @@ export async function extractFilmuStreamDirect(params: {
       }`;
       const proxyUrl = `${FILMU_ORIGIN}/api/proxy?path=${encodeURIComponent(vidRockPath)}`;
 
-      const proxyRes = await fetch(proxyUrl, {
+      const proxyRes = await axios.get(proxyUrl, {
         headers: {
           Accept: 'application/json',
           Referer: `${FILMU_ORIGIN}/`,
           Origin: FILMU_ORIGIN,
           'User-Agent': CHROME_UA,
         },
+        timeout: 6000,
       });
 
-      if (proxyRes.ok) {
-        const proxyData = await proxyRes.json();
+      if (proxyRes.status === 200 && proxyRes.data) {
+        const proxyData = proxyRes.data;
         const pSources = proxyData?.sources || [];
         let mirrorIdx = 2;
         for (const s of pSources) {
@@ -182,7 +186,7 @@ export async function extractFilmuStreamDirect(params: {
     }
 
     const defaultLang =
-      uniqueLanguages.find((l) => l.language.toLowerCase() === 'english')?.language ||
+      uniqueLanguages.find((l) => l.language.toLowerCase().includes('english'))?.language ||
       uniqueLanguages[0]?.language ||
       'English';
 

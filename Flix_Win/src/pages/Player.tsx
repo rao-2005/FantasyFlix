@@ -67,21 +67,57 @@ export function Player() {
   const mediaType = (type === 'tv' ? 'tv' : 'movie') as 'movie' | 'tv';
   const season = parseInt(searchParams.get('season') || '1', 10);
   const episode = parseInt(searchParams.get('episode') || '1', 10);
+
+  // Read saved history item as fallback for any missing parameters
+  const historyItem = useMemo(() => {
+    if (!id) return undefined;
+    return useHistoryStore.getState().getHistoryItem(id);
+  }, [id]);
+
+  const isMatchingHistory =
+    historyItem &&
+    (mediaType === 'movie' ||
+      (historyItem.seasonNumber === season && historyItem.episodeNumber === episode));
+
   // Progress (seconds) handed over from another device via continuity transfer or watch history
-  const resumeProgress = parseInt(
-    searchParams.get('progress') || String(locationState?.progress || '0'),
-    10
-  );
+  const rawProgress = searchParams.get('progress') ?? locationState?.progress;
+  const resumeProgress =
+    rawProgress !== undefined && rawProgress !== null && rawProgress !== ''
+      ? parseInt(String(rawProgress), 10)
+      : isMatchingHistory && historyItem?.progress
+      ? Math.floor(historyItem.progress)
+      : 0;
+
   // Provider (server) handed over from another device or watch history
-  const resumeProvider = searchParams.get('provider') || locationState?.provider;
-  const resumeProviderId = searchParams.get('providerId') || searchParams.get('server') || locationState?.providerId || locationState?.server;
-  const resumeProviderIndex = searchParams.get('providerIndex');
-  const resumeMirror = parseInt(
-    searchParams.get('mirror') || String(locationState?.mirror ?? 0),
-    10
-  );
+  const resumeProvider = searchParams.get('provider') || locationState?.provider || historyItem?.selectedProvider;
+  const resumeProviderId =
+    searchParams.get('providerId') ||
+    searchParams.get('server') ||
+    locationState?.providerId ||
+    locationState?.server ||
+    historyItem?.selectedProviderId;
+  const resumeProviderIndex =
+    searchParams.get('providerIndex') ||
+    (historyItem?.selectedProviderIndex !== undefined ? String(historyItem.selectedProviderIndex) : null);
+
+  const rawMirror = searchParams.get('mirror') ?? locationState?.mirror;
+  const resumeMirror =
+    rawMirror !== undefined && rawMirror !== null && rawMirror !== ''
+      ? parseInt(String(rawMirror), 10)
+      : isMatchingHistory && historyItem?.selectedMirror !== undefined
+      ? historyItem.selectedMirror
+      : 0;
 
   const currentMirrorRef = useRef(resumeMirror >= 0 ? resumeMirror : 0);
+
+  // Audio language handed over from query params, state, or watch history
+  const resumeLanguage =
+    searchParams.get('lang') ||
+    searchParams.get('language') ||
+    locationState?.selectedLanguage ||
+    locationState?.language ||
+    historyItem?.selectedLanguage ||
+    '';
 
   // Immediate provider lookup (resolves requested server on render 1)
   const requestedProviderKey = resumeProviderId || resumeProvider;
@@ -228,11 +264,37 @@ export function Player() {
   // ─── Universal Stream Extraction & Auto-Failover State ───
   const [streamUrls, setStreamUrls] = useState<string[]>([]);
   const [languages, setLanguages] = useState<Array<{ language: string; url: string; headers?: Record<string, string> }>>([]);
-  const [selectedLanguage, setSelectedLanguage] = useState<string>('');
+  const [selectedLanguage, setSelectedLanguage] = useState<string>(() => resumeLanguage || '');
+  const selectedLanguageRef = useRef<string>(resumeLanguage || '');
   const [subtitles, setSubtitles] = useState<Array<{ label?: string; lang?: string; file?: string; url?: string }>>([]);
   const [isExtracting, setIsExtracting] = useState(true);
   const [extractError, setExtractError] = useState<string | null>(null);
   const [fallbackToIframe, setFallbackToIframe] = useState(false);
+
+  // Keep ref in sync with state
+  useEffect(() => {
+    if (selectedLanguage) {
+      selectedLanguageRef.current = selectedLanguage;
+    }
+  }, [selectedLanguage]);
+
+  // Synchronize resumeLanguage if history loads/changes
+  useEffect(() => {
+    if (resumeLanguage && !selectedLanguageRef.current) {
+      selectedLanguageRef.current = resumeLanguage;
+      setSelectedLanguage(resumeLanguage);
+    }
+  }, [resumeLanguage]);
+
+  const handleLanguageChange = useCallback((lang: string) => {
+    if (!lang) return;
+    console.info(`[Player] Selected audio language: ${lang}`);
+    setSelectedLanguage(lang);
+    selectedLanguageRef.current = lang;
+    if (id) {
+      useHistoryStore.getState().updateItem(String(id), { selectedLanguage: lang });
+    }
+  }, [id]);
 
   // Auto-failover across servers and mirrors
   const triedProvidersRef = useRef<Set<string>>(new Set());
@@ -290,7 +352,6 @@ export function Player() {
     if (!id || !provider) return;
     setStreamUrls([]);
     setLanguages([]);
-    setSelectedLanguage('');
     setSubtitles([]);
     setIsExtracting(true);
     setExtractError(null);
@@ -322,8 +383,40 @@ export function Player() {
 
       if (res.success && res.streamUrls && res.streamUrls.length > 0) {
         setStreamUrls(res.streamUrls);
-        setLanguages(res.languages || []);
-        setSelectedLanguage(res.selectedLanguage || res.languages?.[0]?.language || '');
+        const extractedLangs = res.languages || [];
+        setLanguages(extractedLangs);
+
+        // Priority for language selection:
+        // 1. User's active/resumed language (matched case-insensitively in extracted languages)
+        // 2. Extractor's reported default selectedLanguage
+        // 3. First available extracted language
+        const preferredLang =
+          selectedLanguageRef.current ||
+          resumeLanguage ||
+          (id ? useHistoryStore.getState().getHistoryItem(id)?.selectedLanguage : undefined);
+
+        let chosenLang = '';
+        if (preferredLang && extractedLangs.length > 0) {
+          const match = extractedLangs.find(
+            (l: any) => l.language && l.language.trim().toLowerCase() === preferredLang.trim().toLowerCase()
+          );
+          if (match) {
+            chosenLang = match.language;
+          }
+        }
+
+        if (!chosenLang) {
+          chosenLang = preferredLang || res.selectedLanguage || extractedLangs[0]?.language || '';
+        }
+
+        setSelectedLanguage(chosenLang);
+        if (chosenLang) {
+          selectedLanguageRef.current = chosenLang;
+          if (id) {
+            useHistoryStore.getState().updateItem(String(id), { selectedLanguage: chosenLang });
+          }
+        }
+
         setSubtitles(res.subtitles || []);
         setIsExtracting(false);
       } else {
@@ -495,6 +588,7 @@ export function Player() {
         selectedProviderId: provider?.id || selectedProviderId,
         selectedProviderIndex: providers.findIndex(p => p.id === (provider?.id || selectedProviderId)),
         selectedMirror: currentMirrorRef.current,
+        selectedLanguage: selectedLanguageRef.current || selectedLanguage || undefined,
       });
     };
 
@@ -504,7 +598,7 @@ export function Player() {
       clearInterval(interval);
       save(); // final position on unmount / episode change
     };
-  }, [id, mediaType, season, episode, movieTitle, posterPath, selectedProviderId, provider, providers, resumeProgress]);
+  }, [id, mediaType, season, episode, movieTitle, posterPath, selectedProviderId, provider, providers, resumeProgress, selectedLanguage]);
 
   // ─── "Next Episode" overlay (TV only) ──────────────────────────────────
   // Appears during the last minute of an episode. Provider-agnostic: driven
@@ -558,6 +652,8 @@ export function Player() {
       providerIndex: provIndex !== -1 ? provIndex : undefined,
       progress: progressRef.current,
       duration: durationRef.current,
+      language: selectedLanguageRef.current || selectedLanguage || undefined,
+      mirror: currentMirrorRef.current,
     });
 
     // Fallback broadcast interval (every 3s)
@@ -568,6 +664,8 @@ export function Player() {
         season: mediaType === 'tv' ? season : undefined,
         episode: mediaType === 'tv' ? episode : undefined,
         isPlaying: true,
+        language: selectedLanguageRef.current || selectedLanguage || undefined,
+        mirror: currentMirrorRef.current,
       });
     }, 3_000);
 
@@ -578,10 +676,12 @@ export function Player() {
         progress: progressRef.current,
         duration: durationRef.current,
         isPlaying: false,
+        language: selectedLanguageRef.current || selectedLanguage || undefined,
+        mirror: currentMirrorRef.current,
       }, true);
       stopBroadcasting();
     };
-  }, [continuityLinked, movieTitle, id, mediaType, season, episode, selectedProviderId]);
+  }, [continuityLinked, movieTitle, id, mediaType, season, episode, selectedProviderId, selectedLanguage]);
 
   if (!provider) return <div className="page-content">No provider available</div>;
 
@@ -946,7 +1046,7 @@ export function Player() {
               streamUrls={streamUrls}
               languages={languages}
               selectedLanguage={selectedLanguage}
-              onLanguageChange={setSelectedLanguage}
+              onLanguageChange={handleLanguageChange}
               providerId={provider.id}
               providerName={provider.name}
               title={`${movieTitle}${mediaType === 'tv' ? ` — S${season}:E${episode}` : ''}`}
@@ -981,6 +1081,9 @@ export function Player() {
               }}
               onMirrorChange={(mirrorIdx) => {
                 currentMirrorRef.current = mirrorIdx;
+                if (id) {
+                  useHistoryStore.getState().updateItem(String(id), { selectedMirror: mirrorIdx });
+                }
                 if (isWPActive && wpStore.isHost) {
                   wpStore.updateRoomState({ mirror: mirrorIdx, timestamp: progressRef.current });
                 }

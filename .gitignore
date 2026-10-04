@@ -50,6 +50,9 @@ Flix_Win/release/
 *.exe
 *.apk
 *.ipa
+build_local_ipa/
+build_sim/
+
 
 # Screenshots (dropped in repo root / Flix_Win for reference)
 Screenshot *.png

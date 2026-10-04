@@ -237,6 +237,10 @@ export function ContinueWatchingRow() {
     if (item.selectedMirror !== undefined && item.selectedMirror >= 0) {
       params.set('mirror', String(item.selectedMirror));
     }
+    if (item.selectedLanguage) {
+      params.set('lang', item.selectedLanguage);
+      params.set('language', item.selectedLanguage);
+    }
 
     navigate(`/play/${item.type}/${item.id}?${params.toString()}`, {
       state: {
@@ -248,6 +252,8 @@ export function ContinueWatchingRow() {
         provider: serverName,
         mirror: item.selectedMirror ?? 0,
         progress: Math.floor(item.progress || 0),
+        selectedLanguage: item.selectedLanguage,
+        language: item.selectedLanguage,
       },
     });
   };

@@ -81,6 +81,16 @@ export function HomePage() {
   // Stable reference — memoized row won't re-render on hero rotation
   const trendingRow = React.useMemo(() => trending.slice(1), [trending]);
 
+  // Robust JS-based auto-advance timer decoupled from CSS animation cycles
+  // (Prevents runaway re-renders when macOS "Reduce Motion" shortens CSS animations to 0.01ms)
+  useEffect(() => {
+    if (heroMovies.length <= 1 || isHeroHovered) return;
+    const timer = setInterval(() => {
+      setCurrentHeroIndex((prev) => (prev + 1) % heroMovies.length);
+    }, 6000);
+    return () => clearInterval(timer);
+  }, [heroMovies.length, isHeroHovered, currentHeroIndex]);
+
   return (
     <div className="page-container">
       {/* ── Full-Bleed Cinematic Hero Section (~70vh) ── */}
@@ -261,6 +271,29 @@ export function HomePage() {
               zIndex: 20,
             }}
           >
+            {heroMovies.length > 1 && (
+              <button
+                onClick={() => setCurrentHeroIndex((prev) => (prev - 1 + heroMovies.length) % heroMovies.length)}
+                aria-label="Previous slide"
+                style={{
+                  background: 'rgba(255, 255, 255, 0.08)',
+                  border: '1px solid rgba(255, 255, 255, 0.12)',
+                  borderRadius: '50%',
+                  width: 26,
+                  height: 26,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  color: 'white',
+                  cursor: 'pointer',
+                  marginRight: 4,
+                  transition: 'all 0.2s ease',
+                }}
+              >
+                <ChevronLeft size={14} />
+              </button>
+            )}
+
             {heroMovies.map((_, index) => {
               const isSelected = currentHeroIndex === index;
               return (
@@ -284,17 +317,13 @@ export function HomePage() {
                   {isSelected && (
                     <div
                       key={`progress-${currentHeroIndex}`}
-                      onAnimationEnd={() => {
-                        if (heroMovies.length > 1) {
-                          setCurrentHeroIndex((prev) => (prev + 1) % heroMovies.length);
-                        }
-                      }}
                       style={{
                         height: '100%',
                         backgroundColor: 'var(--accent)',
                         boxShadow: '0 0 8px var(--accent-glow)',
                         borderRadius: 3,
-                        animation: 'heroProgressFill 6s linear forwards',
+                        animation: prefersReduced ? 'none' : 'heroProgressFill 6s linear forwards',
+                        width: prefersReduced ? '100%' : undefined,
                         animationPlayState: isHeroHovered ? 'paused' : 'running',
                       }}
                     />
@@ -302,6 +331,29 @@ export function HomePage() {
                 </button>
               );
             })}
+
+            {heroMovies.length > 1 && (
+              <button
+                onClick={() => setCurrentHeroIndex((prev) => (prev + 1) % heroMovies.length)}
+                aria-label="Next slide"
+                style={{
+                  background: 'rgba(255, 255, 255, 0.08)',
+                  border: '1px solid rgba(255, 255, 255, 0.12)',
+                  borderRadius: '50%',
+                  width: 26,
+                  height: 26,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  color: 'white',
+                  cursor: 'pointer',
+                  marginLeft: 4,
+                  transition: 'all 0.2s ease',
+                }}
+              >
+                <ChevronRight size={14} />
+              </button>
+            )}
           </div>
         </section>
       )}

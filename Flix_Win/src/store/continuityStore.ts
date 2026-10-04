@@ -95,6 +95,8 @@ export interface PlaybackState {
   progress: number;
   duration: number;
   isPlaying?: boolean;
+  language?: string;
+  mirror?: number;
 }
 
 export interface RemotePlayback extends PlaybackState {
