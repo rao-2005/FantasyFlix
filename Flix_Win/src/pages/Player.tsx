@@ -224,8 +224,11 @@ export function Player() {
   // Arriving via a continuity takeover or watch history: preselect the provider
   // the user was using — match by ID or name, fall back to the provider index.
   const hasRestoredProvider = useRef(false);
+  const userManuallySelectedRef = useRef(false);
   useEffect(() => {
     if (providers.length === 0) return;
+    // Once the user has manually selected a server, never override their choice
+    if (hasRestoredProvider.current || userManuallySelectedRef.current) return;
     const targetKey = resumeProviderId || resumeProvider;
     if (targetKey) {
       const targetLower = String(targetKey).toLowerCase();
@@ -304,6 +307,7 @@ export function Player() {
   // Auto-failover across servers and mirrors
   const triedProvidersRef = useRef<Set<string>>(new Set());
   const isAutoFailoverRef = useRef<boolean>(true);
+  const loadStreamLockRef = useRef<boolean>(false);
   const [allServersFailed, setAllServersFailed] = useState(false);
 
   // Reset iframe fallback on title, episode, or provider changes
@@ -335,7 +339,8 @@ export function Player() {
 
     if (next) {
       console.info(`[AutoFailover] Auto-switching from ${provider.name} to ${next.name}`);
-      selectProvider(next.id);
+      // Small delay to prevent rapid-fire cycling when multiple servers fail instantly
+      setTimeout(() => selectProvider(next.id), 500);
     } else {
       console.warn('[AutoFailover] All servers and mirrors exhausted');
       setAllServersFailed(true);
@@ -355,27 +360,31 @@ export function Player() {
 
   const loadStream = useCallback(async () => {
     if (!id || !provider) return;
-    setStreamUrls([]);
-    setLanguages([]);
-    setSubtitles([]);
-    setIsExtracting(true);
-    setExtractError(null);
-
-    if (provider.id === 'vidking') {
-      if (isAutoFailoverRef.current) {
-        tryNextProvider();
-      } else {
-        setIsExtracting(false);
-        setExtractError(`Server ${provider.name} is currently unavailable.`);
-      }
-      return;
-    }
-
-    const template = mediaType === 'tv' ? (provider.tvUrl || provider.movieUrl) : provider.movieUrl;
-    const embedUrl = buildEmbedUrl(template, { tmdbId: Number(id), season, episode });
-    const passedImdbId = locationState?.imdbId || searchParams.get('imdbId') || undefined;
+    // Prevent re-entrant calls during rapid failover cycling
+    if (loadStreamLockRef.current) return;
+    loadStreamLockRef.current = true;
 
     try {
+      setStreamUrls([]);
+      setLanguages([]);
+      setSubtitles([]);
+      setIsExtracting(true);
+      setExtractError(null);
+
+      if (provider.id === 'vidking') {
+        if (isAutoFailoverRef.current) {
+          tryNextProvider();
+        } else {
+          setIsExtracting(false);
+          setExtractError(`Server ${provider.name} is currently unavailable.`);
+        }
+        return;
+      }
+
+      const template = mediaType === 'tv' ? (provider.tvUrl || provider.movieUrl) : provider.movieUrl;
+      const embedUrl = buildEmbedUrl(template, { tmdbId: Number(id), season, episode });
+      const passedImdbId = locationState?.imdbId || searchParams.get('imdbId') || undefined;
+
       const res = await fetchProviderStream({
         providerId: provider.id,
         tmdbId: Number(id),
@@ -442,6 +451,8 @@ export function Player() {
         setExtractError(e.message || 'Stream extraction error');
         setIsExtracting(false);
       }
+    } finally {
+      loadStreamLockRef.current = false;
     }
   }, [id, mediaType, season, episode, provider, tryNextProvider]);
 
@@ -861,7 +872,9 @@ export function Player() {
                   key={p.id}
                   style={ITEM(p.id === selectedProviderId)}
                   onClick={() => {
+                    userManuallySelectedRef.current = true;
                     isAutoFailoverRef.current = false;
+                    triedProvidersRef.current.clear();
                     setAllServersFailed(false);
                     selectProvider(p.id);
                     setShowProviders(false);
@@ -1003,7 +1016,9 @@ export function Player() {
                     <button
                       key={p.id}
                       onClick={() => {
+                        userManuallySelectedRef.current = true;
                         isAutoFailoverRef.current = false;
+                        triedProvidersRef.current.clear();
                         setAllServersFailed(false);
                         selectProvider(p.id);
                       }}
@@ -1236,7 +1251,9 @@ export function Player() {
                     <button
                       key={p.id}
                       onClick={() => {
+                        userManuallySelectedRef.current = true;
                         isAutoFailoverRef.current = false;
+                        triedProvidersRef.current.clear();
                         setAllServersFailed(false);
                         selectProvider(p.id);
                       }}

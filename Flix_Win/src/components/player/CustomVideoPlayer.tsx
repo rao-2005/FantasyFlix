@@ -3,6 +3,7 @@ import Hls from 'hls.js';
 import {
   Play,
   Pause,
+  Volume1,
   Volume2,
   VolumeX,
   Maximize,
@@ -597,7 +598,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     }, 650);
   }, []);
 
-  // Central play/pause visual ripple feedback when clicking empty space
+  // Central play/pause visual ripple feedback when clicking empty space or pressing space/k
   const [playPauseFeedback, setPlayPauseFeedback] = useState<{ type: 'play' | 'pause'; id: number } | null>(null);
   const playPauseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -609,10 +610,23 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     }, 450);
   }, []);
 
+  // Central volume feedback overlay (shows volume icon + percentage bar)
+  const [volumeFeedback, setVolumeFeedback] = useState<{ level: number; muted: boolean; id: number } | null>(null);
+  const volumeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const triggerVolumeFeedback = useCallback((level: number, muted: boolean) => {
+    if (volumeTimerRef.current) clearTimeout(volumeTimerRef.current);
+    setVolumeFeedback({ level, muted, id: Date.now() });
+    volumeTimerRef.current = setTimeout(() => {
+      setVolumeFeedback(null);
+    }, 700);
+  }, []);
+
   useEffect(() => {
     return () => {
       if (seekTimerRef.current) clearTimeout(seekTimerRef.current);
       if (playPauseTimerRef.current) clearTimeout(playPauseTimerRef.current);
+      if (volumeTimerRef.current) clearTimeout(volumeTimerRef.current);
     };
   }, []);
 
@@ -1286,21 +1300,28 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     const next = !isMuted;
     video.muted = next;
     setIsMuted(next);
+    triggerVolumeFeedback(video.volume, next);
     triggerControls();
   };
 
-  const changeVolume = (val: number) => {
+  const changeVolume = (val: number, showFeedback = false) => {
     const video = videoRef.current;
     if (!video) return;
     const clamped = Math.max(0, Math.min(1, val));
     video.volume = clamped;
     setVolume(clamped);
+    let muted = isMuted;
     if (clamped === 0) {
       setIsMuted(true);
       video.muted = true;
+      muted = true;
     } else if (isMuted) {
       setIsMuted(false);
       video.muted = false;
+      muted = false;
+    }
+    if (showFeedback) {
+      triggerVolumeFeedback(clamped, muted);
     }
     triggerControls();
   };
@@ -1351,6 +1372,12 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
         case 'k':
           e.preventDefault();
           togglePlay();
+          // Show central play/pause feedback from keyboard too
+          {
+            const vid = videoRef.current;
+            // After togglePlay, the video state has flipped
+            triggerPlayPauseFeedback(vid && !vid.paused ? 'play' : 'pause');
+          }
           break;
         case 'arrowleft':
         case 'j':
@@ -1366,11 +1393,11 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
           break;
         case 'arrowup':
           e.preventDefault();
-          changeVolume(volume + 0.05);
+          changeVolume(volume + 0.05, true);
           break;
         case 'arrowdown':
           e.preventDefault();
-          changeVolume(volume - 0.05);
+          changeVolume(volume - 0.05, true);
           break;
         case 'f':
           e.preventDefault();
@@ -1421,6 +1448,35 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [volume, isMuted, isPlaying, subtitleSize, subtitles, selectedSubtitle, handleSubtitleOffsetChange, onCloseExternalMenus, triggerControls]);
+
+  // Scroll wheel / trackpad volume control with visual feedback
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const video = videoRef.current;
+      if (!video) return;
+      // deltaY < 0 = scroll up = volume up; deltaY > 0 = scroll down = volume down
+      const delta = e.deltaY < 0 ? 0.05 : -0.05;
+      const newVol = Math.max(0, Math.min(1, video.volume + delta));
+      video.volume = newVol;
+      setVolume(newVol);
+      if (newVol === 0) {
+        setIsMuted(true);
+        video.muted = true;
+      } else if (video.muted) {
+        setIsMuted(false);
+        video.muted = false;
+      }
+      triggerVolumeFeedback(newVol, newVol === 0);
+      triggerControls();
+    };
+
+    container.addEventListener('wheel', onWheel, { passive: false });
+    return () => container.removeEventListener('wheel', onWheel);
+  }, [triggerVolumeFeedback, triggerControls]);
 
   // Double-click to seek left / right, single click empty space to play/pause
   const handleVideoClick = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -1850,6 +1906,78 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
               ) : (
                 <Pause size={34} fill="#fff" />
               )}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Central Volume Feedback Overlay */}
+      <AnimatePresence>
+        {volumeFeedback && (
+          <motion.div
+            key={volumeFeedback.id}
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.2 }}
+            style={{
+              position: 'absolute',
+              inset: 0,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              zIndex: 30,
+              pointerEvents: 'none',
+            }}
+          >
+            <motion.div
+              initial={{ scale: 0.65 }}
+              animate={{ scale: 1 }}
+              exit={{ scale: 1.15, opacity: 0 }}
+              transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 8,
+                width: 96,
+                height: 96,
+                borderRadius: 20,
+                background: 'rgba(15, 15, 22, 0.65)',
+                backdropFilter: 'blur(20px)',
+                WebkitBackdropFilter: 'blur(20px)',
+                border: '1px solid rgba(255, 255, 255, 0.22)',
+                boxShadow: '0 8px 32px rgba(0, 0, 0, 0.65), 0 0 24px rgba(139, 92, 246, 0.3)',
+                color: '#fff',
+              }}
+            >
+              {volumeFeedback.muted || volumeFeedback.level === 0 ? (
+                <VolumeX size={30} />
+              ) : volumeFeedback.level < 0.5 ? (
+                <Volume1 size={30} />
+              ) : (
+                <Volume2 size={30} />
+              )}
+              {/* Volume bar */}
+              <div style={{
+                width: 56,
+                height: 4,
+                borderRadius: 2,
+                background: 'rgba(255, 255, 255, 0.2)',
+                overflow: 'hidden',
+              }}>
+                <div style={{
+                  width: `${Math.round((volumeFeedback.muted ? 0 : volumeFeedback.level) * 100)}%`,
+                  height: '100%',
+                  borderRadius: 2,
+                  background: 'linear-gradient(90deg, #a78bfa, #8b5cf6)',
+                  transition: 'width 0.1s ease',
+                }} />
+              </div>
+              <span style={{ fontSize: 12, fontWeight: 700, opacity: 0.85 }}>
+                {volumeFeedback.muted ? 'Muted' : `${Math.round(volumeFeedback.level * 100)}%`}
+              </span>
             </motion.div>
           </motion.div>
         )}
