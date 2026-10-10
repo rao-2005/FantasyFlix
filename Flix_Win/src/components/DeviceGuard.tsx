@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { getDocument, setDocument, mergeDocument, queryDocuments } from '../utils/firestoreRest';
+import { Shield, Clock, Clapperboard, Send } from 'lucide-react';
 
 // ─── Platform Detection ───────────────────────────────────────────────────────
 
@@ -211,8 +212,13 @@ export default function DeviceGuard({ children }: { children: React.ReactNode })
   if (!isReady || !deviceData) {
     return (
       <GateScreen>
-        <Spinner />
-        <GateText>Verifying device…</GateText>
+        <GateCard>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: 28 }}>
+            <div style={spinnerRingStyle} />
+          </div>
+          <GateTitle>Starting up…</GateTitle>
+          <GateSubtitle>Verifying your device, just a moment.</GateSubtitle>
+        </GateCard>
       </GateScreen>
     );
   }
@@ -221,42 +227,78 @@ export default function DeviceGuard({ children }: { children: React.ReactNode })
     if (!deviceData.name) {
       return (
         <GateScreen>
-          <div style={{ fontSize: 72, marginBottom: 8 }}>🎬</div>
-          <GateTitle>Who are you?</GateTitle>
-          <GateSubtitle>
-            This app requires admin approval.<br />
-            Enter your name to request access.
-          </GateSubtitle>
-          <div style={{ width: '100%', maxWidth: 360, marginTop: 32 }}>
-            <input
-              style={inputStyle}
-              placeholder="Enter your name…"
-              value={inputName}
-              onChange={e => setInputName(e.target.value)}
-              onKeyDown={e => e.key === 'Enter' && handleSubmitName()}
-              maxLength={50}
-              autoFocus
-            />
-            <button
-              style={{ ...btnStyle, opacity: (!inputName.trim() || isSubmitting) ? 0.5 : 1 }}
-              onClick={handleSubmitName}
-              disabled={!inputName.trim() || isSubmitting}
-            >
-              {isSubmitting ? 'Sending…' : 'Request Access'}
-            </button>
-          </div>
+          <GateCard>
+            <GateIconBadge color="var(--accent, #8B5CF7)" glow="rgba(139,92,247,0.3)">
+              <Clapperboard size={28} color="#fff" strokeWidth={1.5} />
+            </GateIconBadge>
+            <GateTitle>Welcome to FantasyFlix</GateTitle>
+            <GateSubtitle>
+              This app requires admin approval.<br />
+              Enter your name to request access.
+            </GateSubtitle>
+
+            <div style={{ width: '100%', marginTop: 28 }}>
+              <input
+                style={inputStyle}
+                placeholder="Enter your name…"
+                value={inputName}
+                onChange={e => setInputName(e.target.value)}
+                onKeyDown={e => e.key === 'Enter' && handleSubmitName()}
+                maxLength={50}
+                autoFocus
+              />
+              <button
+                style={{
+                  ...btnStyle,
+                  opacity: (!inputName.trim() || isSubmitting) ? 0.45 : 1,
+                  cursor: (!inputName.trim() || isSubmitting) ? 'not-allowed' : 'pointer',
+                }}
+                onClick={handleSubmitName}
+                disabled={!inputName.trim() || isSubmitting}
+              >
+                <Send size={16} style={{ marginRight: 8, verticalAlign: 'middle', display: 'inline' }} />
+                {isSubmitting ? 'Sending request…' : 'Request Access'}
+              </button>
+            </div>
+          </GateCard>
         </GateScreen>
       );
     }
 
     return (
       <GateScreen>
-        <div style={{ fontSize: 72, marginBottom: 8 }}>⏳</div>
-        <GateTitle>Pending Approval</GateTitle>
-        <GateSubtitle>
-          Hi {deviceData.name}! Your request has been sent to the admin.<br />
-          You'll be let in once it's approved.
-        </GateSubtitle>
+        <GateCard>
+          {/* Animated pending icon */}
+          <GateIconBadge color="#a78bfa" glow="rgba(167,139,250,0.35)">
+            <Clock size={28} color="#fff" strokeWidth={1.5} />
+          </GateIconBadge>
+
+          <GateTitle>Pending Approval</GateTitle>
+          <GateSubtitle>
+            Hi <strong style={{ color: 'var(--text, #F3F1FA)', fontWeight: 600 }}>{deviceData.name}</strong>!
+            Your request has been sent to the admin.
+            <br />You'll be let in once it's approved.
+          </GateSubtitle>
+
+          {/* Status pill */}
+          <div style={{
+            display: 'inline-flex', alignItems: 'center', gap: 8,
+            marginTop: 28, padding: '8px 16px',
+            background: 'rgba(167,139,250,0.1)',
+            border: '1px solid rgba(167,139,250,0.25)',
+            borderRadius: 100,
+          }}>
+            <span style={{
+              width: 7, height: 7, borderRadius: '50%',
+              background: '#a78bfa',
+              boxShadow: '0 0 8px rgba(167,139,250,0.8)',
+              animation: 'ffPulse 2s ease-in-out infinite',
+            }} />
+            <span style={{ fontSize: 12, color: 'rgba(167,139,250,0.9)', fontWeight: 500, letterSpacing: '0.03em' }}>
+              Waiting for approval
+            </span>
+          </div>
+        </GateCard>
       </GateScreen>
     );
   }
@@ -272,32 +314,120 @@ function GateScreen({ children }: { children: React.ReactNode }) {
       position: 'fixed', inset: 0,
       display: 'flex', flexDirection: 'column',
       alignItems: 'center', justifyContent: 'center',
-      backgroundColor: 'var(--void, #07060C)', color: 'var(--text, #F3F1FA)',
+      backgroundColor: 'var(--void, #07060C)',
       padding: 32, userSelect: 'none',
       zIndex: 99999,
+      overflow: 'hidden',
     }}>
-      <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
+      <style>{`
+        @keyframes spin { to { transform: rotate(360deg); } }
+        @keyframes ffPulse {
+          0%, 100% { opacity: 1; transform: scale(1); }
+          50% { opacity: 0.5; transform: scale(0.85); }
+        }
+        @keyframes ffOrb1 {
+          0%, 100% { transform: translate(-50%, -50%) scale(1); opacity: 0.35; }
+          50% { transform: translate(-50%, -50%) scale(1.15); opacity: 0.25; }
+        }
+        @keyframes ffOrb2 {
+          0%, 100% { transform: translate(-50%, -50%) scale(1.1); opacity: 0.2; }
+          50% { transform: translate(-50%, -50%) scale(0.95); opacity: 0.3; }
+        }
+        .ff-gate-input:focus {
+          border-color: var(--accent, #8B5CF7) !important;
+          box-shadow: 0 0 0 3px rgba(139,92,247,0.15) !important;
+        }
+        .ff-gate-input::placeholder { color: rgba(141, 136, 163, 0.6); }
+      `}</style>
+
+      {/* Ambient background orbs */}
+      <div style={{
+        position: 'absolute', top: '30%', left: '50%',
+        width: 700, height: 700, borderRadius: '50%',
+        background: 'radial-gradient(circle, rgba(139,92,247,0.18) 0%, transparent 70%)',
+        transform: 'translate(-50%, -50%)',
+        pointerEvents: 'none',
+        animation: 'ffOrb1 8s ease-in-out infinite',
+      }} />
+      <div style={{
+        position: 'absolute', bottom: '15%', right: '20%',
+        width: 400, height: 400, borderRadius: '50%',
+        background: 'radial-gradient(circle, rgba(99,102,241,0.12) 0%, transparent 70%)',
+        pointerEvents: 'none',
+        animation: 'ffOrb2 11s ease-in-out infinite',
+      }} />
+
+      {/* Logo mark */}
+      <div style={{
+        display: 'flex', alignItems: 'center', gap: 10,
+        marginBottom: 40, position: 'relative', zIndex: 1,
+      }}>
+        <div style={{
+          width: 36, height: 36, borderRadius: 10,
+          background: 'linear-gradient(135deg, #8B5CF7 0%, #6366f1 100%)',
+          display: 'flex', alignItems: 'center', justifyContent: 'center',
+          boxShadow: '0 4px 16px rgba(139,92,247,0.4)',
+        }}>
+          <Shield size={18} color="#fff" strokeWidth={2} />
+        </div>
+        <span style={{
+          fontSize: 18, fontWeight: 700, color: 'var(--text, #F3F1FA)',
+          letterSpacing: '-0.025em',
+        }}>FantasyFlix</span>
+      </div>
+
       {children}
     </div>
   );
 }
 
-function Spinner() {
+function GateCard({ children }: { children: React.ReactNode }) {
   return (
     <div style={{
-      width: 48, height: 48,
-      border: '3px solid rgba(255,255,255,0.08)',
-      borderTopColor: 'var(--accent, #8B5CF7)',
-      borderRadius: '50%',
-      animation: 'spin 0.8s linear infinite',
-      marginBottom: 20,
-    }} />
+      position: 'relative', zIndex: 1,
+      width: '100%', maxWidth: 400,
+      background: 'rgba(20, 16, 32, 0.85)',
+      border: '1px solid rgba(139,92,247,0.2)',
+      borderRadius: 24,
+      padding: '40px 36px',
+      backdropFilter: 'blur(20px)',
+      boxShadow: '0 24px 60px rgba(0,0,0,0.6), 0 0 0 1px rgba(139,92,247,0.1) inset',
+      textAlign: 'center',
+    }}>
+      {children}
+    </div>
+  );
+}
+
+function GateIconBadge({ children, color, glow }: { children: React.ReactNode; color: string; glow: string }) {
+  return (
+    <div style={{
+      width: 68, height: 68, borderRadius: '50%',
+      background: `linear-gradient(135deg, ${color}33, ${color}1a)`,
+      border: `1.5px solid ${color}55`,
+      display: 'flex', alignItems: 'center', justifyContent: 'center',
+      margin: '0 auto 24px auto',
+      boxShadow: `0 0 32px ${glow}, 0 8px 24px rgba(0,0,0,0.3)`,
+    }}>
+      <div style={{
+        width: 48, height: 48, borderRadius: '50%',
+        background: `linear-gradient(135deg, ${color}cc, ${color}99)`,
+        display: 'flex', alignItems: 'center', justifyContent: 'center',
+        boxShadow: `0 4px 16px ${glow}`,
+      }}>
+        {children}
+      </div>
+    </div>
   );
 }
 
 function GateTitle({ children }: { children: React.ReactNode }) {
   return (
-    <h1 style={{ fontSize: 28, fontWeight: 700, marginBottom: 12, marginTop: 8, textAlign: 'center', letterSpacing: '-0.025em' }}>
+    <h1 style={{
+      fontSize: 24, fontWeight: 700, marginBottom: 10, marginTop: 0,
+      color: 'var(--text, #F3F1FA)',
+      letterSpacing: '-0.025em', lineHeight: 1.2,
+    }}>
       {children}
     </h1>
   );
@@ -305,37 +435,48 @@ function GateTitle({ children }: { children: React.ReactNode }) {
 
 function GateSubtitle({ children }: { children: React.ReactNode }) {
   return (
-    <p style={{ fontSize: 15, color: 'var(--muted, #8D88A3)', textAlign: 'center', lineHeight: 1.6, maxWidth: 360 }}>
+    <p style={{
+      fontSize: 14, color: 'var(--muted, #8D88A3)',
+      lineHeight: 1.65, maxWidth: 300, margin: '0 auto',
+    }}>
       {children}
     </p>
   );
 }
 
-function GateText({ children }: { children: React.ReactNode }) {
-  return (
-    <p style={{ fontSize: 15, color: 'var(--muted, #8D88A3)', marginTop: 16 }}>
-      {children}
-    </p>
-  );
-}
+// ─── Spinner ─────────────────────────────────────────────────────────────────
+
+const spinnerRingStyle: React.CSSProperties = {
+  width: 52, height: 52,
+  border: '2.5px solid rgba(139,92,247,0.15)',
+  borderTopColor: 'var(--accent, #8B5CF7)',
+  borderRadius: '50%',
+  animation: 'spin 0.85s linear infinite',
+};
+
+// ─── Shared styles ────────────────────────────────────────────────────────────
 
 const inputStyle: React.CSSProperties = {
   display: 'block', width: '100%',
-  padding: '14px 16px', marginBottom: 12,
-  background: 'var(--raised, #15121F)',
-  border: '1px solid var(--line, rgba(255,255,255,0.08))',
-  borderRadius: 12, color: 'var(--text, #F3F1FA)',
+  padding: '13px 16px', marginBottom: 12,
+  background: 'rgba(255,255,255,0.04)',
+  border: '1px solid rgba(255,255,255,0.1)',
+  borderRadius: 14, color: 'var(--text, #F3F1FA)',
   fontSize: 15, outline: 'none',
   boxSizing: 'border-box',
+  transition: 'border-color 0.2s, box-shadow 0.2s',
 };
 
 const btnStyle: React.CSSProperties = {
-  display: 'block', width: '100%',
-  padding: '14px 16px',
-  background: 'var(--accent, #8B5CF7)',
-  border: 'none', borderRadius: 12,
+  display: 'flex', alignItems: 'center', justifyContent: 'center',
+  width: '100%',
+  padding: '14px 20px',
+  background: 'linear-gradient(135deg, #8B5CF7 0%, #6366f1 100%)',
+  border: 'none', borderRadius: 14,
   color: 'white', fontSize: 15, fontWeight: 600,
-  cursor: 'pointer', transition: 'opacity 0.2s',
+  transition: 'opacity 0.2s, transform 0.15s',
   boxSizing: 'border-box',
-  boxShadow: '0 4px 14px var(--accent-glow, rgba(139, 92, 247, 0.35))',
+  boxShadow: '0 4px 20px rgba(139,92,247,0.45)',
+  letterSpacing: '-0.01em',
+  gap: 8,
 };

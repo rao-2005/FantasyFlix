@@ -123,6 +123,9 @@ function createWindow() {
       // Allow embedded iframes (video providers) to autoplay
       autoplayPolicy: 'no-user-gesture-required',
       backgroundThrottling: false,
+      // Needed so that file:// origin can embed YouTube/nocookie iframes
+      // without cross-origin security errors (Error 153 / black player).
+      webSecurity: false,
     },
   })
 
@@ -308,9 +311,8 @@ app.whenReady().then(() => {
 
   // ─── YouTube embed fix (Error 153) ───────────────────────────────────────
   // In production, the app loads from file:// which YouTube rejects as an
-  // invalid embed origin, causing Error 153. We intercept all requests to
-  // YouTube / youtube-nocookie and inject a valid Referer + Origin so the
-  // player config endpoint accepts the embed.
+  // invalid embed origin, causing Error 153.
+  // Fix 1: Spoof Referer + Origin on outgoing requests.
   session.defaultSession.webRequest.onBeforeSendHeaders(
     { urls: ['*://*.youtube.com/*', '*://*.youtube-nocookie.com/*', '*://*.ytimg.com/*', '*://*.googlevideo.com/*'] },
     (details, callback) => {
@@ -318,6 +320,34 @@ app.whenReady().then(() => {
       headers['Referer'] = 'https://www.youtube.com/'
       headers['Origin'] = 'https://www.youtube.com'
       callback({ requestHeaders: headers })
+    }
+  )
+
+  // Fix 2: Strip X-Frame-Options and loosen CSP from YouTube responses.
+  // YouTube sends X-Frame-Options: SAMEORIGIN and a restrictive frame-ancestors
+  // CSP that blocks the iframe when loaded from file://. We remove those headers
+  // so the renderer can display the embed without a security violation.
+  session.defaultSession.webRequest.onHeadersReceived(
+    { urls: ['*://*.youtube.com/*', '*://*.youtube-nocookie.com/*', '*://*.ytimg.com/*', '*://*.googlevideo.com/*'] },
+    (details, callback) => {
+      const headers: Record<string, string | string[]> = { ...details.responseHeaders }
+      // Remove frame-blocking headers (case-insensitive keys may vary)
+      for (const key of Object.keys(headers)) {
+        const lk = key.toLowerCase()
+        if (lk === 'x-frame-options') {
+          delete headers[key]
+        } else if (lk === 'content-security-policy') {
+          // Strip frame-ancestors directive so our iframe is not blocked
+          const csp = (Array.isArray(headers[key]) ? headers[key][0] : headers[key]) as string
+          const relaxed = csp.replace(/frame-ancestors[^;]*(;|$)/gi, '').trim()
+          if (relaxed) {
+            headers[key] = relaxed
+          } else {
+            delete headers[key]
+          }
+        }
+      }
+      callback({ responseHeaders: headers })
     }
   )
 
