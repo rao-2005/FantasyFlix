@@ -648,7 +648,7 @@ export function Player() {
     return () => clearInterval(check);
   }, [id, mediaType, season, episode]);
 
-  const gotoNextEpisode = () => {
+  const gotoNextEpisode = useCallback(() => {
     const navState = { title: movieTitle, poster: posterPath, backdrop: backdropPath };
     if (episode < episodeCount) {
       const nextEp = episode + 1;
@@ -663,7 +663,7 @@ export function Player() {
       }
       navigate(`/play/tv/${id}?season=${nextSeason}&episode=1`, { replace: true, state: navState });
     }
-  };
+  }, [movieTitle, posterPath, backdropPath, episode, episodeCount, isWPActive, wpStore, season, totalSeasons, navigate, id]);
 
   useEffect(() => {
     if (!continuityLinked || !movieTitle || !provider) return;
@@ -737,6 +737,32 @@ export function Player() {
     !fallbackToIframe &&
     streamUrls.length > 0 &&
     !isExtracting;
+
+  // ── Stable callbacks for CustomVideoPlayer to prevent infinite re-render loops ──
+  // These MUST be useCallback-wrapped; inline lambdas cause the onMirrorChange
+  // useEffect in CustomVideoPlayer to fire on every render → infinite loop.
+  const handleMirrorChange = useCallback((mirrorIdx: number) => {
+    currentMirrorRef.current = mirrorIdx;
+    if (id) {
+      useHistoryStore.getState().updateItem(String(id), { selectedMirror: mirrorIdx });
+    }
+    if (isWPActive && wpStoreRef.current.isHost) {
+      wpStoreRef.current.updateRoomState({ mirror: mirrorIdx, timestamp: progressRef.current });
+    }
+  }, [id, isWPActive]);
+
+  const handleSeek = useCallback((time: number) => {
+    progressRef.current = Math.floor(time);
+    if (isWPActive && wpStoreRef.current.isHost) {
+      wpStoreRef.current.updateRoomState({ timestamp: Math.floor(time) });
+    }
+  }, [isWPActive]);
+
+  const handleAllMirrorsFailed = useCallback(() => {
+    if (isAutoFailoverRef.current) {
+      tryNextProvider();
+    }
+  }, [tryNextProvider]);
 
   // Close header menus (season, episode, provider) on Escape key
   useEffect(() => {
@@ -1107,26 +1133,9 @@ export function Player() {
               onNextEpisode={gotoNextEpisode}
               isFullscreen={isFullscreen}
               onToggleFullscreen={toggleFullscreen}
-              onAllMirrorsFailed={() => {
-                if (isAutoFailoverRef.current) {
-                  tryNextProvider();
-                }
-              }}
-              onMirrorChange={(mirrorIdx) => {
-                currentMirrorRef.current = mirrorIdx;
-                if (id) {
-                  useHistoryStore.getState().updateItem(String(id), { selectedMirror: mirrorIdx });
-                }
-                if (isWPActive && wpStore.isHost) {
-                  wpStore.updateRoomState({ mirror: mirrorIdx, timestamp: progressRef.current });
-                }
-              }}
-              onSeek={(time) => {
-                progressRef.current = Math.floor(time);
-                if (isWPActive && wpStore.isHost) {
-                  wpStore.updateRoomState({ timestamp: Math.floor(time) });
-                }
-              }}
+              onAllMirrorsFailed={handleAllMirrorsFailed}
+              onMirrorChange={handleMirrorChange}
+              onSeek={handleSeek}
               onTimeUpdate={(cur, dur) => {
                 if (cur > 0) {
                   isAutoFailoverRef.current = false;

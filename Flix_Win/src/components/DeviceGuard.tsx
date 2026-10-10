@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useRef } from 'react';
+import appLogo from '../assets/app-logo.png';
 import { getDocument, setDocument, mergeDocument, queryDocuments } from '../utils/firestoreRest';
-import { Shield, Clock, Clapperboard, Send } from 'lucide-react';
+import { Clock, Clapperboard, Send } from 'lucide-react';
 
 // ─── Platform Detection ───────────────────────────────────────────────────────
 
@@ -362,14 +363,15 @@ function GateScreen({ children }: { children: React.ReactNode }) {
         display: 'flex', alignItems: 'center', gap: 10,
         marginBottom: 40, position: 'relative', zIndex: 1,
       }}>
-        <div style={{
-          width: 36, height: 36, borderRadius: 10,
-          background: 'linear-gradient(135deg, #8B5CF7 0%, #6366f1 100%)',
-          display: 'flex', alignItems: 'center', justifyContent: 'center',
-          boxShadow: '0 4px 16px rgba(139,92,247,0.4)',
-        }}>
-          <Shield size={18} color="#fff" strokeWidth={2} />
-        </div>
+        <img
+          src={appLogo}
+          alt="FantasyFlix"
+          style={{
+            width: 36, height: 36, borderRadius: 10,
+            objectFit: 'cover',
+            boxShadow: '0 4px 16px rgba(139,92,247,0.4)',
+          }}
+        />
         <span style={{
           fontSize: 18, fontWeight: 700, color: 'var(--text, #F3F1FA)',
           letterSpacing: '-0.025em',

@@ -611,15 +611,19 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   }, []);
 
   // Central volume feedback overlay (shows volume icon + percentage bar)
-  const [volumeFeedback, setVolumeFeedback] = useState<{ level: number; muted: boolean; id: number } | null>(null);
+  // We keep a single mounted overlay and update its values in-place so that
+  // holding the arrow key slides the bar smoothly instead of flash-spawning.
+  const [volumeFeedback, setVolumeFeedback] = useState<{ level: number; muted: boolean } | null>(null);
+  const [volumeVisible, setVolumeVisible] = useState(false);
   const volumeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const triggerVolumeFeedback = useCallback((level: number, muted: boolean) => {
     if (volumeTimerRef.current) clearTimeout(volumeTimerRef.current);
-    setVolumeFeedback({ level, muted, id: Date.now() });
+    setVolumeFeedback({ level, muted });
+    setVolumeVisible(true);
     volumeTimerRef.current = setTimeout(() => {
-      setVolumeFeedback(null);
-    }, 700);
+      setVolumeVisible(false);
+    }, 900);
   }, []);
 
   useEffect(() => {
@@ -1911,77 +1915,75 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
         )}
       </AnimatePresence>
 
-      {/* Central Volume Feedback Overlay */}
-      <AnimatePresence>
-        {volumeFeedback && (
-          <motion.div
-            key={volumeFeedback.id}
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.2 }}
-            style={{
-              position: 'absolute',
-              inset: 0,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              zIndex: 30,
-              pointerEvents: 'none',
-            }}
-          >
-            <motion.div
-              initial={{ scale: 0.65 }}
-              animate={{ scale: 1 }}
-              exit={{ scale: 1.15, opacity: 0 }}
-              transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
-              style={{
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: 8,
-                width: 96,
-                height: 96,
-                borderRadius: 20,
-                background: 'rgba(15, 15, 22, 0.65)',
-                backdropFilter: 'blur(20px)',
-                WebkitBackdropFilter: 'blur(20px)',
-                border: '1px solid rgba(255, 255, 255, 0.22)',
-                boxShadow: '0 8px 32px rgba(0, 0, 0, 0.65), 0 0 24px rgba(139, 92, 246, 0.3)',
-                color: '#fff',
-              }}
-            >
-              {volumeFeedback.muted || volumeFeedback.level === 0 ? (
-                <VolumeX size={30} />
-              ) : volumeFeedback.level < 0.5 ? (
-                <Volume1 size={30} />
-              ) : (
-                <Volume2 size={30} />
-              )}
-              {/* Volume bar */}
-              <div style={{
-                width: 56,
-                height: 4,
-                borderRadius: 2,
-                background: 'rgba(255, 255, 255, 0.2)',
-                overflow: 'hidden',
-              }}>
-                <div style={{
-                  width: `${Math.round((volumeFeedback.muted ? 0 : volumeFeedback.level) * 100)}%`,
-                  height: '100%',
-                  borderRadius: 2,
-                  background: 'linear-gradient(90deg, #a78bfa, #8b5cf6)',
-                  transition: 'width 0.1s ease',
-                }} />
-              </div>
-              <span style={{ fontSize: 12, fontWeight: 700, opacity: 0.85 }}>
-                {volumeFeedback.muted ? 'Muted' : `${Math.round(volumeFeedback.level * 100)}%`}
-              </span>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {/* Central Volume Feedback Overlay — stays mounted, transitions values in-place */}
+      <div
+        style={{
+          position: 'absolute',
+          inset: 0,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          zIndex: 30,
+          pointerEvents: 'none',
+          // Fade the whole overlay in/out
+          opacity: volumeVisible ? 1 : 0,
+          transition: 'opacity 0.22s ease',
+        }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 8,
+            width: 96,
+            height: 96,
+            borderRadius: 20,
+            background: 'rgba(15, 15, 22, 0.65)',
+            backdropFilter: 'blur(20px)',
+            WebkitBackdropFilter: 'blur(20px)',
+            border: '1px solid rgba(255, 255, 255, 0.22)',
+            boxShadow: '0 8px 32px rgba(0, 0, 0, 0.65), 0 0 24px rgba(139, 92, 246, 0.3)',
+            color: '#fff',
+            transform: volumeVisible ? 'scale(1)' : 'scale(0.92)',
+            transition: 'transform 0.22s cubic-bezier(0.16,1,0.3,1)',
+          }}
+        >
+          {volumeFeedback && (
+            volumeFeedback.muted || volumeFeedback.level === 0 ? (
+              <VolumeX size={30} />
+            ) : volumeFeedback.level < 0.5 ? (
+              <Volume1 size={30} />
+            ) : (
+              <Volume2 size={30} />
+            )
+          )}
+          {/* Volume bar — CSS transition slides it smoothly */}
+          <div style={{
+            width: 56,
+            height: 4,
+            borderRadius: 2,
+            background: 'rgba(255, 255, 255, 0.2)',
+            overflow: 'hidden',
+          }}>
+            <div style={{
+              width: volumeFeedback
+                ? `${Math.round((volumeFeedback.muted ? 0 : volumeFeedback.level) * 100)}%`
+                : '0%',
+              height: '100%',
+              borderRadius: 2,
+              background: 'linear-gradient(90deg, #a78bfa, #8b5cf6)',
+              transition: 'width 0.12s ease',
+            }} />
+          </div>
+          <span style={{ fontSize: 12, fontWeight: 700, opacity: 0.85 }}>
+            {volumeFeedback
+              ? (volumeFeedback.muted ? 'Muted' : `${Math.round(volumeFeedback.level * 100)}%`)
+              : ''}
+          </span>
+        </div>
+      </div>
 
       {/* ── OVERLAY CONTROLS ── */}
       <AnimatePresence>
