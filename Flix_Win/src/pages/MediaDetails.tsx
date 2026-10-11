@@ -234,33 +234,14 @@ function MoreLikeThisSection({ id, mediaType }: { id: number; mediaType: 'movie'
                   to={`/media/${item.media_type || mediaType}/${item.id}`}
                   style={{ textDecoration: 'none', color: 'inherit', display: 'block', flexShrink: 0 }}
                 >
-                  <motion.div
-                    whileHover={{ y: -6, scale: 1.04 }}
-                    transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-                    style={{ width: 140, cursor: 'pointer' }}
-                  >
-                    <div style={{
-                      width: 140, height: 210, borderRadius: 12, overflow: 'hidden',
-                      background: 'var(--surface)', border: '1px solid var(--line)',
-                      boxShadow: '0 6px 20px rgba(0,0,0,0.5)',
-                      transition: 'border-color 0.2s, box-shadow 0.2s',
-                    }}
-                      onMouseEnter={e => {
-                        e.currentTarget.style.borderColor = 'rgba(139,92,247,0.5)';
-                        e.currentTarget.style.boxShadow = '0 10px 28px rgba(0,0,0,0.7), 0 0 18px var(--accent-glow)';
-                      }}
-                      onMouseLeave={e => {
-                        e.currentTarget.style.borderColor = 'var(--line)';
-                        e.currentTarget.style.boxShadow = '0 6px 20px rgba(0,0,0,0.5)';
-                      }}
-                    >
+                  <div className="poster-tile" style={{ width: 140 }}>
+                    <div className="poster-tile-image-wrap" style={{ height: 210, borderRadius: 12 }}>
                       {item.poster_path ? (
                         <img
                           src={`https://image.tmdb.org/t/p/w342${item.poster_path}`}
                           alt={item.title || item.name}
                           loading="lazy"
                           decoding="async"
-                          style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
                         />
                       ) : (
                         <div style={{
@@ -270,20 +251,23 @@ function MoreLikeThisSection({ id, mediaType }: { id: number; mediaType: 'movie'
                           <Film size={32} style={{ opacity: 0.3 }} />
                         </div>
                       )}
+
+                      {/* Hover overlay — title, year, rating */}
+                      <div className="poster-card-overlay">
+                        <div style={{ fontSize: 13, fontWeight: 700, color: '#ffffff', lineHeight: 1.25 }}>
+                          {item.title || item.name}
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 4, fontSize: 11, color: 'var(--muted)' }}>
+                          <span>{item.release_date?.substring(0, 4) || item.first_air_date?.substring(0, 4)}</span>
+                          {item.vote_average ? (
+                            <span style={{ color: '#fbbf24' }}>★ {item.vote_average.toFixed(1)}</span>
+                          ) : null}
+                        </div>
+                      </div>
                     </div>
-                    <p style={{
-                      fontSize: '0.78rem', fontWeight: 600, color: 'var(--text)',
-                      marginTop: 8, whiteSpace: 'nowrap', overflow: 'hidden',
-                      textOverflow: 'ellipsis', letterSpacing: '-0.01em',
-                    }}>
-                      {item.title || item.name}
-                    </p>
-                    {item.vote_average ? (
-                      <p style={{ fontSize: '0.7rem', color: 'var(--muted)', margin: '2px 0 0 0' }}>
-                        <span style={{ color: '#fbbf24' }}>★</span> {item.vote_average.toFixed(1)}
-                      </p>
-                    ) : null}
-                  </motion.div>
+
+                    <div className="poster-tile-title">{item.title || item.name}</div>
+                  </div>
                 </Link>
               ))
           }
