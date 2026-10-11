@@ -23,7 +23,6 @@ import {
 import { useUpdateStore } from '../store/updateStore';
 import { useContinuityStore } from '../store/continuityStore';
 import { useModalStore } from '../store/modalStore';
-import { useHistoryStore } from '../store/historyStore';
 import { clearRecommendationCache } from './HomePage';
 import appLogo from '../assets/app-logo.png';
 import type { UpdateState } from '../types/electron';
@@ -814,8 +813,8 @@ export function SettingsPage() {
           </div>
         )}
       </Section>
-      {/* ─── Privacy & Data Section ─── */}
-      <Section title="Privacy & Data" icon={<RefreshCw size={16} />}>
+      {/* ─── Recommendations Section ─── */}
+      <Section title="Recommendations" icon={<RefreshCw size={16} />}>
         <Row label="Personalized Recommendations">
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             <p style={{ fontSize: 12.5, color: 'var(--muted)', margin: 0, maxWidth: 340, lineHeight: 1.5 }}>
@@ -824,9 +823,8 @@ export function SettingsPage() {
             <motion.button
               {...buttonPressProps}
               onClick={handleResetRecs}
-              className={recResetDone ? 'btn-secondary' : 'btn-secondary'}
               style={{
-                padding: '8px 16px',
+                padding: '8px 18px',
                 fontSize: 13,
                 borderRadius: 10,
                 alignSelf: 'flex-start',
@@ -834,8 +832,16 @@ export function SettingsPage() {
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: 7,
-                borderColor: recResetDone ? 'rgba(52,211,153,0.4)' : undefined,
-                color: recResetDone ? '#34d399' : undefined,
+                background: recResetDone
+                  ? 'rgba(52,211,153,0.15)'
+                  : 'linear-gradient(135deg, #8B5CF7 0%, #7C3AED 100%)',
+                border: recResetDone
+                  ? '1px solid rgba(52,211,153,0.4)'
+                  : '1px solid rgba(139,92,247,0.5)',
+                color: recResetDone ? '#34d399' : '#fff',
+                fontWeight: 600,
+                cursor: 'pointer',
+                boxShadow: recResetDone ? 'none' : '0 4px 14px rgba(139,92,247,0.35)',
               }}
             >
               <RefreshCw size={14} />

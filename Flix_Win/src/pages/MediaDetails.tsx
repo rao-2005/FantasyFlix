@@ -215,7 +215,9 @@ function MoreLikeThisSection({ id, mediaType }: { id: number; mediaType: 'movie'
           ref={scrollRef}
           onScroll={checkScroll}
           style={{
-            display: 'flex', gap: 12, overflowX: 'auto', paddingBottom: 12,
+            display: 'flex', gap: 12, overflowX: 'auto',
+            paddingTop: 10, paddingBottom: 14,
+            marginTop: -10,
             scrollBehavior: 'smooth',
           }}
         >
@@ -1024,7 +1026,9 @@ export function MediaDetails() {
               display: 'flex',
               gap: 16,
               overflowX: 'auto',
-              paddingBottom: 12,
+              paddingTop: 10,
+              paddingBottom: 14,
+              marginTop: -10,
               scrollBehavior: 'smooth',
             }}
           >

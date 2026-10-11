@@ -263,7 +263,6 @@ export const fetchSimilar = async (
   signal?: AbortSignal
 ): Promise<Movie[]> => {
   try {
-    const base = `${Config.TMDB_BASE_URL}/${type}/${id}`;
     const [simRes, recRes] = await Promise.all([
       fetchWithTimeout(buildUrl(`/${type}/${id}/similar`, { page: 1 }), { signal }),
       fetchWithTimeout(buildUrl(`/${type}/${id}/recommendations`, { page: 1 }), { signal }),

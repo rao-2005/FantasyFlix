@@ -49,7 +49,6 @@ export function HomePage() {
   const [isHeroHovered, setIsHeroHovered] = useState(false);
   const navigate = useNavigate();
   const prefersReduced = useReducedMotion();
-  const history = useHistoryStore((s) => s.history);
 
   // Fisher-Yates shuffle
   const shuffle = <T,>(arr: T[]): T[] => {
