@@ -1,11 +1,11 @@
 {
   "name": "flix-win",
   "private": true,
-  "version": "1.0.42",
+  "version": "1.0.43",
   "description": "FantasyFlix Desktop",
   "homepage": "https://github.com/rao-2005/fantasyflix",
   "author": {
-    "name": "rao-2005",
+    "name": "Fantasy Group",
     "email": "contact@fantasyflix.app"
   },
   "main": "dist-electron/main.js",
@@ -49,6 +49,7 @@
   "build": {
     "appId": "com.flix.win",
     "productName": "FantasyFlix",
+    "copyright": "Copyright © 2026 Fantasy Group",
     "afterPack": "scripts/afterPack.js",
     "directories": {
       "output": "release"
@@ -89,6 +90,11 @@
       "category": "public.app-category.entertainment",
       "identity": null,
       "gatekeeperAssess": false,
+      "extendInfo": {
+        "CFBundleName": "FantasyFlix",
+        "CFBundleDisplayName": "FantasyFlix",
+        "NSHumanReadableCopyright": "Copyright © 2026 Fantasy Group"
+      },
       "target": [
         {
           "target": "dmg",

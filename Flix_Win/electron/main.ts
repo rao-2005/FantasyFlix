@@ -3,9 +3,13 @@
 // before any module that computes a userData path at its top level.
 import { isDev } from './devUserData';
 
-import { app, BrowserWindow, session, ipcMain, shell } from 'electron'
+import { app, BrowserWindow, session, ipcMain, shell, Menu } from 'electron'
 import { join } from 'path'
 import { createServer, IncomingMessage, ServerResponse } from 'http'
+
+// Ensure application name is consistently FantasyFlix across all platforms & menus
+app.name = 'FantasyFlix'
+app.setName('FantasyFlix')
 
 import log from './ipc/logger'
 import { ElectronBlocker } from '@ghostery/adblocker-electron'
@@ -301,11 +305,75 @@ ipcMain.on('continuity:set-active', (_event, data: { active: boolean, deviceId?:
 app.whenReady().then(() => {
   log.info('[Main] app.whenReady fired')
 
-  if (process.platform === 'darwin' && app.dock) {
-    try {
-      app.dock.setIcon(appIconPath)
-    } catch (err) {
-      log.warn('[Main] Failed to set dock icon:', err)
+  if (process.platform === 'darwin') {
+    app.setAboutPanelOptions({
+      applicationName: 'FantasyFlix',
+      applicationVersion: app.getVersion(),
+      version: app.getVersion(),
+      copyright: 'Copyright © 2026 Fantasy Group',
+      credits: 'Fantasy Group',
+      iconPath: appIconPath,
+    })
+
+    const template: Electron.MenuItemConstructorOptions[] = [
+      {
+        label: 'FantasyFlix',
+        submenu: [
+          { role: 'about', label: 'About FantasyFlix' },
+          { type: 'separator' },
+          { role: 'services' },
+          { type: 'separator' },
+          { role: 'hide', label: 'Hide FantasyFlix' },
+          { role: 'hideOthers' },
+          { role: 'unhide' },
+          { type: 'separator' },
+          { role: 'quit', label: 'Quit FantasyFlix' },
+        ],
+      },
+      {
+        label: 'Edit',
+        submenu: [
+          { role: 'undo' },
+          { role: 'redo' },
+          { type: 'separator' },
+          { role: 'cut' },
+          { role: 'copy' },
+          { role: 'paste' },
+          { role: 'selectAll' },
+        ],
+      },
+      {
+        label: 'View',
+        submenu: [
+          { role: 'reload' },
+          { role: 'forceReload' },
+          { role: 'toggleDevTools' },
+          { type: 'separator' },
+          { role: 'resetZoom' },
+          { role: 'zoomIn' },
+          { role: 'zoomOut' },
+          { type: 'separator' },
+          { role: 'togglefullscreen' },
+        ],
+      },
+      {
+        label: 'Window',
+        submenu: [
+          { role: 'minimize' },
+          { role: 'zoom' },
+          { type: 'separator' },
+          { role: 'front' },
+        ],
+      },
+    ]
+    Menu.setApplicationMenu(Menu.buildFromTemplate(template))
+
+    if (app.dock) {
+      try {
+        app.dock.setIcon(appIconPath)
+      } catch (err) {
+        log.warn('[Main] Failed to set dock icon:', err)
+      }
     }
   }
 
