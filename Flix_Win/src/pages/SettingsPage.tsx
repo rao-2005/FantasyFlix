@@ -2,7 +2,7 @@
  * SettingsPage — Modernized App Settings & System Diagnostics for FantasyFlix
  */
 
-import { useEffect, useCallback, useRef } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   RefreshCw,
@@ -23,6 +23,8 @@ import {
 import { useUpdateStore } from '../store/updateStore';
 import { useContinuityStore } from '../store/continuityStore';
 import { useModalStore } from '../store/modalStore';
+import { useHistoryStore } from '../store/historyStore';
+import { clearRecommendationCache } from './HomePage';
 import appLogo from '../assets/app-logo.png';
 import type { UpdateState } from '../types/electron';
 import { buttonPressProps } from '../utils/animations';
@@ -482,17 +484,39 @@ export function SettingsPage() {
   const unlinkDevice = useContinuityStore((s) => s.unlinkDevice);
   const openLinkDevices = useModalStore((s) => s.openLinkDevices);
 
-  const otherDevices = linkedDevices.filter((d) => d.id !== deviceId);  return (
+  const otherDevices = linkedDevices.filter((d) => d.id !== deviceId);
+
+  const [recResetDone, setRecResetDone] = useState(false);
+  const handleResetRecs = () => {
+    clearRecommendationCache();
+    setRecResetDone(true);
+    setTimeout(() => setRecResetDone(false), 3000);
+  };
+
+  return (
+    // Outer wrapper: fills the page-content area, flex column, with sticky copyright at bottom
     <div
-      className="page-content"
       style={{
-        maxWidth: 820,
-        margin: '0 auto',
-        paddingTop: 50,
-        paddingBottom: 90,
+        display: 'flex',
+        flexDirection: 'column',
+        height: '100%',
         position: 'relative',
       }}
     >
+      {/* Scrollable content area */}
+      <div
+        className="page-content"
+        style={{
+          maxWidth: 820,
+          margin: '0 auto',
+          paddingTop: 50,
+          paddingBottom: 32,
+          position: 'relative',
+          flex: 1,
+          width: '100%',
+          overflowY: 'auto',
+        }}
+      >
       {/* Ambient background light */}
       <div
         style={{
@@ -790,13 +814,44 @@ export function SettingsPage() {
           </div>
         )}
       </Section>
+      {/* ─── Privacy & Data Section ─── */}
+      <Section title="Privacy & Data" icon={<RefreshCw size={16} />}>
+        <Row label="Personalized Recommendations">
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <p style={{ fontSize: 12.5, color: 'var(--muted)', margin: 0, maxWidth: 340, lineHeight: 1.5 }}>
+              Recommendations are tailored to your watch history. Reset to get fresh, genre-independent suggestions.
+            </p>
+            <motion.button
+              {...buttonPressProps}
+              onClick={handleResetRecs}
+              className={recResetDone ? 'btn-secondary' : 'btn-secondary'}
+              style={{
+                padding: '8px 16px',
+                fontSize: 13,
+                borderRadius: 10,
+                alignSelf: 'flex-start',
+                marginTop: 4,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 7,
+                borderColor: recResetDone ? 'rgba(52,211,153,0.4)' : undefined,
+                color: recResetDone ? '#34d399' : undefined,
+              }}
+            >
+              <RefreshCw size={14} />
+              {recResetDone ? 'Reset! Refresh home to update' : 'Reset Recommendations'}
+            </motion.button>
+          </div>
+        </Row>
+      </Section>
 
-      {/* ─── Copyright ─── */}
+      </div>{/* end scrollable page-content */}
+
+      {/* Sticky copyright \u2014 always visible at the bottom, content scrolls behind it */}
       <div
         style={{
           borderTop: '1px solid rgba(255, 255, 255, 0.06)',
-          paddingTop: 28,
-          marginTop: 12,
+          padding: '14px 0',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
@@ -804,6 +859,8 @@ export function SettingsPage() {
           fontSize: 12.5,
           fontWeight: 500,
           letterSpacing: '0.02em',
+          background: 'var(--bg, #07060C)',
+          flexShrink: 0,
         }}
       >
         <span>Copyright &copy; 2026 Fantasy Group. All rights reserved.</span>

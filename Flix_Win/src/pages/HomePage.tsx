@@ -2,21 +2,44 @@ import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { ChevronLeft, ChevronRight, Info, Play } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { discoverMovies, fetchTrendingMovies, Movie } from '../api/tmdb';
+import { discoverMovies, fetchTrendingMovies, fetchMovieDetails, Movie } from '../api/tmdb';
 import { ContinueWatchingRow } from '../components/ContinueWatchingRow';
 import { FavoriteToggleButton } from '../components/ui/FavoriteToggleButton';
 import { FavoriteHeartBadge } from '../components/ui/FavoriteHeartBadge';
 import { useFavoritesStore } from '../store/favoritesStore';
+import { useHistoryStore } from '../store/historyStore';
 import { EASE_OUT_EXPO, buttonPressProps } from '../utils/animations';
 
-// ── Module-level cache ────────────────────────────────────────────────────────
-// Persists across React Router navigations (component unmount/remount).
-// Only cleared when the JS module unloads (app close / hard reload).
+// ── Module-level session cache (cleared on hard reload / app restart) ──────────
 const homeCache: {
   trending: Movie[];
   recommended: Movie[];
   discover: Movie[];
 } = { trending: [], recommended: [], discover: [] };
+
+// ── Persistent recommendation cache (localStorage) ───────────────────────────
+const REC_CACHE_KEY = 'ff_home_recommended_v1';
+const REC_CACHE_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
+
+function loadRecCache(): Movie[] | null {
+  try {
+    const raw = localStorage.getItem(REC_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed?.ts || !parsed?.items?.length) return null;
+    if (Date.now() - parsed.ts > REC_CACHE_TTL_MS) return null;
+    return parsed.items as Movie[];
+  } catch { return null; }
+}
+
+function saveRecCache(items: Movie[]) {
+  try { localStorage.setItem(REC_CACHE_KEY, JSON.stringify({ ts: Date.now(), items })); } catch {}
+}
+
+export function clearRecommendationCache() {
+  try { localStorage.removeItem(REC_CACHE_KEY); } catch {}
+  homeCache.recommended = [];
+}
 
 export function HomePage() {
   const [trending, setTrending] = useState<Movie[]>(homeCache.trending);
@@ -26,6 +49,7 @@ export function HomePage() {
   const [isHeroHovered, setIsHeroHovered] = useState(false);
   const navigate = useNavigate();
   const prefersReduced = useReducedMotion();
+  const history = useHistoryStore((s) => s.history);
 
   // Fisher-Yates shuffle
   const shuffle = <T,>(arr: T[]): T[] => {
@@ -39,6 +63,49 @@ export function HomePage() {
 
   const randPage = (max = 20) => Math.floor(Math.random() * max) + 1;
 
+  // ── History-based smart recommendations ──────────────────────────────────────
+  // Gather genre IDs from the user's watch history (last 20 items). If history
+  // exists, fetch discover with those genres. For new users fall back to random.
+  const loadRecommended = async (forceRefresh = false) => {
+    // 1. Check localStorage cache first (skip if forceRefresh)
+    if (!forceRefresh) {
+      const cached = loadRecCache();
+      if (cached) {
+        homeCache.recommended = cached;
+        setRecommended(cached);
+        return;
+      }
+    }
+
+    // 2. Extract genre IDs from watch history (use freshest state)
+    const historyItems = useHistoryStore.getState().history.slice(0, 20);
+    let genreIds: number[] = [];
+
+    if (historyItems.length > 0) {
+      // Fetch details for up to 5 recent history items in parallel to get their genres
+      const detailResults = await Promise.allSettled(
+        historyItems.slice(0, 5).map((h) =>
+          fetchMovieDetails(Number(h.id), h.type).catch(() => null)
+        )
+      );
+      const genreSet = new Set<number>();
+      for (const r of detailResults) {
+        if (r.status === 'fulfilled' && r.value?.genres) {
+          r.value.genres.forEach((g: any) => genreSet.add(g.id));
+        }
+      }
+      genreIds = [...genreSet].slice(0, 4); // up to 4 genres for the OR query
+    }
+
+    // 3. Fetch with genres (or random for new users)
+    const page = randPage(10);
+    const data = await discoverMovies(genreIds.length > 0 ? genreIds : [], page);
+    const result = shuffle(data).slice(0, 20);
+    homeCache.recommended = result;
+    setRecommended(result);
+    saveRecCache(result);
+  };
+
   const loadRandomData = () => {
     fetchTrendingMovies(randPage(15)).then(data => {
       const result = shuffle(data).slice(0, 20);
@@ -46,11 +113,7 @@ export function HomePage() {
       setTrending(result);
     });
 
-    discoverMovies([], randPage(20)).then(data => {
-      const result = shuffle(data).slice(0, 20);
-      homeCache.recommended = result;
-      setRecommended(result);
-    });
+    loadRecommended();
 
     discoverMovies([], randPage(20)).then(data => {
       const result = shuffle(data).slice(0, 20);
@@ -63,6 +126,9 @@ export function HomePage() {
     // Only fetch if cache is empty (first load after app start / hard reload)
     if (homeCache.trending.length === 0) {
       loadRandomData();
+    } else if (homeCache.recommended.length === 0) {
+      // Trending cached but recs missing (e.g. after reset)
+      loadRecommended();
     }
 
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -363,17 +429,17 @@ export function HomePage() {
         {/* Continue watching sits first */}
         <ContinueWatchingRow />
 
-        {/* Horizontal media carousels */}
-        <MovieRow
-          title="Trending Now"
-          movies={trendingRow}
-          loading={trending.length === 0}
-          index={0}
-        />
+        {/* Horizontal media carousels — Recommended first, then Trending */}
         <MovieRow
           title="Recommended For You"
           movies={recommended}
           loading={recommended.length === 0}
+          index={0}
+        />
+        <MovieRow
+          title="Trending Now"
+          movies={trendingRow}
+          loading={trending.length === 0}
           index={1}
         />
         <MovieRow

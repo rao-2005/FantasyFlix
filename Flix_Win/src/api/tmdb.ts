@@ -255,6 +255,39 @@ export const fetchTrendingMovies = async (page = 1, signal?: AbortSignal): Promi
 };
 
 
+/** Fetch movies/shows similar to the given TMDB ID.
+ *  Merges /similar and /recommendations endpoints, deduplicates, shuffles lightly. */
+export const fetchSimilar = async (
+  id: number,
+  type: 'movie' | 'tv' = 'movie',
+  signal?: AbortSignal
+): Promise<Movie[]> => {
+  try {
+    const base = `${Config.TMDB_BASE_URL}/${type}/${id}`;
+    const [simRes, recRes] = await Promise.all([
+      fetchWithTimeout(buildUrl(`/${type}/${id}/similar`, { page: 1 }), { signal }),
+      fetchWithTimeout(buildUrl(`/${type}/${id}/recommendations`, { page: 1 }), { signal }),
+    ]);
+
+    const simData = simRes.ok ? await simRes.json() : { results: [] };
+    const recData = recRes.ok ? await recRes.json() : { results: [] };
+
+    const seen = new Set<number>();
+    const merged: Movie[] = [];
+    for (const item of [...(recData.results || []), ...(simData.results || [])]) {
+      if (!seen.has(item.id) && (item.poster_path || item.backdrop_path)) {
+        seen.add(item.id);
+        merged.push({ ...item, media_type: type });
+      }
+    }
+    return merged;
+  } catch (error: any) {
+    if (error?.name === 'AbortError') throw error;
+    return [];
+  }
+};
+
+
 export const fetchMovieDetails = async (
   id: number,
   type: 'movie' | 'tv' = 'movie',

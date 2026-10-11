@@ -1,6 +1,6 @@
-import { useEffect, useState, useRef, useMemo } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
-import { fetchMovieDetails } from '../api/tmdb';
+import { useEffect, useState, useRef, useMemo, useCallback } from 'react';
+import { useParams, useNavigate, Link } from 'react-router-dom';
+import { fetchMovieDetails, fetchSimilar, Movie } from '../api/tmdb';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Play,
@@ -32,35 +32,39 @@ function CastCard({ person }: { person: any }) {
 
   return (
     <motion.div
-      whileHover={{ y: -6 }}
-      transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+      whileHover={{ y: -4, scale: 1.06 }}
+      transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
       style={{
-        width: 136,
-        minWidth: 136,
+        width: 72,
+        minWidth: 72,
         display: 'flex',
         flexDirection: 'column',
+        alignItems: 'center',
+        gap: 7,
         userSelect: 'none',
+        cursor: 'default',
       }}
     >
+      {/* Circular avatar */}
       <div
         style={{
-          width: '100%',
-          aspectRatio: '2/3',
-          borderRadius: 14,
+          width: 72,
+          height: 72,
+          borderRadius: '50%',
           overflow: 'hidden',
           background: 'var(--surface)',
-          border: '1px solid var(--line)',
-          position: 'relative',
-          boxShadow: '0 8px 24px rgba(0,0,0,0.5)',
+          border: '2px solid var(--line)',
+          boxShadow: '0 4px 14px rgba(0,0,0,0.45)',
           transition: 'border-color 0.2s, box-shadow 0.2s',
+          flexShrink: 0,
         }}
         onMouseEnter={(e) => {
-          e.currentTarget.style.borderColor = 'rgba(139, 92, 247, 0.5)';
-          e.currentTarget.style.boxShadow = '0 12px 28px rgba(0,0,0,0.7), 0 0 20px var(--accent-glow)';
+          e.currentTarget.style.borderColor = 'rgba(139, 92, 247, 0.6)';
+          e.currentTarget.style.boxShadow = '0 6px 18px rgba(0,0,0,0.65), 0 0 14px var(--accent-glow)';
         }}
         onMouseLeave={(e) => {
           e.currentTarget.style.borderColor = 'var(--line)';
-          e.currentTarget.style.boxShadow = '0 8px 24px rgba(0,0,0,0.5)';
+          e.currentTarget.style.boxShadow = '0 4px 14px rgba(0,0,0,0.45)';
         }}
       >
         {profileUrl ? (
@@ -78,34 +82,33 @@ function CastCard({ person }: { person: any }) {
               width: '100%',
               height: '100%',
               display: 'flex',
-              flexDirection: 'column',
               alignItems: 'center',
               justifyContent: 'center',
-              background: 'linear-gradient(145deg, rgba(21, 18, 31, 0.9), rgba(14, 12, 22, 0.95))',
+              background: 'linear-gradient(145deg, rgba(21,18,31,0.9), rgba(14,12,22,0.95))',
               color: 'var(--muted)',
-              gap: 8,
+              fontSize: '1.1rem',
+              fontWeight: 700,
+              letterSpacing: '0.04em',
             }}
           >
-            <User size={32} style={{ opacity: 0.45 }} />
-            <span style={{ fontSize: '0.75rem', fontWeight: 600, opacity: 0.6, letterSpacing: '0.04em' }}>
-              {person.name ? person.name.split(' ').map((n: string) => n[0]).slice(0, 2).join('') : ''}
-            </span>
+            {person.name ? person.name.split(' ').map((n: string) => n[0]).slice(0, 2).join('') : <User size={22} style={{ opacity: 0.45 }} />}
           </div>
         )}
       </div>
 
-      <div style={{ marginTop: 10, padding: '0 2px' }}>
+      {/* Name + Character */}
+      <div style={{ textAlign: 'center', width: '100%' }}>
         <p
           title={person.name}
           style={{
-            fontSize: '0.88rem',
+            fontSize: '0.72rem',
             fontWeight: 600,
             color: 'var(--text)',
             margin: 0,
             whiteSpace: 'nowrap',
             overflow: 'hidden',
             textOverflow: 'ellipsis',
-            letterSpacing: '-0.01em',
+            letterSpacing: '-0.005em',
           }}
         >
           {person.name}
@@ -114,17 +117,191 @@ function CastCard({ person }: { person: any }) {
           <p
             title={person.character}
             style={{
-              fontSize: '0.78rem',
+              fontSize: '0.65rem',
               color: 'var(--muted)',
-              margin: '3px 0 0 0',
+              margin: '2px 0 0 0',
               whiteSpace: 'nowrap',
               overflow: 'hidden',
               textOverflow: 'ellipsis',
               lineHeight: 1.3,
+              opacity: 0.75,
             }}
           >
             {person.character}
           </p>
+        )}
+      </div>
+    </motion.div>
+  );
+}
+
+// ── More Like This Section ────────────────────────────────────────────────────────────────
+function MoreLikeThisSection({ id, mediaType }: { id: number; mediaType: 'movie' | 'tv' }) {
+  const [items, setItems] = useState<Movie[]>([]);
+  const [loading, setLoading] = useState(true);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [isHovered, setIsHovered] = useState(false);
+  const [canScrollLeft, setCanScrollLeft] = useState(false);
+  const [canScrollRight, setCanScrollRight] = useState(true);
+
+  useEffect(() => {
+    if (!id) return;
+    setLoading(true);
+    fetchSimilar(id, mediaType).then(data => {
+      setItems(data.slice(0, 20));
+      setLoading(false);
+    });
+  }, [id, mediaType]);
+
+  const checkScroll = useCallback(() => {
+    if (scrollRef.current) {
+      const { scrollLeft, scrollWidth, clientWidth } = scrollRef.current;
+      setCanScrollLeft(scrollLeft > 6);
+      setCanScrollRight(Math.ceil(scrollLeft + clientWidth) < scrollWidth - 10);
+    }
+  }, []);
+
+  useEffect(() => { checkScroll(); }, [items, checkScroll]);
+
+  const scroll = (dir: 'left' | 'right') => {
+    if (!scrollRef.current) return;
+    const amt = dir === 'left' ? -scrollRef.current.clientWidth + 120 : scrollRef.current.clientWidth - 120;
+    scrollRef.current.scrollBy({ left: amt, behavior: 'smooth' });
+  };
+
+  if (!loading && items.length === 0) return null;
+
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 24 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.5, delay: 0.35, ease: EASE_OUT_EXPO }}
+      style={{ padding: '0 48px 80px 84px', position: 'relative', zIndex: 15 }}
+    >
+      <h2 style={{
+        fontSize: '1.45rem',
+        fontWeight: 700,
+        letterSpacing: '-0.025em',
+        marginBottom: 20,
+        color: 'var(--text)',
+      }}>
+        More Like This
+      </h2>
+
+      {/* Scrollable row container */}
+      <div
+        style={{ position: 'relative' }}
+        onMouseEnter={() => setIsHovered(true)}
+        onMouseLeave={() => setIsHovered(false)}
+      >
+        {/* Left Arrow */}
+        {isHovered && canScrollLeft && (
+          <button
+            onClick={() => scroll('left')}
+            aria-label="Scroll left"
+            style={{
+              position: 'absolute', left: -16, top: '50%', transform: 'translateY(-50%)',
+              zIndex: 5, width: 36, height: 36, borderRadius: '50%',
+              background: 'rgba(15,15,22,0.85)', border: '1px solid var(--line)',
+              color: 'var(--text)', display: 'flex', alignItems: 'center', justifyContent: 'center',
+              cursor: 'pointer', backdropFilter: 'blur(8px)',
+            }}
+          >
+            <ChevronLeft size={18} />
+          </button>
+        )}
+
+        <div
+          ref={scrollRef}
+          onScroll={checkScroll}
+          style={{
+            display: 'flex', gap: 12, overflowX: 'auto', paddingBottom: 12,
+            scrollBehavior: 'smooth',
+          }}
+        >
+          {loading
+            ? Array.from({ length: 8 }).map((_, i) => (
+                <div key={i} style={{
+                  width: 140, height: 210, borderRadius: 12, flexShrink: 0,
+                  background: 'rgba(255,255,255,0.05)', animation: 'pulse 1.5s ease-in-out infinite',
+                }} />
+              ))
+            : items.map(item => (
+                <Link
+                  key={item.id}
+                  to={`/media/${item.media_type || mediaType}/${item.id}`}
+                  style={{ textDecoration: 'none', color: 'inherit', display: 'block', flexShrink: 0 }}
+                >
+                  <motion.div
+                    whileHover={{ y: -6, scale: 1.04 }}
+                    transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+                    style={{ width: 140, cursor: 'pointer' }}
+                  >
+                    <div style={{
+                      width: 140, height: 210, borderRadius: 12, overflow: 'hidden',
+                      background: 'var(--surface)', border: '1px solid var(--line)',
+                      boxShadow: '0 6px 20px rgba(0,0,0,0.5)',
+                      transition: 'border-color 0.2s, box-shadow 0.2s',
+                    }}
+                      onMouseEnter={e => {
+                        e.currentTarget.style.borderColor = 'rgba(139,92,247,0.5)';
+                        e.currentTarget.style.boxShadow = '0 10px 28px rgba(0,0,0,0.7), 0 0 18px var(--accent-glow)';
+                      }}
+                      onMouseLeave={e => {
+                        e.currentTarget.style.borderColor = 'var(--line)';
+                        e.currentTarget.style.boxShadow = '0 6px 20px rgba(0,0,0,0.5)';
+                      }}
+                    >
+                      {item.poster_path ? (
+                        <img
+                          src={`https://image.tmdb.org/t/p/w342${item.poster_path}`}
+                          alt={item.title || item.name}
+                          loading="lazy"
+                          decoding="async"
+                          style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                        />
+                      ) : (
+                        <div style={{
+                          width: '100%', height: '100%', display: 'flex', alignItems: 'center',
+                          justifyContent: 'center', background: 'var(--surface)',
+                        }}>
+                          <Film size={32} style={{ opacity: 0.3 }} />
+                        </div>
+                      )}
+                    </div>
+                    <p style={{
+                      fontSize: '0.78rem', fontWeight: 600, color: 'var(--text)',
+                      marginTop: 8, whiteSpace: 'nowrap', overflow: 'hidden',
+                      textOverflow: 'ellipsis', letterSpacing: '-0.01em',
+                    }}>
+                      {item.title || item.name}
+                    </p>
+                    {item.vote_average ? (
+                      <p style={{ fontSize: '0.7rem', color: 'var(--muted)', margin: '2px 0 0 0' }}>
+                        <span style={{ color: '#fbbf24' }}>★</span> {item.vote_average.toFixed(1)}
+                      </p>
+                    ) : null}
+                  </motion.div>
+                </Link>
+              ))
+          }
+        </div>
+
+        {/* Right Arrow */}
+        {isHovered && canScrollRight && (
+          <button
+            onClick={() => scroll('right')}
+            aria-label="Scroll right"
+            style={{
+              position: 'absolute', right: -16, top: '50%', transform: 'translateY(-50%)',
+              zIndex: 5, width: 36, height: 36, borderRadius: '50%',
+              background: 'rgba(15,15,22,0.85)', border: '1px solid var(--line)',
+              color: 'var(--text)', display: 'flex', alignItems: 'center', justifyContent: 'center',
+              cursor: 'pointer', backdropFilter: 'blur(8px)',
+            }}
+          >
+            <ChevronRight size={18} />
+          </button>
         )}
       </div>
     </motion.div>
@@ -845,9 +1022,9 @@ export function MediaDetails() {
             ref={castScrollRef}
             style={{
               display: 'flex',
-              gap: 18,
+              gap: 16,
               overflowX: 'auto',
-              paddingBottom: 16,
+              paddingBottom: 12,
               scrollBehavior: 'smooth',
             }}
           >
@@ -857,6 +1034,9 @@ export function MediaDetails() {
           </div>
         </motion.div>
       )}
+
+      {/* ── More Like This Section ── */}
+      <MoreLikeThisSection id={Number(id)} mediaType={mediaType} />
 
       {/* ── Cinematic Trailer Modal Overlay ── */}
       <AnimatePresence>
