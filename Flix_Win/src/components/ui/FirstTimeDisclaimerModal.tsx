@@ -113,26 +113,33 @@ export function FirstTimeDisclaimerModal() {
                 textAlign: 'center',
               }}
             >
-              {/* Centered Glowing Circular Badge */}
+              {/* Centered Glowing Circular Badge with circular logo */}
               <div
                 style={{
                   width: 58,
                   height: 58,
                   borderRadius: '50%',
                   background: 'radial-gradient(circle, rgba(168, 85, 247, 0.4) 0%, rgba(18, 14, 28, 0.95) 100%)',
-                  border: '2px solid rgba(168, 85, 247, 0.8)',
-                  boxShadow: '0 0 24px rgba(168, 85, 247, 0.65), inset 0 0 10px rgba(168, 85, 247, 0.35)',
+                  border: '2px solid rgba(168, 85, 247, 0.85)',
+                  boxShadow: '0 0 24px rgba(168, 85, 247, 0.7), inset 0 0 10px rgba(168, 85, 247, 0.4)',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
                   marginBottom: 14,
                   overflow: 'hidden',
+                  position: 'relative',
                 }}
               >
                 <img
                   src={appLogo}
                   alt="FantasyFlix"
-                  style={{ width: 42, height: 42, objectFit: 'contain' }}
+                  style={{
+                    width: '100%',
+                    height: '100%',
+                    objectFit: 'cover',
+                    transform: 'scale(1.48)',
+                    borderRadius: '50%',
+                  }}
                   onError={(e) => {
                     (e.currentTarget as HTMLImageElement).src = './app-logo.png';
                   }}
