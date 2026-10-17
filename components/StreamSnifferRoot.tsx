@@ -20,8 +20,8 @@ const SNIFFER_JS = `
   var seen = {};
 
   function isDecoy(url) {
-    // Reject provider placeholder / preview / ad files (e.g. vidrock's demo-video.mp4)
-    return /demo[-_.]?video|placeholder|dummy|\\/ads?\\/|[-_](sample|preview|intro|trailer|teaser|promo|advert)[-_.]|blank\\.mp4|sample\\.mp4|test\\.mp4|videoplayback\\?quality=small|\\/streaming\\/preview/i.test(url);
+    // Reject provider placeholder / preview / ad files and audio-only renditions
+    return /demo[-_.]?video|placeholder|dummy|\/ads?\/|[-_](sample|preview|intro|trailer|teaser|promo|advert)[-_.]|blank\.mp4|sample\.mp4|test\.mp4|videoplayback\?quality=small|\/streaming\/preview|\/audio\/|audio\.m3u8|_audio|-audio|\/audios\/|track\/audio|\.aac|\.m4a/i.test(url);
   }
 
   function classify(url) {
@@ -283,8 +283,12 @@ export default function StreamSnifferRoot() {
         // This fires for ALL navigations: main frame, iframes, media loads.
         // Catches .m3u8/.mp4 URLs even from cross-origin iframes.
         onShouldStartLoadWithRequest={(request) => {
-          const kind = classifyUrl(request.url);
-          if (kind) addCandidates([{ url: request.url, kind, headers: undefined }]);
+          const url = request.url;
+          // Skip non-http URLs (about:srcdoc, blob:, data:, javascript:) to prevent
+          // them being dispatched to Linking.openURL which causes "Can't open url" warnings
+          if (!url || !url.startsWith('http')) return true;
+          const kind = classifyUrl(url);
+          if (kind) addCandidates([{ url, kind, headers: undefined }]);
           return true; // Allow all loads so the page works normally
         }}
         onMessage={(event: WebViewMessageEvent) => {

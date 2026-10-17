@@ -199,6 +199,433 @@ export async function extractVidukiStreamDirect(params: {
   season?: number;
   episode?: number;
 }): Promise<VidukiExtractionResult> {
+  // First attempt: full WASM path (works on desktop/Node environments where WebAssembly exists)
+  if (typeof WebAssembly !== 'undefined') {
+    try {
+      return await extractVidukiViaWasm(params);
+    } catch (err: any) {
+      console.warn('[VidukiExtractor] Direct WASM path failed:', err.message);
+      wasmExports = null;
+      wasmFunctions = null;
+    }
+  }
+
+  // On Hermes (React Native mobile runtime), WebAssembly is not available in the native JS thread.
+  // Indicate that the hidden WebView WASM bridge should run.
+  return {
+    success: false,
+    providerId: 'viduki',
+    error: 'WASM_BRIDGE_REQUIRED',
+  };
+}
+
+/**
+ * Generates self-contained HTML that executes Viduki WASM envelope decryption
+ * inside a hidden WebView (which supports WebAssembly natively on both iOS and Android).
+ */
+export function getVidukiWasmExtractorHtml(params: {
+  tmdbId: number | string;
+  imdbId?: string;
+  type: 'movie' | 'tv';
+  season?: number;
+  episode?: number;
+}): string {
+  const { tmdbId, imdbId = '', type, season = 1, episode = 1 } = params;
+  const tmdbEndpoint =
+    type === 'tv'
+      ? `/tv/${encodeURIComponent(tmdbId)}/${encodeURIComponent(season)}/${encodeURIComponent(episode)}`
+      : `/movie/${encodeURIComponent(tmdbId)}`;
+  const imdbEndpoint = imdbId
+    ? type === 'tv'
+      ? `/tv/${encodeURIComponent(imdbId)}/${encodeURIComponent(season)}/${encodeURIComponent(episode)}`
+      : `/movie/${encodeURIComponent(imdbId)}`
+    : '';
+
+  return `<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"></head>
+<body>
+<script>
+(async function() {
+  var MAIN_ORIGIN = 'https://viduki.net';
+  var MULTILANG_API = 'https://multilang-api.viduki.net';
+
+  function postMsg(data) {
+    if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
+      window.ReactNativeWebView.postMessage(JSON.stringify(data));
+    }
+  }
+
+  function hexToBytes(hex) {
+    var bytes = new Uint8Array(hex.length / 2);
+    for (var i = 0; i < bytes.length; i++) {
+      bytes[i] = parseInt(hex.substring(i * 2, i * 2 + 2), 16);
+    }
+    return bytes;
+  }
+
+  function bytesToHex(bytes) {
+    var hex = '';
+    for (var i = 0; i < bytes.length; i++) {
+      hex += bytes[i].toString(16).padStart(2, '0');
+    }
+    return hex;
+  }
+
+  function writeBytes(exp, fns, bytes) {
+    var ptr = exp[fns.alloc](bytes.length);
+    for (var i = 0; i < bytes.length; i++) {
+      exp[fns.writeByte](ptr, i, bytes[i]);
+    }
+    return ptr;
+  }
+
+  function readBytes(exp, fns, ptr, len) {
+    var out = new Uint8Array(len);
+    for (var i = 0; i < len; i++) {
+      out[i] = exp[fns.readByte](ptr, i);
+    }
+    return out;
+  }
+
+  function sha256_sync(ascii) {
+    function rightRotate(value, amount) {
+      return (value >>> amount) | (value << (32 - amount));
+    }
+    var i, j;
+    var result = '';
+    var words = [];
+    var asciiBitLength = ascii.length * 8;
+    var hash = [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225];
+    var k = [
+      0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+      0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+      0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+      0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+      0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+      0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+      0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+      0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+    ];
+
+    for (i = 0; i < ascii.length; i++) {
+      words[i >> 2] |= ascii.charCodeAt(i) << ((3 - i % 4) * 8);
+    }
+    words[asciiBitLength >> 5] |= 0x80 << (24 - asciiBitLength % 32);
+    words[(((asciiBitLength + 64) >> 9) << 4) + 15] = asciiBitLength;
+
+    for (i = 0; i < words.length; i += 16) {
+      var w = words.slice(i, i + 16);
+      var oldHash = hash.slice(0);
+      for (j = 0; j < 64; j++) {
+        var s0 = rightRotate(w[j - 15], 7) ^ rightRotate(w[j - 15], 18) ^ (w[j - 15] >>> 3);
+        var s1 = rightRotate(w[j - 2], 17) ^ rightRotate(w[j - 2], 19) ^ (w[j - 2] >>> 10);
+        w[j] = j < 16 ? (w[j] || 0) : (w[j - 16] + s0 + w[j - 7] + s1) | 0;
+        var ch = (hash[4] & hash[5]) ^ (~hash[4] & hash[6]);
+        var maj = (hash[0] & hash[1]) ^ (hash[0] & hash[2]) ^ (hash[1] & hash[2]);
+        var temp1 = (hash[7] + (rightRotate(hash[4], 6) ^ rightRotate(hash[4], 11) ^ rightRotate(hash[4], 25)) + ch + k[j] + w[j]) | 0;
+        var temp2 = ((rightRotate(hash[0], 2) ^ rightRotate(hash[0], 13) ^ rightRotate(hash[0], 22)) + maj) | 0;
+        hash = [(temp1 + temp2) | 0, hash[0], hash[1], hash[2], (hash[3] + temp1) | 0, hash[4], hash[5], hash[6]];
+      }
+      for (j = 0; j < 8; j++) hash[j] = (hash[j] + oldHash[j]) | 0;
+    }
+    for (i = 0; i < 8; i++) {
+      for (j = 3; j >= 0; j--) {
+        var b = (hash[i] >> (8 * j)) & 255;
+        result += (b < 16 ? '0' : '') + b.toString(16);
+      }
+    }
+    return result;
+  }
+
+  function solveAltcha(challengeObj) {
+    var maxNumber = challengeObj.maxnumber || 100000;
+    var salt = challengeObj.salt || '';
+    var target = challengeObj.challenge;
+    for (var n = 0; n < maxNumber; n++) {
+      if (sha256_sync(salt + n) === target) {
+        return btoa(JSON.stringify({
+          algorithm: 'SHA-256',
+          challenge: target,
+          number: n,
+          salt: challengeObj.salt,
+          signature: challengeObj.signature,
+          took: 10
+        }));
+      }
+    }
+    return null;
+  }
+
+  function getRandomBytes(len) {
+    var arr = new Uint8Array(len);
+    if (window.crypto && window.crypto.getRandomValues) {
+      window.crypto.getRandomValues(arr);
+    } else {
+      for (var i = 0; i < len; i++) arr[i] = Math.floor(Math.random() * 256);
+    }
+    return bytesToHex(arr);
+  }
+
+  try {
+    var manifestRes = await fetch(MAIN_ORIGIN + '/makima-manifest.json');
+    var manifest = await manifestRes.json();
+    var fns = manifest.exports;
+    var wasmUrl = manifest.url.startsWith('http') ? manifest.url : (MAIN_ORIGIN + manifest.url);
+    var wasmRes = await fetch(wasmUrl);
+    var wasmBuf = await wasmRes.arrayBuffer();
+    var instObj = await WebAssembly.instantiate(wasmBuf, {
+      env: { abort: function() { throw new Error('wasm abort'); } }
+    });
+    var exp = instObj.instance.exports;
+
+    var altchaRes = await fetch(MULTILANG_API + '/altcha-challenge');
+    var altcha = solveAltcha(await altchaRes.json());
+    if (!altcha) throw new Error('Altcha challenge solve failed');
+
+    var bootRes = await fetch(MULTILANG_API + '/bootstrap', {
+      headers: { 'X-Altcha': altcha }
+    });
+    var bootData = await bootRes.json();
+    var nonce = bootData.n;
+    if (!nonce) throw new Error('No nonce from bootstrap');
+
+    var pepperAltchaRes = await fetch(MULTILANG_API + '/altcha-challenge');
+    var pepperAltcha = solveAltcha(await pepperAltchaRes.json());
+
+    var pepperRes = await fetch(MULTILANG_API + '/pepper-key', {
+      headers: { 'X-Nonce': nonce, 'X-Altcha': pepperAltcha }
+    });
+    var pepperData = await pepperRes.json();
+
+    if (fns.reset && exp[fns.reset]) exp[fns.reset]();
+    var noncePtr = writeBytes(exp, fns, hexToBytes(nonce));
+    var bucketArr = new Uint8Array(8);
+    new DataView(bucketArr.buffer).setBigInt64(0, BigInt(pepperData.bucket), false);
+    var bucketPtr = writeBytes(exp, fns, bucketArr);
+    var ivPtr = writeBytes(exp, fns, hexToBytes(pepperData.iv));
+    var ctBytes = hexToBytes(pepperData.ct);
+    var ctPtr = writeBytes(exp, fns, ctBytes);
+    var tagPtr = writeBytes(exp, fns, hexToBytes(pepperData.tag));
+
+    var okPepper = exp[fns.decryptPepper](
+      noncePtr, nonce.length / 2,
+      bucketPtr, 8,
+      ivPtr, 12,
+      ctPtr, ctBytes.length,
+      tagPtr, 16
+    );
+    if (okPepper <= 0) throw new Error('Pepper decrypt failed');
+
+    var clientNonce = getRandomBytes(16);
+    var requestId = getRandomBytes(16);
+    var endpoint = '${tmdbEndpoint}';
+
+    var streamRes = await fetch(MULTILANG_API + endpoint, {
+      headers: {
+        'X-Nonce': nonce,
+        'X-Client-Nonce': clientNonce,
+        'X-Request-Id': requestId
+      }
+    });
+
+    if (!streamRes.ok && '${imdbEndpoint}') {
+      clientNonce = getRandomBytes(16);
+      requestId = getRandomBytes(16);
+      streamRes = await fetch(MULTILANG_API + '${imdbEndpoint}', {
+        headers: {
+          'X-Nonce': nonce,
+          'X-Client-Nonce': clientNonce,
+          'X-Request-Id': requestId
+        }
+      });
+    }
+
+    if (!streamRes.ok) throw new Error('Stream API returned ' + streamRes.status);
+    var envelope = await streamRes.json();
+
+    var cnBytes = hexToBytes(clientNonce);
+    var snBytes = hexToBytes(envelope.sn);
+    var tbArr = new Uint8Array(8);
+    new DataView(tbArr.buffer).setBigInt64(0, BigInt(envelope.tb), false);
+    var reqBytes = hexToBytes(requestId);
+    var iv2Bytes = hexToBytes(envelope.iv2);
+    var wkBytes = hexToBytes(envelope.wk);
+    var tag2Bytes = hexToBytes(envelope.tag2);
+    var iv1Bytes = hexToBytes(envelope.iv1);
+    var ctBytesEnv = hexToBytes(envelope.ct);
+    var tag1Bytes = hexToBytes(envelope.tag1);
+
+    var cnPtr = writeBytes(exp, fns, cnBytes);
+    var snPtr = writeBytes(exp, fns, snBytes);
+    var tbPtr = writeBytes(exp, fns, tbArr);
+    var reqPtr = writeBytes(exp, fns, reqBytes);
+    var iv2Ptr = writeBytes(exp, fns, iv2Bytes);
+    var wkPtr = writeBytes(exp, fns, wkBytes);
+    var tag2Ptr = writeBytes(exp, fns, tag2Bytes);
+    var iv1Ptr = writeBytes(exp, fns, iv1Bytes);
+    var ctEnvPtr = writeBytes(exp, fns, ctBytesEnv);
+    var tag1Ptr = writeBytes(exp, fns, tag1Bytes);
+
+    var outPtr = exp[fns.alloc](ctBytesEnv.length);
+    var decryptedLen = exp[fns.decryptEnvelope](
+      cnPtr, cnBytes.length,
+      snPtr, snBytes.length,
+      tbPtr, 8,
+      reqPtr, reqBytes.length,
+      iv2Ptr, iv2Bytes.length,
+      wkPtr, wkBytes.length,
+      tag2Ptr, tag2Bytes.length,
+      iv1Ptr, iv1Bytes.length,
+      ctEnvPtr, ctBytesEnv.length,
+      tag1Ptr, tag1Bytes.length,
+      outPtr
+    );
+
+    if (decryptedLen <= 0) throw new Error('Envelope decrypt failed');
+    var decryptedBytes = readBytes(exp, fns, outPtr, decryptedLen);
+    var jsonStr = new TextDecoder().decode(decryptedBytes);
+    var result = JSON.parse(jsonStr);
+
+    var streams = result.streams || [];
+    if (!Array.isArray(streams) || streams.length === 0) {
+      throw new Error('No streams returned from Viduki');
+    }
+
+    var defaultLang = streams.find(function(s) {
+      return (s.language || '').toLowerCase() === 'english';
+    })?.language || streams[0].language;
+
+    var activeStream = streams.find(function(s) {
+      return s.language === defaultLang;
+    }) || streams[0];
+
+    var streamUrls = [activeStream.url].concat(
+      streams.filter(function(s) { return s.url !== activeStream.url; }).map(function(s) { return s.url; })
+    );
+
+    postMsg({
+      type: 'VIDUKI_SUCCESS',
+      result: {
+        success: true,
+        streamUrls: streamUrls,
+        languages: streams,
+        selectedLanguage: defaultLang,
+        title: '${type}' === 'tv' ? ('Episode ' + ${episode}) : undefined
+      }
+    });
+  } catch (err) {
+    postMsg({ type: 'VIDUKI_ERROR', error: err.message || 'Viduki extraction failed' });
+  }
+})();
+<\\/script>
+</body>
+</html>`;
+}
+
+async function extractVidukiPureJS(params: {
+  tmdbId: number | string;
+  imdbId?: string;
+  type: 'movie' | 'tv';
+  season?: number;
+  episode?: number;
+}): Promise<VidukiExtractionResult> {
+  const { tmdbId, imdbId, type, season = 1, episode = 1 } = params;
+
+  try {
+    // Solve Altcha to get authorization token
+    const altcha = await getAltcha(MULTILANG_API);
+
+    // Bootstrap for nonce
+    const bootRes = await axios.get(`${MULTILANG_API}/bootstrap`, {
+      headers: {
+        Accept: 'application/json',
+        'X-Altcha': altcha,
+        Referer: `${MAIN_ORIGIN}/`,
+        Origin: MAIN_ORIGIN,
+        'User-Agent': CHROME_UA,
+      },
+      timeout: 6000,
+    });
+    const nonce = bootRes.data?.n;
+    if (!nonce) throw new Error('No nonce from bootstrap');
+
+    // Try the /streams endpoint (plain JSON, no WASM decryption needed)
+    const endpoint =
+      type === 'tv'
+        ? `/streams/tv/${encodeURIComponent(tmdbId)}/${encodeURIComponent(season)}/${encodeURIComponent(episode)}`
+        : `/streams/movie/${encodeURIComponent(tmdbId)}`;
+
+    let streamRes: any;
+    const headers = {
+      Accept: 'application/json',
+      'X-Nonce': nonce,
+      'X-Client-Nonce': getRandomBytes(16),
+      'X-Request-Id': getRandomBytes(16),
+      Referer: `${MAIN_ORIGIN}/`,
+      Origin: MAIN_ORIGIN,
+      'User-Agent': CHROME_UA,
+    };
+
+    try {
+      streamRes = await axios.get(`${MULTILANG_API}${endpoint}`, { headers, timeout: 8000 });
+    } catch (fetchErr: any) {
+      // Try with imdbId if tmdbId fails
+      if (imdbId) {
+        const imdbEndpoint =
+          type === 'tv'
+            ? `/streams/tv/${encodeURIComponent(imdbId)}/${encodeURIComponent(season)}/${encodeURIComponent(episode)}`
+            : `/streams/movie/${encodeURIComponent(imdbId)}`;
+        streamRes = await axios.get(`${MULTILANG_API}${imdbEndpoint}`, {
+          headers: { ...headers, 'X-Client-Nonce': getRandomBytes(16), 'X-Request-Id': getRandomBytes(16) },
+          timeout: 8000,
+        });
+      } else {
+        throw fetchErr;
+      }
+    }
+
+    const result = streamRes.data;
+    const streams: VidukiStreamLanguage[] = result?.streams || result?.languages || [];
+
+    if (!Array.isArray(streams) || streams.length === 0) {
+      return {
+        success: false,
+        providerId: 'viduki',
+        error: 'Viduki pure-JS: no streams in response',
+      };
+    }
+
+    const defaultLang =
+      streams.find((s) => s.language?.toLowerCase() === 'english')?.language || streams[0].language;
+    const activeStream = streams.find((s) => s.language === defaultLang) || streams[0];
+    const streamUrls = [activeStream.url, ...streams.filter((s) => s.url !== activeStream.url).map((s) => s.url)];
+
+    return {
+      success: true,
+      providerId: 'viduki',
+      title: type === 'tv' ? `Episode ${episode}` : undefined,
+      streamUrls,
+      languages: streams,
+      selectedLanguage: defaultLang,
+    };
+  } catch (err: any) {
+    console.warn('[VidukiExtractor] Pure-JS fallback error:', err.message);
+    return {
+      success: false,
+      providerId: 'viduki',
+      error: err.message || 'Viduki pure-JS extraction failed',
+    };
+  }
+}
+
+async function extractVidukiViaWasm(params: {
+  tmdbId: number | string;
+  imdbId?: string;
+  type: 'movie' | 'tv';
+  season?: number;
+  episode?: number;
+}): Promise<VidukiExtractionResult> {
   const { tmdbId, imdbId, type, season = 1, episode = 1 } = params;
 
   try {
@@ -377,13 +804,9 @@ export async function extractVidukiStreamDirect(params: {
       selectedLanguage: defaultLang,
     };
   } catch (err: any) {
-    console.warn('[VidukiExtractor] Direct extraction error:', err.message);
+    console.warn('[VidukiExtractor] WASM extraction error:', err.message);
     wasmExports = null;
     wasmFunctions = null;
-    return {
-      success: false,
-      providerId: 'viduki',
-      error: err.message || 'Failed to extract stream from Viduki',
-    };
+    throw err; // Re-throw so caller can fall back to pure-JS
   }
 }

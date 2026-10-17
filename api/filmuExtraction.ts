@@ -3,6 +3,7 @@ import axios from 'axios';
 /**
  * FilmU Multi-Language Stream Extractor
  * Fetches streams from FilmU (https://embed.filmu.in/#api)
+ * API now returns { _base, m3u8_path, sources[] } — URL = _base + "/" + m3u8_path
  */
 
 const FILMU_ORIGIN = 'https://embed.filmu.in';
@@ -40,6 +41,7 @@ export async function extractFilmuStreamDirect(params: {
     const streamUrls: string[] = [];
 
     // 1. Primary Singularity API
+    // Response format: { _base: "https://api.movy.lol", m3u8_path: "media/xxx/index.m3u8", sources: [{url, quality, type}] }
     try {
       const endpoint =
         type === 'tv'
@@ -57,52 +59,86 @@ export async function extractFilmuStreamDirect(params: {
       });
 
       if (res.status === 200 && res.data) {
-        const sources = res.data?.sources || [];
-        for (const s of sources) {
-          if (s.url) {
-            streamUrls.push(s.url);
+        const data = res.data;
+        // Build stream URL: _base + "/" + m3u8_path (new API format)
+        // Also accept old format where sources[] has full .url
+        const resolvedUrls: string[] = [];
 
-            let foundAudioTracks: string[] = [];
-            try {
-              const manifestRes = await axios.get(s.url, {
-                headers: {
-                  Referer: `${FILMU_ORIGIN}/`,
-                  Origin: FILMU_ORIGIN,
-                  'User-Agent': CHROME_UA,
-                },
-                timeout: 5000,
-              });
-              if (manifestRes.status === 200 && typeof manifestRes.data === 'string') {
-                const manifestText = manifestRes.data;
-                const audioRegex = /#EXT-X-MEDIA:TYPE=AUDIO,[^\r\n]*NAME="([^"]+)"[^\r\n]*/gi;
-                let m: RegExpExecArray | null;
-                while ((m = audioRegex.exec(manifestText)) !== null) {
-                  if (m[1] && !foundAudioTracks.includes(m[1])) {
-                    foundAudioTracks.push(m[1]);
-                  }
+        if (data._base && data.m3u8_path) {
+          const fullUrl = `${data._base.replace(/\/$/, '')}/${data.m3u8_path.replace(/^\//, '')}`;
+          resolvedUrls.push(fullUrl);
+        }
+
+        const sources = data.sources || [];
+        for (const s of sources) {
+          const rawUrl = s.url;
+          if (!rawUrl) continue;
+          // If url is relative (no http), combine with _base
+          const fullUrl = rawUrl.startsWith('http')
+            ? rawUrl
+            : data._base
+              ? `${data._base.replace(/\/$/, '')}/${rawUrl.replace(/^\//, '')}`
+              : rawUrl;
+          if (!resolvedUrls.includes(fullUrl)) resolvedUrls.push(fullUrl);
+        }
+
+        for (const url of resolvedUrls) {
+          let foundAudioTracks: string[] = [];
+          let isThumbnailsOnly = false;
+          try {
+            const manifestRes = await axios.get(url, {
+              headers: {
+                Referer: `${FILMU_ORIGIN}/`,
+                Origin: FILMU_ORIGIN,
+                'User-Agent': CHROME_UA,
+              },
+              timeout: 5000,
+            });
+            if (manifestRes.status === 200 && typeof manifestRes.data === 'string') {
+              const manifestText = manifestRes.data;
+              if (
+                manifestText.includes('tiles.m3u8') &&
+                !manifestText.includes('playlist.m3u8') &&
+                !manifestText.includes('master.m3u8') &&
+                !manifestText.includes('.ts')
+              ) {
+                isThumbnailsOnly = true;
+              }
+              const audioRegex = /#EXT-X-MEDIA:TYPE=AUDIO,[^\r\n]*NAME="([^"]+)"[^\r\n]*/gi;
+              let m: RegExpExecArray | null;
+              while ((m = audioRegex.exec(manifestText)) !== null) {
+                if (m[1] && !foundAudioTracks.includes(m[1])) {
+                  foundAudioTracks.push(m[1]);
                 }
               }
-            } catch (manErr: any) {
-              console.warn('[FilmU] Manifest track parsing error:', manErr.message);
             }
+          } catch (manErr: any) {
+            console.warn('[FilmU] Manifest track parsing error:', manErr.message);
+          }
 
-            if (foundAudioTracks.length > 0) {
-              for (const track of foundAudioTracks) {
-                languages.push({
-                  language: track,
-                  url: s.url,
-                  headers: { Referer: `${FILMU_ORIGIN}/` },
-                  type: s.type || 'm3u8',
-                });
-              }
-            } else {
+          if (isThumbnailsOnly) {
+            console.info('[FilmU] Skipping thumbnail-only manifest:', url);
+            continue;
+          }
+
+          if (!streamUrls.includes(url)) streamUrls.push(url);
+
+          if (foundAudioTracks.length > 0) {
+            for (const track of foundAudioTracks) {
               languages.push({
-                language: 'English',
-                url: s.url,
+                language: track,
+                url,
                 headers: { Referer: `${FILMU_ORIGIN}/` },
-                type: s.type || 'm3u8',
+                type: 'm3u8',
               });
             }
+          } else {
+            languages.push({
+              language: 'English',
+              url,
+              headers: { Referer: `${FILMU_ORIGIN}/` },
+              type: 'm3u8',
+            });
           }
         }
       }
@@ -110,7 +146,7 @@ export async function extractFilmuStreamDirect(params: {
       console.warn('[FilmU] Primary stream fetch error:', e.message);
     }
 
-    // 2. Fetch Multi-Language / Hindi Streams via FilmU internal proxy
+    // 2. Fetch additional multi-language / VidRock streams via FilmU proxy
     try {
       const vidRockPath = `/scrape/VidRock/${type}/${tmdbId}?tmdbId=${tmdbId}${
         type === 'tv' ? `&season=${season}&episode=${episode}` : ''
@@ -128,44 +164,41 @@ export async function extractFilmuStreamDirect(params: {
       });
 
       if (proxyRes.status === 200 && proxyRes.data) {
-        const proxyData = proxyRes.data;
-        const pSources = proxyData?.sources || [];
-        let mirrorIdx = 2;
+        const pSources = proxyRes.data?.sources || proxyRes.data?.streams || [];
+        let mirrorIdx = streamUrls.length + 1;
         for (const s of pSources) {
-          if (s.url && !streamUrls.includes(s.url)) {
-            streamUrls.push(s.url);
-            const rawLabel = `${s.name || ''} ${s.lang || ''} ${s.title || ''}`.trim();
-            const lower = rawLabel.toLowerCase();
-            let langName = '';
-            if (lower.includes('hindi') || lower.includes('hin') || lower === 'hi') langName = 'Hindi';
-            else if (lower.includes('tamil') || lower.includes('tam') || lower === 'ta') langName = 'Tamil';
-            else if (lower.includes('telugu') || lower.includes('tel') || lower === 'te') langName = 'Telugu';
-            else if (lower.includes('kannada') || lower.includes('kan') || lower === 'kn') langName = 'Kannada';
-            else if (lower.includes('malayalam') || lower.includes('mal') || lower === 'ml') langName = 'Malayalam';
-            else if (lower.includes('bengali') || lower.includes('ben') || lower === 'bn') langName = 'Bengali';
-            else if (lower.includes('spanish') || lower.includes('latino') || lower === 'es') langName = 'Spanish';
-            else if (lower.includes('portuguese') || lower.includes('brasil') || lower === 'pt') langName = 'Portuguese';
-            else if (lower.includes('french') || lower === 'fr') langName = 'French';
-            else if (lower.includes('german') || lower === 'de') langName = 'German';
-            else if (lower.includes('italian') || lower === 'it') langName = 'Italian';
-            else if (lower.includes('japanese') || lower === 'ja') langName = 'Japanese';
-            else if (lower.includes('korean') || lower === 'ko') langName = 'Korean';
-            else if (lower.includes('russian') || lower === 'ru') langName = 'Russian';
-            else {
-              langName = `English (Mirror ${mirrorIdx++})`;
-            }
+          const rawUrl = s.url;
+          if (!rawUrl || streamUrls.includes(rawUrl)) continue;
+          streamUrls.push(rawUrl);
+          const rawLabel = `${s.name || ''} ${s.lang || ''} ${s.title || ''}`.trim();
+          const lower = rawLabel.toLowerCase();
+          let langName = '';
+          if (lower.includes('hindi') || lower.includes('hin') || lower === 'hi') langName = 'Hindi';
+          else if (lower.includes('tamil') || lower.includes('tam') || lower === 'ta') langName = 'Tamil';
+          else if (lower.includes('telugu') || lower.includes('tel') || lower === 'te') langName = 'Telugu';
+          else if (lower.includes('kannada') || lower.includes('kan') || lower === 'kn') langName = 'Kannada';
+          else if (lower.includes('malayalam') || lower.includes('mal') || lower === 'ml') langName = 'Malayalam';
+          else if (lower.includes('bengali') || lower.includes('ben') || lower === 'bn') langName = 'Bengali';
+          else if (lower.includes('spanish') || lower.includes('latino') || lower === 'es') langName = 'Spanish';
+          else if (lower.includes('portuguese') || lower.includes('brasil') || lower === 'pt') langName = 'Portuguese';
+          else if (lower.includes('french') || lower === 'fr') langName = 'French';
+          else if (lower.includes('german') || lower === 'de') langName = 'German';
+          else if (lower.includes('italian') || lower === 'it') langName = 'Italian';
+          else if (lower.includes('japanese') || lower === 'ja') langName = 'Japanese';
+          else if (lower.includes('korean') || lower === 'ko') langName = 'Korean';
+          else if (lower.includes('russian') || lower === 'ru') langName = 'Russian';
+          else { langName = rawLabel || `English (Mirror ${mirrorIdx++})`; }
 
-            languages.push({
-              language: langName,
-              url: s.url,
-              headers: { Referer: `${FILMU_ORIGIN}/` },
-              type: s.type || 'm3u8',
-            });
-          }
+          languages.push({
+            language: langName,
+            url: rawUrl,
+            headers: s.headers || { Referer: 'https://vidrock.net/', Origin: 'https://vidrock.net' },
+            type: s.type || 'm3u8',
+          });
         }
       }
     } catch (e: any) {
-      console.warn('[FilmU] Proxy stream fetch error:', e.message);
+      console.warn('[FilmU] Scrape fetch error:', e.message);
     }
 
     if (streamUrls.length === 0) {

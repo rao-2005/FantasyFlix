@@ -22,6 +22,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { SubtitleCue, SubtitleTrack, parseSubtitles, fetchSubtitleContent, resolvePlayerBaseUrl } from '../../api/streamExtraction';
+import { HLS_JS_SOURCE } from '../../constants/hlsScript';
 import { AnimatedBottomSheet } from '../ui/AnimatedBottomSheet';
 
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
@@ -85,16 +86,21 @@ const PLAYER_HTML = `
     html, body { width: 100%; height: 100%; margin: 0; padding: 0; background: #000; overflow: hidden; }
     #video { width: 100%; height: 100%; object-fit: contain; background: #000; display: block; }
   </style>
-  <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.15/dist/hls.min.js"></script>
   <script>
-    if (!window.Hls) {
-      document.write('<script src="https://cdnjs.cloudflare.com/ajax/libs/hls.js/1.5.15/hls.min.js"><\\/script>');
+    ${HLS_JS_SOURCE}
+    if (typeof Hls !== 'undefined') {
+      window.Hls = Hls;
     }
-  </script>
-  <script>
-    if (!window.Hls) {
-      document.write('<script src="https://unpkg.com/hls.js@1.5.15/dist/hls.min.js"><\\/script>');
-    }
+    window.onerror = function(msg, url, line, col) {
+      if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
+        window.ReactNativeWebView.postMessage(JSON.stringify({
+          type: 'JS_ERROR',
+          msg: String(msg),
+          line: line,
+          col: col
+        }));
+      }
+    };
   </script>
 </head>
 <body>
@@ -113,6 +119,9 @@ const PLAYER_HTML = `
 
       function playNative(u, st, ap) {
         video.src = u;
+        video.playsInline = true;
+        video.setAttribute('playsinline', '');
+        video.setAttribute('webkit-playsinline', '');
         video.load();
         var onMeta = function() {
           video.removeEventListener('loadedmetadata', onMeta);
@@ -130,10 +139,12 @@ const PLAYER_HTML = `
             post({ type: 'AUDIO_TRACKS_UPDATED', audioTracks: nativeTracks });
           }
           if (st && st > 0) {
-            video.currentTime = st;
+            try { video.currentTime = st; } catch(e){}
           }
           if (ap) {
-            video.play().catch(function(e) {
+            video.play().then(function() {
+              post({ type: 'PLAYING' });
+            }).catch(function(e) {
               post({ type: 'PLAY_ERROR', message: e.message });
             });
           }
@@ -141,6 +152,7 @@ const PLAYER_HTML = `
         video.addEventListener('loadedmetadata', onMeta);
         var onCanPlay = function() {
           video.removeEventListener('canplay', onCanPlay);
+          post({ type: 'PLAYING' });
           if (ap && video.paused) {
             video.play().catch(function(){});
           }
@@ -149,6 +161,7 @@ const PLAYER_HTML = `
       }
 
       function initPlayer(url, startTime, autoPlay) {
+        post({ type: 'INIT_PLAYER', url: url, hasHls: !!window.Hls });
         if (activeUrl === url && (hls || video.src)) {
           if (startTime && Math.abs(video.currentTime - startTime) > 2) {
             video.currentTime = startTime;
@@ -176,45 +189,14 @@ const PLAYER_HTML = `
             fragLoadingMaxRetry: 6,
             manifestLoadingMaxRetry: 6,
             levelLoadingMaxRetry: 6,
+            startPosition: (startTime && startTime > 0) ? startTime : -1,
             xhrSetup: function(xhr, u) {
               xhr.withCredentials = false;
-            },
-            pLoader: function(config) {
-              var loader = new Hls.DefaultConfig.loader(config);
-              this.abort = function() { loader.abort(); };
-              this.destroy = function() { loader.destroy(); };
-              this.load = function(context, cfg, callbacks) {
-                var originalOnSuccess = callbacks.onSuccess;
-                callbacks.onSuccess = function(response, stats, ctx, networkDetails) {
-                  if (typeof response.data === 'string' && response.data.indexOf('#EXTM3U') !== -1) {
-                    var lines = response.data.split(/\r?\n/);
-                    for (var i = 0; i < lines.length; i++) {
-                      var line = lines[i].trim();
-                      if (line && line.indexOf('#') !== 0) {
-                        try {
-                          lines[i] = new URL(line, ctx.url).href;
-                        } catch(e){}
-                      } else if (line.indexOf('#EXT-X-MEDIA') === 0 && line.indexOf('URI="') !== -1) {
-                        lines[i] = lines[i].replace(/URI="([^"]+)"/g, function(match, uri) {
-                          try {
-                            return 'URI="' + new URL(uri, ctx.url).href + '"';
-                          } catch(e) {
-                            return match;
-                          }
-                        });
-                      }
-                    }
-                    response.data = lines.join(String.fromCharCode(10));
-                  }
-                  originalOnSuccess(response, stats, ctx, networkDetails);
-                };
-                loader.load(context, cfg, callbacks);
-              };
             }
           });
 
-          hls.attachMedia(video);
           hls.loadSource(url);
+          hls.attachMedia(video);
 
           function extractAudioTracks() {
             if (hls && hls.audioTracks && hls.audioTracks.length > 0) {
@@ -260,7 +242,16 @@ const PLAYER_HTML = `
           });
 
           hls.on(Hls.Events.ERROR, function(event, data) {
-            post({ type: 'HLS_EVENT', details: data.details, fatal: !!data.fatal, errType: data.type });
+            var errorUrl = (data.frag && data.frag.url) || (data.context && data.context.url) || '';
+            var respCode = data.response && data.response.code;
+            post({
+              type: 'HLS_EVENT',
+              details: data.details,
+              fatal: !!data.fatal,
+              errType: data.type,
+              url: errorUrl,
+              responseCode: respCode
+            });
             if (data.fatal) {
               switch (data.type) {
                 case Hls.ErrorTypes.NETWORK_ERROR:
@@ -269,7 +260,7 @@ const PLAYER_HTML = `
                     hls.startLoad();
                   } else {
                     netRetries = 0;
-                    post({ type: 'FATAL_NETWORK_ERROR', details: data.details });
+                    post({ type: 'FATAL_NETWORK_ERROR', details: data.details, url: errorUrl });
                   }
                   break;
                 case Hls.ErrorTypes.MEDIA_ERROR:
@@ -278,7 +269,7 @@ const PLAYER_HTML = `
                 default:
                   try { hls.destroy(); } catch(e){}
                   hls = null;
-                  post({ type: 'FATAL_ERROR', details: data.details });
+                  post({ type: 'FATAL_ERROR', details: data.details, url: errorUrl });
                   break;
               }
             }
@@ -485,7 +476,10 @@ export function CustomPhonePlayer({
     return null;
   }, [languages, currentLanguage]);
 
-  const activeStreamUrl = activeLangStream?.url || streamUrls[currentMirrorIndex] || streamUrls[0] || '';
+  const activeStreamUrl =
+    currentMirrorIndex > 0
+      ? (streamUrls[currentMirrorIndex] || activeLangStream?.url || streamUrls[0] || '')
+      : (activeLangStream?.url || streamUrls[currentMirrorIndex] || streamUrls[0] || '');
 
   const playerBaseUrl = React.useMemo(() => {
     return resolvePlayerBaseUrl(providerId, activeStreamUrl, embedUrl);
@@ -682,6 +676,7 @@ export function CustomPhonePlayer({
 
   // Load stream in WebView
   const loadActiveStream = useCallback(() => {
+    console.log('[CustomPhonePlayer] loadActiveStream called. activeStreamUrl:', activeStreamUrl, 'isReady:', isWebViewReadyRef.current);
     if (!activeStreamUrl || !isWebViewReadyRef.current) return;
 
     setIsLoading(true);
@@ -695,7 +690,11 @@ export function CustomPhonePlayer({
     }, 14000);
 
     const startT = currentTimeRef.current > 0 ? currentTimeRef.current : initialTime;
+    // Set the CDN referer so HLS.js xhrSetup can inject the correct Referer header
+    // This prevents 403/timeout on segment requests from CDNs like VaPlayer's origin
+    const referer = playerBaseUrl || 'https://nextgencloudfabric.com';
     webViewRef.current?.injectJavaScript(`
+      window.__playerReferer = '${referer}/';
       window.__player?.load('${activeStreamUrl}', ${startT}, ${autoPlay});
       true;
     `);
@@ -792,8 +791,15 @@ export function CustomPhonePlayer({
       const data = JSON.parse(event.nativeEvent.data);
       switch (data.type) {
         case 'PLAYER_READY':
+          console.log('[CustomPhonePlayer] WebView sent PLAYER_READY');
           isWebViewReadyRef.current = true;
           loadActiveStream();
+          break;
+        case 'INIT_PLAYER':
+          console.log('[CustomPhonePlayer] Engine received URL:', data.url, 'Hls available:', data.hasHls);
+          break;
+        case 'JS_ERROR':
+          console.error('[CustomPhonePlayer] WebView JS error:', data.msg, 'line:', data.line, 'col:', data.col);
           break;
         case 'MANIFEST_PARSED':
           if (mirrorStallTimerRef.current) clearTimeout(mirrorStallTimerRef.current);
@@ -841,9 +847,17 @@ export function CustomPhonePlayer({
         case 'PLAYING':
           setIsLoading(false);
           break;
+        case 'HLS_EVENT':
+          if (data.fatal) {
+            console.warn('[CustomPhonePlayer] Fatal HLS error:', data.details, data.url ? `URL: ${data.url}` : '', data.responseCode ? `(status: ${data.responseCode})` : '');
+          }
+          break;
+        case 'PLAY_ERROR':
+          console.warn('[CustomPhonePlayer] Play error from engine:', data.message);
+          break;
         case 'FATAL_NETWORK_ERROR':
         case 'FATAL_ERROR':
-          console.warn('[CustomPhonePlayer] Fatal error from player engine:', data.details);
+          console.warn('[CustomPhonePlayer] Fatal error from player engine:', data.details, data.url ? `URL: ${data.url}` : '');
           failoverToNextMirror();
           break;
       }
@@ -979,6 +993,11 @@ export function CustomPhonePlayer({
           javaScriptEnabled={true}
           domStorageEnabled={true}
           androidLayerType="hardware"
+          allowUniversalAccessFromFileURLs={true}
+          allowFileAccessFromFileURLs={true}
+          allowFileAccess={true}
+          mixedContentMode="always"
+          javaScriptCanOpenWindowsAutomatically={false}
           userAgent={
             Platform.OS === 'ios'
               ? 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1'

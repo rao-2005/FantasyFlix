@@ -40,6 +40,7 @@ import {
   extractVidRockStream,
   extractVidLinkStream,
   extractVidukiStream,
+  getVidukiWasmExtractorHtml,
   extractFilmuStream,
   fetchSubtitlesForTitle,
   ExtractedStreamData,
@@ -216,6 +217,13 @@ const SNIFFER_INJECTED_JS = `
 
     function checkUrl(url) {
       if (!url || typeof url !== 'string') return;
+      var isAudioOnly = url.indexOf('/audio/') !== -1 || url.indexOf('audio.m3u8') !== -1 ||
+                        url.indexOf('_audio') !== -1 || url.indexOf('-audio') !== -1 ||
+                        url.indexOf('/audios/') !== -1 || url.indexOf('track/audio') !== -1 ||
+                        url.indexOf('.aac') !== -1 || url.indexOf('.m4a') !== -1 ||
+                        url.indexOf('rendition/audio') !== -1;
+      if (isAudioOnly) return;
+
       var isM3u8 = (url.indexOf('.m3u8') !== -1 || url.indexOf('/playlist/') !== -1) &&
                    url.indexOf('.ts') === -1 && url.indexOf('.m4s') === -1 &&
                    url.indexOf('.html') === -1 && url.indexOf('.js') === -1 &&
@@ -697,9 +705,22 @@ export function VideoPlayer({
   const capturedSubsRef = useRef<SubtitleTrack[]>([]);
   const snifferDoneRef = useRef<boolean>(false);
 
+  // Viduki WASM Bridge state for Hermes React Native
+  const [vidukiExtractorParams, setVidukiExtractorParams] = useState<{
+    tmdbId: number | string;
+    imdbId?: string;
+    type: 'movie' | 'tv';
+    season?: number;
+    episode?: number;
+  } | null>(null);
+  const vidukiTimeoutRef = useRef<any>(null);
+  const vidukiWebViewRef = useRef<WebView>(null);
+
   // Reset fallback if user intentionally switches provider, season, or episode
   useEffect(() => {
     setFallbackToWebPlayer(false);
+    setVidukiExtractorParams(null);
+    if (vidukiTimeoutRef.current) clearTimeout(vidukiTimeoutRef.current);
   }, [selectedId, season, episode]);
 
   const tryNextProvider = useCallback(() => {
@@ -763,6 +784,59 @@ export function VideoPlayer({
       setExtractError(`Could not extract direct stream from ${selectedProvider?.name || 'this server'}.`);
     }
   }, [tmdbId, imdbId, mediaType, season, episode, selectedProvider, embedUrl]);
+
+  const startSniffer = useCallback((targetUrl: string) => {
+    setIsSniffing(true);
+    setSniffingUrl(targetUrl);
+    if (snifferTimeoutRef.current) clearTimeout(snifferTimeoutRef.current);
+    snifferTimeoutRef.current = setTimeout(() => {
+      if (!snifferDoneRef.current) {
+        finishSniffer(capturedStreamsRef.current, capturedSubsRef.current);
+      }
+    }, 12000);
+  }, [finishSniffer]);
+
+  const handleVidukiExtractorMessage = useCallback(async (event: any) => {
+    try {
+      if (vidukiTimeoutRef.current) clearTimeout(vidukiTimeoutRef.current);
+      const data = JSON.parse(event.nativeEvent.data);
+      if (data?.type === 'VIDUKI_SUCCESS' && data.result?.streamUrls?.length > 0) {
+        setVidukiExtractorParams(null);
+        const fullSubs = await fetchSubtitlesForTitle({
+          tmdbId,
+          imdbId,
+          type: mediaType,
+          season,
+          episode,
+          providerId: 'viduki',
+          embedUrl,
+        });
+        setExtractedStreamData({
+          success: true,
+          providerId: 'viduki',
+          streamUrls: data.result.streamUrls,
+          languages: data.result.languages,
+          selectedLanguage: data.result.selectedLanguage,
+          title: data.result.title,
+          subtitles: fullSubs,
+          embedUrl,
+        });
+        setIsExtracting(false);
+      } else if (data?.type === 'VIDUKI_ERROR') {
+        console.warn('[VidukiExtractor WebView] Error:', data.error);
+        setVidukiExtractorParams(null);
+        if (embedUrl) {
+          startSniffer(embedUrl);
+        } else {
+          setIsExtracting(false);
+          setExtractError(data.error || 'Could not extract direct stream from Viduki');
+        }
+      }
+    } catch (err: any) {
+      setVidukiExtractorParams(null);
+      if (embedUrl) startSniffer(embedUrl);
+    }
+  }, [tmdbId, imdbId, mediaType, season, episode, embedUrl, startSniffer]);
 
   const handleSnifferMessage = useCallback((event: any) => {
     try {
@@ -836,8 +910,25 @@ export function VideoPlayer({
       return () => { isCancelled = true; };
     }
 
-    // Strategy 1.5: Viduki Direct API
+    // Strategy 1.5: Viduki Direct API (with WASM WebView Bridge for Hermes)
     if (providerId === 'viduki') {
+      if (typeof WebAssembly === 'undefined') {
+        setIsExtracting(true);
+        setVidukiExtractorParams({ tmdbId, imdbId, type: mediaType, season, episode });
+        if (vidukiTimeoutRef.current) clearTimeout(vidukiTimeoutRef.current);
+        vidukiTimeoutRef.current = setTimeout(() => {
+          if (!isCancelled) {
+            console.warn('[VidukiExtractor] WASM bridge timeout (18s), falling back to sniffer');
+            setVidukiExtractorParams(null);
+            if (embedUrl) startSniffer(embedUrl);
+          }
+        }, 18000);
+        return () => {
+          isCancelled = true;
+          if (vidukiTimeoutRef.current) clearTimeout(vidukiTimeoutRef.current);
+        };
+      }
+
       extractVidukiStream({
         tmdbId,
         type: mediaType,
@@ -976,19 +1067,6 @@ export function VideoPlayer({
       return () => { isCancelled = true; };
     }
 
-    // Strategy 4: All other providers (TouStream, CineSrc, VidSync, etc.) via Headless Sniffer
-    function startSniffer(targetUrl: string) {
-      if (isCancelled) return;
-      setIsSniffing(true);
-      setSniffingUrl(targetUrl);
-
-      snifferTimeoutRef.current = setTimeout(() => {
-        if (!snifferDoneRef.current && !isCancelled) {
-          finishSniffer(capturedStreamsRef.current, capturedSubsRef.current);
-        }
-      }, 6000);
-    }
-
     if (embedUrl) {
       startSniffer(embedUrl);
     } else {
@@ -999,6 +1077,7 @@ export function VideoPlayer({
     return () => {
       isCancelled = true;
       if (snifferTimeoutRef.current) clearTimeout(snifferTimeoutRef.current);
+      if (vidukiTimeoutRef.current) clearTimeout(vidukiTimeoutRef.current);
     };
   }, [selectedProvider?.id, tmdbId, mediaType, season, episode, imdbId, fallbackToWebPlayer, playerKey, embedUrl]);
 
@@ -1289,7 +1368,7 @@ export function VideoPlayer({
             totalEpisodes={maxEpisodes}
             accentColor={accentColor}
             isDark={isDark}
-            providerId={selectedProvider?.id}
+            providerId={extractedStreamData.providerId || selectedProvider?.id}
             embedUrl={embedUrl}
             onBack={() => router.back()}
             onNextEpisode={() => {
@@ -1469,8 +1548,17 @@ export function VideoPlayer({
               userAgent={userAgent}
               onShouldStartLoadWithRequest={(req) => {
                 const u = req.url;
-                if (u && (u.includes('.m3u8') || u.includes('/playlist/') || u.includes('/tou/bp/'))) {
-                  if (!capturedStreamsRef.current.includes(u)) {
+                // Filter out non-http URLs (about:srcdoc, blob:, data:, javascript:)
+                // to prevent them being passed to Linking.openURL which causes console warnings
+                if (!u || !u.startsWith('http')) return true;
+                if (u.includes('.m3u8') || u.includes('/playlist/') || u.includes('/tou/bp/') ||
+                    (u.includes('.mp4') && !u.includes('init.mp4') && !u.includes('/segment'))) {
+                  const isAudio = u.includes('/audio/') || u.includes('audio.m3u8') ||
+                                  u.includes('_audio') || u.includes('-audio') ||
+                                  u.includes('/audios/') || u.includes('track/audio') ||
+                                  u.includes('.aac') || u.includes('.m4a') ||
+                                  u.includes('rendition/audio');
+                  if (!isAudio && !capturedStreamsRef.current.includes(u)) {
                     capturedStreamsRef.current.push(u);
                     setTimeout(() => {
                       if (!snifferDoneRef.current) {
@@ -1481,6 +1569,39 @@ export function VideoPlayer({
                 }
                 return true;
               }}
+            />
+          </View>
+        ) : null}
+
+        {/* Viduki WASM Headless Extractor Bridge (runs in WKWebView / Chromium with native WebAssembly) */}
+        {vidukiExtractorParams ? (
+          <View
+            style={{
+              position: 'absolute',
+              width: 1,
+              height: 1,
+              opacity: 0.01,
+              top: 0,
+              left: 0,
+              overflow: 'hidden',
+              zIndex: -10,
+            }}
+            pointerEvents="none"
+          >
+            <WebView
+              ref={vidukiWebViewRef}
+              source={{
+                html: getVidukiWasmExtractorHtml(vidukiExtractorParams),
+                baseUrl: 'https://viduki.net',
+              }}
+              onMessage={handleVidukiExtractorMessage}
+              javaScriptEnabled={true}
+              domStorageEnabled={true}
+              originWhitelist={['*']}
+              allowUniversalAccessFromFileURLs={true}
+              allowFileAccessFromFileURLs={true}
+              allowFileAccess={true}
+              mixedContentMode="always"
             />
           </View>
         ) : null}
