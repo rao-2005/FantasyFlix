@@ -386,12 +386,14 @@ export function Player() {
       }
 
       const template = mediaType === 'tv' ? (provider.tvUrl || provider.movieUrl) : provider.movieUrl;
-      const embedUrl = buildEmbedUrl(template, { tmdbId: Number(id), season, episode });
-      const passedImdbId = locationState?.imdbId || searchParams.get('imdbId') || undefined;
+      const isImdb = typeof id === 'string' && id.startsWith('tt');
+      const effectiveTmdbId = isImdb ? 0 : (Number(id) || 0);
+      const passedImdbId = locationState?.imdbId || searchParams.get('imdbId') || (isImdb ? id : undefined);
+      const embedUrl = buildEmbedUrl(template, { tmdbId: effectiveTmdbId, imdbId: passedImdbId, season, episode });
 
       const res = await fetchProviderStream({
         providerId: provider.id,
-        tmdbId: Number(id),
+        tmdbId: effectiveTmdbId,
         type: mediaType,
         season,
         episode,
@@ -715,7 +717,10 @@ export function Player() {
   if (!provider) return <div className="page-content">No provider available</div>;
 
   const template = mediaType === 'tv' ? (provider.tvUrl || provider.movieUrl) : provider.movieUrl;
-  let url = buildEmbedUrl(template, { tmdbId: Number(id), season, episode });
+  const isImdb = typeof id === 'string' && id.startsWith('tt');
+  const effectiveTmdbId = isImdb ? 0 : (Number(id) || 0);
+  const passedImdbId = locationState?.imdbId || searchParams.get('imdbId') || (isImdb ? id : undefined);
+  let url = buildEmbedUrl(template, { tmdbId: effectiveTmdbId, imdbId: passedImdbId, season, episode });
   // Resume from a continuity transfer — append all common resume aliases
   if (resumeProgress > 5) {
     const sep = url.includes('?') ? '&' : '?';
@@ -1025,6 +1030,27 @@ export function Player() {
                   }}
                 >
                   <RefreshCw size={15} /> Retry All Servers
+                </button>
+                <button
+                  onClick={() => {
+                    const q = encodeURIComponent(`${movieTitle} full movie`);
+                    window.open(`https://www.youtube.com/results?search_query=${q}`, '_blank');
+                  }}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    background: '#dc2626',
+                    color: '#fff',
+                    border: 'none',
+                    borderRadius: 20,
+                    padding: '10px 20px',
+                    fontSize: 14,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Search on YouTube
                 </button>
                 <button
                   onClick={handleBack}

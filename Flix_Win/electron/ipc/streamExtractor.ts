@@ -947,7 +947,7 @@ export function setupStreamExtractorIPC() {
 
   const handleStreamExtraction = async (params: {
     providerId?: string;
-    tmdbId: number;
+    tmdbId?: number | string;
     type: 'movie' | 'tv';
     season?: number;
     episode?: number;
@@ -955,12 +955,15 @@ export function setupStreamExtractorIPC() {
     imdbId?: string;
   }): Promise<ExtractedStreamResult> => {
     const { providerId = 'vaplayer', tmdbId, type, season = 1, episode = 1, embedUrl, imdbId } = params;
-    log.info(`[StreamExtractor] Extracting stream for ${providerId} (${type} tmdbId=${tmdbId} s=${season} e=${episode})`);
+    log.info(`[StreamExtractor] Extracting stream for ${providerId} (${type} tmdbId=${tmdbId} imdbId=${imdbId || 'none'} s=${season} e=${episode})`);
 
     // Strategy A: If VaPlayer, use direct pure REST API (matches mobile fast extraction)
     if (providerId === 'vaplayer') {
       try {
-        const apiUrl = `https://streamdata.vaplayer.ru/api.php?tmdb=${tmdbId}&type=${type}${
+        const idQuery = tmdbId && !isNaN(Number(tmdbId)) && Number(tmdbId) > 0
+          ? `tmdb=${tmdbId}`
+          : `imdb=${imdbId}`;
+        const apiUrl = `https://streamdata.vaplayer.ru/api.php?${idQuery}&type=${type}${
           type === 'tv' ? `&season=${season}&episode=${episode}` : ''
         }`;
 

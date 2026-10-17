@@ -35,7 +35,7 @@ function ContinueWatchingCard({ item, onResume, onRemove }: ContinueWatchingCard
   useEffect(() => {
     let isMounted = true;
     if (!item.backdrop && item.id) {
-      fetchMovieDetails(Number(item.id), item.type)
+      fetchMovieDetails(item.id, item.type)
         .then(data => {
           if (!isMounted || !data) return;
           if (data.backdrop_path) {

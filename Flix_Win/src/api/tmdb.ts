@@ -2,9 +2,10 @@
 import axios from 'axios';
 import { Config } from '../constants/config';
 import { debugLog } from '../utils/debugLog';
+import { fetchImdbDetails, searchImdb, COASTALWOOD_TULU_HITS } from './imdb';
 
 export interface Movie {
-  id: number;
+  id: number | string;
   title?: string;
   name?: string;
   poster_path: string;
@@ -15,6 +16,7 @@ export interface Movie {
   vote_average: number;
   genre_ids: number[];
   media_type?: 'movie' | 'tv';
+  imdb_id?: string;
 }
 
 export interface Genre {
@@ -258,10 +260,14 @@ export const fetchTrendingMovies = async (page = 1, signal?: AbortSignal): Promi
 /** Fetch movies/shows similar to the given TMDB ID.
  *  Merges /similar and /recommendations endpoints, deduplicates, shuffles lightly. */
 export const fetchSimilar = async (
-  id: number,
+  id: number | string,
   type: 'movie' | 'tv' = 'movie',
   signal?: AbortSignal
 ): Promise<Movie[]> => {
+  if (typeof id === 'string' && id.startsWith('tt')) {
+    // Return other Coastalwood/regional recommendations for IMDb titles
+    return COASTALWOOD_TULU_HITS.filter(m => m.id !== id).slice(0, 10);
+  }
   try {
     const [simRes, recRes] = await Promise.all([
       fetchWithTimeout(buildUrl(`/${type}/${id}/similar`, { page: 1 }), { signal }),
@@ -288,10 +294,15 @@ export const fetchSimilar = async (
 
 
 export const fetchMovieDetails = async (
-  id: number,
+  id: number | string,
   type: 'movie' | 'tv' = 'movie',
   signal?: AbortSignal
 ): Promise<any> => {
+  // If this is an IMDb ID, resolve via IMDb / Cinemeta
+  if (typeof id === 'string' && id.startsWith('tt')) {
+    return fetchImdbDetails(id, type);
+  }
+
   // 1. Check memory cache first (instant, works offline-ish)
   const cacheKey = `${type}_${id}`;
   const cached = detailsCache[cacheKey];
@@ -324,17 +335,41 @@ export const fetchMovieDetails = async (
 export const searchMovies = async (query: string, page = 1, signal?: AbortSignal): Promise<Movie[]> => {
   if (!query.trim()) return [];
   try {
-    const response = await fetchWithTimeout(buildUrl('/search/multi', { query, page, include_adult: false }), { signal });
-    if (!response.ok) return [];
-    const data = await response.json();
-    return data.results.filter((item: any) => item.media_type === 'tv' || item.media_type === 'movie');
+    const [tmdbRes, imdbResults] = await Promise.all([
+      fetchWithTimeout(buildUrl('/search/multi', { query, page, include_adult: false }), { signal })
+        .then(async res => (res.ok ? (await res.json()).results || [] : []))
+        .catch(() => []),
+      page === 1 ? searchImdb(query) : Promise.resolve([]),
+    ]);
+
+    const tmdbFiltered = tmdbRes
+      .filter((item: any) => item.media_type === 'tv' || item.media_type === 'movie')
+      .map((item: any) => ({ ...item, id: item.id }));
+
+    // Merge without duplicates (using IMDb ID or title matching)
+    const seenTitles = new Set<string>();
+    const seenIds = new Set<string | number>();
+    const combined: Movie[] = [];
+
+    // Prioritize exact matching IMDb results if query matches regional titles
+    for (const m of [...imdbResults, ...tmdbFiltered]) {
+      const normTitle = (m.title || m.name || '').trim().toLowerCase();
+      const idKey = m.id;
+      if (!seenIds.has(idKey) && (!normTitle || !seenTitles.has(normTitle))) {
+        seenIds.add(idKey);
+        if (normTitle) seenTitles.add(normTitle);
+        combined.push(m);
+      }
+    }
+
+    return combined;
   } catch (error: any) {
     if (error?.name === 'AbortError') throw error;
     return [];
   }
 };
 
-export const fetchSeasonDetails = async (id: number, seasonNumber: number, signal?: AbortSignal): Promise<any> => {
+export const fetchSeasonDetails = async (id: number | string, seasonNumber: number, signal?: AbortSignal): Promise<any> => {
   try {
     const response = await fetchWithTimeout(buildUrl(`/tv/${id}/season/${seasonNumber}`), { signal });
     return response.ok ? await response.json() : null;
@@ -350,6 +385,7 @@ export const getImageUrl = (
   width: 'w185' | 'w342' | 'w500' | 'w780' | 'w1280' | 'original' = 'w500'
 ) => {
   if (!path) return null;
+  if (path.startsWith('http://') || path.startsWith('https://')) return path;
   return `${Config.TMDB_IMAGE_BASE_URL}/${width}${path}`;
 };
 

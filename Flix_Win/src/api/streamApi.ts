@@ -13,7 +13,7 @@ export interface ExtractedStreamData {
 
 export async function fetchProviderStream(params: {
   providerId: string;
-  tmdbId: number;
+  tmdbId?: number | string;
   type: 'movie' | 'tv';
   season?: number;
   episode?: number;

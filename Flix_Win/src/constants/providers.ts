@@ -142,7 +142,7 @@ export const DEFAULT_PROVIDERS: ProviderConfig[] = [
 export function buildEmbedUrl(
   template: string,
   ctx: {
-    tmdbId: number;
+    tmdbId?: number | string;
     imdbId?: string;
     malId?: number | null;
     anilistId?: number | null;
@@ -151,11 +151,16 @@ export function buildEmbedUrl(
   }
 ): string {
   if (!template) return '';
+  const effectiveId =
+    ctx.tmdbId && !isNaN(Number(ctx.tmdbId)) && Number(ctx.tmdbId) > 0
+      ? String(ctx.tmdbId)
+      : ctx.imdbId || String(ctx.tmdbId || '');
+
   let url = template
-    .replace('{tmdbId}',    String(ctx.tmdbId))
-    .replace('{imdbId}',    ctx.imdbId ?? String(ctx.tmdbId))
-    .replace('{malId}',     ctx.malId     != null ? String(ctx.malId)     : String(ctx.tmdbId))
-    .replace('{anilistId}', ctx.anilistId != null ? String(ctx.anilistId) : String(ctx.tmdbId))
+    .replace('{tmdbId}',    effectiveId)
+    .replace('{imdbId}',    ctx.imdbId ?? effectiveId)
+    .replace('{malId}',     ctx.malId     != null ? String(ctx.malId)     : effectiveId)
+    .replace('{anilistId}', ctx.anilistId != null ? String(ctx.anilistId) : effectiveId)
     .replace('{season}',    String(ctx.season  ?? 1))
     .replace('{episode}',   String(ctx.episode ?? 1));
 

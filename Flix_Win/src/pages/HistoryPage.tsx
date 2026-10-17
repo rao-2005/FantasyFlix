@@ -506,7 +506,11 @@ export function HistoryPage() {
                   >
                     {item.thumbnail ? (
                       <img
-                        src={`https://image.tmdb.org/t/p/w185${item.thumbnail}`}
+                        src={
+                          item.thumbnail.startsWith('http')
+                            ? item.thumbnail
+                            : `https://image.tmdb.org/t/p/w185${item.thumbnail}`
+                        }
                         alt={item.title}
                         style={{
                           width: '100%',

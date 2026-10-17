@@ -136,7 +136,7 @@ function CastCard({ person }: { person: any }) {
 }
 
 // ── More Like This Section ────────────────────────────────────────────────────────────────
-function MoreLikeThisSection({ id, mediaType }: { id: number; mediaType: 'movie' | 'tv' }) {
+function MoreLikeThisSection({ id, mediaType }: { id: number | string; mediaType: 'movie' | 'tv' }) {
   const [items, setItems] = useState<Movie[]>([]);
   const [loading, setLoading] = useState(true);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -238,7 +238,11 @@ function MoreLikeThisSection({ id, mediaType }: { id: number; mediaType: 'movie'
                     <div className="poster-tile-image-wrap" style={{ height: 210, borderRadius: 12 }}>
                       {item.poster_path ? (
                         <img
-                          src={`https://image.tmdb.org/t/p/w342${item.poster_path}`}
+                          src={
+                            item.poster_path.startsWith('http')
+                              ? item.poster_path
+                              : `https://image.tmdb.org/t/p/w342${item.poster_path}`
+                          }
                           alt={item.title || item.name}
                           loading="lazy"
                           decoding="async"
@@ -364,9 +368,12 @@ export function MediaDetails() {
   }, [showTrailerModal]);
 
   const handleWatchParty = async () => {
-    const resolvedImdb = (movie as any)?.imdb_id || (movie as any)?.external_ids?.imdb_id;
+    const resolvedImdb =
+      (movie as any)?.imdb_id ||
+      (movie as any)?.external_ids?.imdb_id ||
+      (typeof movie?.id === 'string' && movie?.id.startsWith('tt') ? movie.id : undefined);
     const targetServer = selectedProviderId || 'vaplayer';
-    const targetId = Number(movie?.id || id);
+    const targetId = movie?.id || id;
 
     await wpStore.createRoom({
       tmdbId: targetId,
@@ -400,7 +407,7 @@ export function MediaDetails() {
 
   useEffect(() => {
     if (id) {
-      fetchMovieDetails(Number(id), mediaType).then(setMovie);
+      fetchMovieDetails(id, mediaType).then(setMovie);
     }
   }, [id, mediaType]);
 
@@ -447,7 +454,10 @@ export function MediaDetails() {
   const isLongOverview = (movie.overview || '').length > 200;
 
   const handlePlay = () => {
-    const resolvedImdb = (movie as any)?.imdb_id || (movie as any)?.external_ids?.imdb_id;
+    const resolvedImdb =
+      (movie as any)?.imdb_id ||
+      (movie as any)?.external_ids?.imdb_id ||
+      (typeof movie?.id === 'string' && movie?.id.startsWith('tt') ? movie.id : undefined);
     const hist = useHistoryStore.getState().getHistoryItem(movie?.id || id);
 
     const isMatch = hist && (mediaType === 'movie' || (hist.seasonNumber === season && hist.episodeNumber === episode));
@@ -494,7 +504,13 @@ export function MediaDetails() {
       {/* ── Backdrop with cinematic scrim ── */}
       <div style={{ position: 'relative', width: '100%', height: '56vh', minHeight: 400, overflow: 'hidden' }}>
         <motion.img
-          src={`https://image.tmdb.org/t/p/w1280${movie.backdrop_path}`}
+          src={
+            movie.backdrop_path
+              ? (movie.backdrop_path.startsWith('http')
+                  ? movie.backdrop_path
+                  : `https://image.tmdb.org/t/p/w1280${movie.backdrop_path}`)
+              : (movie.poster_path?.startsWith('http') ? movie.poster_path : '')
+          }
           decoding="async"
           alt=""
           initial={{ opacity: 0, scale: 1.04 }}
@@ -583,7 +599,13 @@ export function MediaDetails() {
           <FavoriteHeartBadge isFavorite={isFavorite} size={18} style={{ top: 14, right: 14 }} />
 
           <img
-            src={`https://image.tmdb.org/t/p/w500${movie.poster_path}`}
+            src={
+              movie.poster_path
+                ? (movie.poster_path.startsWith('http')
+                    ? movie.poster_path
+                    : `https://image.tmdb.org/t/p/w500${movie.poster_path}`)
+                : ''
+            }
             alt={movie.title || movie.name}
             style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
           />

@@ -3,6 +3,7 @@ import { ChevronLeft, ChevronRight, Info, Play } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { discoverMovies, fetchTrendingMovies, fetchMovieDetails, Movie } from '../api/tmdb';
+import { COASTALWOOD_TULU_HITS } from '../api/imdb';
 import { ContinueWatchingRow } from '../components/ContinueWatchingRow';
 import { FavoriteToggleButton } from '../components/ui/FavoriteToggleButton';
 import { FavoriteHeartBadge } from '../components/ui/FavoriteHeartBadge';
@@ -187,7 +188,13 @@ export function HomePage() {
               {/* Ken Burns slow zoom backdrop that freezes on hover and resumes in place */}
               <img
                 key={`hero-img-${heroMovie.id}`}
-                src={`https://image.tmdb.org/t/p/w1280${heroMovie.backdrop_path}`}
+                src={
+                  heroMovie.backdrop_path
+                    ? (heroMovie.backdrop_path.startsWith('http')
+                        ? heroMovie.backdrop_path
+                        : `https://image.tmdb.org/t/p/w1280${heroMovie.backdrop_path}`)
+                    : ''
+                }
                 decoding="async"
                 alt={heroMovie.title || heroMovie.name}
                 style={{
@@ -442,10 +449,16 @@ export function HomePage() {
           index={1}
         />
         <MovieRow
+          title="Coastalwood (Tulu Cinema)"
+          movies={COASTALWOOD_TULU_HITS}
+          loading={false}
+          index={2}
+        />
+        <MovieRow
           title="Discover"
           movies={discover}
           loading={discover.length === 0}
-          index={2}
+          index={3}
         />
       </div>
     </div>
@@ -545,7 +558,13 @@ function MovieRowInner({
                       <FavoriteHeartBadge isFavorite={isFavorite(movie.id)} />
 
                       <img
-                        src={`https://image.tmdb.org/t/p/w342${movie.poster_path}`}
+                        src={
+                          movie.poster_path
+                            ? (movie.poster_path.startsWith('http')
+                                ? movie.poster_path
+                                : `https://image.tmdb.org/t/p/w342${movie.poster_path}`)
+                            : ''
+                        }
                         alt={movie.title || movie.name}
                         loading="lazy"
                         decoding="async"

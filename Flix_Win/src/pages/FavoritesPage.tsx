@@ -455,7 +455,11 @@ export function FavoritesPage() {
 
                     {item.poster_path ? (
                       <img
-                        src={`https://image.tmdb.org/t/p/w500${item.poster_path}`}
+                        src={
+                          item.poster_path.startsWith('http')
+                            ? item.poster_path
+                            : `https://image.tmdb.org/t/p/w500${item.poster_path}`
+                        }
                         alt={displayTitle}
                         loading="lazy"
                         decoding="async"

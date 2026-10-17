@@ -303,7 +303,11 @@ export function SearchPage() {
 
                     {movie.poster_path ? (
                       <img
-                        src={`https://image.tmdb.org/t/p/w500${movie.poster_path}`}
+                        src={
+                          movie.poster_path.startsWith('http')
+                            ? movie.poster_path
+                            : `https://image.tmdb.org/t/p/w500${movie.poster_path}`
+                        }
                         alt={movie.title || movie.name}
                         loading="lazy"
                         decoding="async"
@@ -387,7 +391,11 @@ export function SearchPage() {
 
                       {movie.poster_path ? (
                         <img
-                          src={`https://image.tmdb.org/t/p/w500${movie.poster_path}`}
+                          src={
+                            movie.poster_path.startsWith('http')
+                              ? movie.poster_path
+                              : `https://image.tmdb.org/t/p/w500${movie.poster_path}`
+                          }
                           alt={movie.title || movie.name}
                           loading="lazy"
                           decoding="async"
