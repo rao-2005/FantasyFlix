@@ -1,7 +1,7 @@
 {
   "name": "flix-win",
   "private": true,
-  "version": "1.0.44",
+  "version": "1.0.45",
   "description": "FantasyFlix Desktop",
   "homepage": "https://github.com/rao-2005/fantasyflix",
   "author": {
@@ -36,10 +36,11 @@
     "zustand": "^4.4.6"
   },
   "devDependencies": {
+    "@jridgewell/sourcemap-codec": "^1.6.0",
     "@types/react": "^18.2.37",
     "@types/react-dom": "^18.2.15",
     "@vitejs/plugin-react": "^4.2.0",
-    "electron": "^27.1.2",
+    "electron": "^27.3.11",
     "electron-builder": "^24.9.1",
     "typescript": "^5.2.2",
     "vite": "^5.0.0",
@@ -149,5 +150,9 @@
         "releaseType": "release"
       }
     ]
+  },
+  "allowScripts": {
+    "esbuild@0.21.5": true,
+    "electron@27.1.2": true
   }
 }

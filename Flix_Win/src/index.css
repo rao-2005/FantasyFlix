@@ -164,7 +164,7 @@ h3 {
   bottom: 0;
   z-index: 300;
   transition: width 0.32s var(--ease-out-expo), background 0.32s var(--ease-out-expo);
-  overflow: hidden;
+  overflow: clip;
   transform: translateZ(0);
   will-change: width, background;
   -webkit-app-region: no-drag;
@@ -278,11 +278,18 @@ h3 {
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: 8px;
+  gap: 6px;
   /* width stays 44px (rail padding is 12px each side, so 68-24=44) */
   width: 44px;
   flex: 1;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
   transition: width 0.32s var(--ease-out-expo);
+}
+
+.nav-rail-center::-webkit-scrollbar {
+  display: none;
 }
 
 .nav-rail:hover .nav-rail-center {

@@ -56,11 +56,46 @@ const streamAPI = {
     ipcRenderer.invoke('stream:fetch-subtitle', url),
 }
 
+const downloadAPI = {
+  /** Start a download - returns {success, localPath?, error?} */
+  start: (params: {
+    key: string;
+    title: string;
+    streamUrl: string;
+    subtitleUrl?: string;
+    referer?: string;
+    filename?: string;
+  }) => ipcRenderer.invoke('download:start', params),
+
+  /** Cancel an active download */
+  cancel: (key: string) => ipcRenderer.invoke('download:cancel', key),
+
+  /** Get the downloads directory path */
+  getDir: () => ipcRenderer.invoke('download:getDir'),
+
+  /** Check if a local file still exists */
+  checkExists: (localPath: string) => ipcRenderer.invoke('download:checkExists', localPath),
+
+  /** Delete a downloaded file */
+  deleteFile: (localPath: string) => ipcRenderer.invoke('download:deleteFile', localPath),
+
+  /** Open downloads folder in system file manager */
+  openFolder: () => ipcRenderer.invoke('download:openFolder'),
+
+  /** Subscribe to progress events; returns an unsubscribe function */
+  onProgress: (callback: (data: any) => void) => {
+    const handler = (_event: any, data: any) => callback(data)
+    ipcRenderer.on('download:progress', handler)
+    return () => ipcRenderer.removeListener('download:progress', handler)
+  },
+}
+
 ;(window as any).electronAPI = {
   ...((window as any).electronAPI || {}),
   updates: updatesAPI,
   vaplayer: vaplayerAPI,
   stream: streamAPI,
+  download: downloadAPI,
 }
 ;(window as any).updaterBridge = updatesAPI
 

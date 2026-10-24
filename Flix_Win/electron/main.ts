@@ -17,6 +17,7 @@ import fetch from 'cross-fetch'
 import { existsSync } from 'fs'
 import { setupUpdaterIPC, handleBeforeQuit, teardownUpdater } from './ipc/updater'
 import { setupStreamExtractorIPC } from './ipc/streamExtractor'
+import { setupDownloadManagerIPC } from './ipc/downloadManager'
 
 // ─── GPU / Video Performance (critical for smooth playback on Windows) ───────
 // These must be set before app 'ready' fires.
@@ -423,6 +424,7 @@ app.whenReady().then(() => {
   // calls an unregistered channel.
   setupUpdaterIPC()
   setupStreamExtractorIPC()
+  setupDownloadManagerIPC()
 
   createWindow()
 

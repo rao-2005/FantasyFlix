@@ -242,7 +242,9 @@ export async function searchImdb(query: string): Promise<Movie[]> {
 }
 
 /**
- * Fetches comprehensive metadata for an IMDb title using Cinemeta + IMDb suggestions
+ * Fetches comprehensive metadata for an IMDb title using Cinemeta + IMDb suggestions.
+ * For TV series, converts Cinemeta's flat `videos[]` array into the TMDB-compatible
+ * `seasons[]` structure so MediaDetails can display all seasons and episodes correctly.
  */
 export async function fetchImdbDetails(imdbId: string, type: 'movie' | 'tv' = 'movie'): Promise<any> {
   const cleanId = imdbId.startsWith('tt') ? imdbId : `tt${imdbId}`;
@@ -280,7 +282,65 @@ export async function fetchImdbDetails(imdbId: string, type: 'movie' | 'tv' = 'm
     } catch {}
   }
 
-  // 4. Assemble standard MediaDetails payload
+  // 4. Parse Cinemeta `videos` into TMDB-compatible seasons structure
+  //    Cinemeta returns a flat array: [{season, episode, name, overview, thumbnail, ...}]
+  //    TMDB expects: [{season_number, episode_count, episodes: [{episode_number, name, overview, still_path}]}]
+  let seasons: any[] = [];
+  let numberOfSeasons = 1;
+
+  if (type === 'tv' && cinemetaData?.videos && Array.isArray(cinemetaData.videos)) {
+    // Group episodes by season, excluding season 0 (specials/extras) unless it's all we have
+    const seasonMap = new Map<number, any[]>();
+
+    for (const v of cinemetaData.videos as any[]) {
+      const s = v.season ?? 0;
+      const e = v.episode ?? v.number ?? 0;
+      if (s === 0 || e === 0) continue; // skip specials/invalid
+      if (!seasonMap.has(s)) seasonMap.set(s, []);
+      seasonMap.get(s)!.push({
+        episode_number: e,
+        name: v.name || `Episode ${e}`,
+        overview: v.overview || v.description || '',
+        // Cinemeta provides episode thumbnails at episodes.metahub.space
+        still_path: v.thumbnail || null,
+        air_date: v.firstAired || v.released || null,
+        vote_average: parseFloat(v.rating || '0') || 0,
+      });
+    }
+
+    if (seasonMap.size === 0) {
+      // All entries were season 0 — include them as season 1
+      for (const v of cinemetaData.videos as any[]) {
+        const e = v.episode ?? v.number ?? 0;
+        if (e === 0) continue;
+        if (!seasonMap.has(1)) seasonMap.set(1, []);
+        seasonMap.get(1)!.push({
+          episode_number: e,
+          name: v.name || `Episode ${e}`,
+          overview: v.overview || v.description || '',
+          still_path: v.thumbnail || null,
+          air_date: v.firstAired || v.released || null,
+        });
+      }
+    }
+
+    // Sort season numbers, sort episodes within each season
+    const sortedSeasonNums = Array.from(seasonMap.keys()).sort((a, b) => a - b);
+    seasons = sortedSeasonNums.map(s => {
+      const eps = seasonMap.get(s)!.sort((a: any, b: any) => a.episode_number - b.episode_number);
+      return {
+        season_number: s,
+        episode_count: eps.length,
+        episodes: eps,
+        name: `Season ${s}`,
+        poster_path: posterUrl,
+      };
+    });
+
+    numberOfSeasons = seasons.length || 1;
+  }
+
+  // 5. Assemble standard MediaDetails payload
   const title = cinemetaData?.name || curated?.title || curated?.name || cleanId;
   const overview =
     cinemetaData?.description ||
@@ -327,9 +387,12 @@ export async function fetchImdbDetails(imdbId: string, type: 'movie' | 'tv' = 'm
     vote_count: 500,
     genres: genres.length > 0 ? genres : [{ id: 1, name: 'Drama' }, { id: 2, name: 'Comedy' }],
     runtime: runtimeMinutes,
-    status: 'Released',
+    status: cinemetaData?.status || 'Released',
     tagline: cinemetaData?.tagline || '',
     media_type: type,
+    // TV-specific: TMDB-compatible seasons structure populated from Cinemeta videos
+    number_of_seasons: type === 'tv' ? numberOfSeasons : undefined,
+    seasons: type === 'tv' ? seasons : undefined,
     credits: {
       cast,
       crew: (cinemetaData?.director || []).map((d: string) => ({

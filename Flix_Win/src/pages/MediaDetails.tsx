@@ -15,6 +15,8 @@ import {
   ChevronLeft,
   ChevronRight,
   User,
+  Download,
+  Layers,
 } from 'lucide-react';
 import { useWatchPartyStore } from '../store/watchPartyStore';
 import { useProviderStore } from '../store/providerStore';
@@ -22,6 +24,7 @@ import { useFavoritesStore } from '../store/favoritesStore';
 import { useHistoryStore } from '../store/historyStore';
 import { FavoriteToggleButton } from '../components/ui/FavoriteToggleButton';
 import { FavoriteHeartBadge } from '../components/ui/FavoriteHeartBadge';
+import { DownloadModal, DownloadTarget } from '../components/ui/DownloadModal';
 import { EASE_OUT_EXPO, popoverVariants, buttonPressProps } from '../utils/animations';
 
 function CastCard({ person }: { person: any }) {
@@ -316,6 +319,10 @@ export function MediaDetails() {
   const selectedProviderId = useProviderStore(s => s.selectedProviderId);
   const isFavorite = useFavoritesStore(s => s.isFavorite(movie?.id));
 
+  // Download state
+  const [showDownloadModal, setShowDownloadModal] = useState(false);
+  const [downloadTargets, setDownloadTargets] = useState<DownloadTarget[]>([]);
+
   // Extract YouTube trailers & clips
   const trailers = useMemo(() => {
     if (!movie?.videos?.results) return [];
@@ -447,9 +454,18 @@ export function MediaDetails() {
   }
 
   const totalSeasons: number = movie.number_of_seasons ?? 1;
-  const episodes: any[] = movie.seasons?.find((s: any) => s.season_number === season)?.episode_count
-    ? Array.from({ length: movie.seasons.find((s: any) => s.season_number === season).episode_count }, (_, i) => i + 1)
-    : Array.from({ length: 20 }, (_, i) => i + 1);
+
+  // Build episode list for the selected season — rich objects with episode name when available
+  const currentSeasonData = movie.seasons?.find((s: any) => s.season_number === season);
+  interface EpisodeEntry { number: number; name: string }
+  const episodes: EpisodeEntry[] = currentSeasonData?.episodes?.length
+    ? currentSeasonData.episodes.map((ep: any) => ({
+        number: ep.episode_number,
+        name: ep.name || `Episode ${ep.episode_number}`,
+      }))
+    : currentSeasonData?.episode_count
+      ? Array.from({ length: currentSeasonData.episode_count }, (_, i) => ({ number: i + 1, name: `Episode ${i + 1}` }))
+      : Array.from({ length: 20 }, (_, i) => ({ number: i + 1, name: `Episode ${i + 1}` }));
 
   const isLongOverview = (movie.overview || '').length > 200;
 
@@ -495,6 +511,56 @@ export function MediaDetails() {
 
     const query = params.toString() ? `?${params.toString()}` : '';
     navigate(`/play/${mediaType}/${movie.id}${query}`, { state: navState });
+  };
+
+  const handleDownload = () => {
+    if (!movie) return;
+    const resolvedImdb =
+      (movie as any)?.imdb_id ||
+      (movie as any)?.external_ids?.imdb_id ||
+      undefined;
+
+    const target: DownloadTarget = {
+      tmdbId: movie.id,
+      title: movie.title || movie.name || '',
+      poster_path: movie.poster_path || '',
+      media_type: mediaType,
+      season: mediaType === 'tv' ? season : undefined,
+      episode: mediaType === 'tv' ? episode : undefined,
+      imdbId: resolvedImdb,
+    };
+    setDownloadTargets([target]);
+    setShowDownloadModal(true);
+  };
+
+  const handleBatchDownload = () => {
+    if (!movie || mediaType !== 'tv') return;
+    const resolvedImdb =
+      (movie as any)?.imdb_id ||
+      (movie as any)?.external_ids?.imdb_id ||
+      undefined;
+
+    // Build all episodes of current season with names when available
+    const seasonData = movie.seasons?.find((s: any) => s.season_number === season);
+    const totalEpisodes = seasonData?.episode_count || episodes.length || 20;
+
+    const batchTargets: DownloadTarget[] = Array.from({ length: totalEpisodes }, (_, i) => {
+      const epNum = i + 1;
+      const epData = seasonData?.episodes?.find((ep: any) => ep.episode_number === epNum);
+      return {
+        tmdbId: movie.id,
+        title: movie.title || movie.name || '',
+        poster_path: movie.poster_path || '',
+        media_type: 'tv' as const,
+        season,
+        episode: epNum,
+        episodeName: epData?.name,
+        imdbId: resolvedImdb,
+      };
+    });
+
+    setDownloadTargets(batchTargets);
+    setShowDownloadModal(true);
   };
 
   const releaseYear = movie.release_date?.substring(0, 4) || movie.first_air_date?.substring(0, 4);
@@ -788,17 +854,17 @@ export function MediaDetails() {
                         borderRadius: 12,
                         padding: 6,
                         zIndex: 60,
-                        maxHeight: 240,
+                        maxHeight: 280,
                         overflowY: 'auto',
-                        minWidth: 150,
+                        minWidth: 200,
                         boxShadow: '0 12px 32px rgba(0,0,0,0.8), 0 0 16px var(--accent-glow)',
                       }}
                     >
                       {episodes.map(ep => (
                         <button
-                          key={ep}
+                          key={ep.number}
                           onClick={() => {
-                            setEpisode(ep);
+                            setEpisode(ep.number);
                             setShowEpisodePicker(false);
                           }}
                           style={{
@@ -806,16 +872,17 @@ export function MediaDetails() {
                             width: '100%',
                             padding: '8px 12px',
                             textAlign: 'left',
-                            background: ep === episode ? 'var(--accent-soft)' : 'transparent',
+                            background: ep.number === episode ? 'var(--accent-soft)' : 'transparent',
                             border: 'none',
-                            color: ep === episode ? 'var(--accent)' : 'var(--text)',
+                            color: ep.number === episode ? 'var(--accent)' : 'var(--text)',
                             cursor: 'pointer',
                             borderRadius: 8,
                             fontSize: 13,
-                            fontWeight: ep === episode ? 600 : 400,
+                            fontWeight: ep.number === episode ? 600 : 400,
                           }}
                         >
-                          Episode {ep}
+                          <span style={{ opacity: 0.6, marginRight: 6 }}>E{ep.number}</span>
+                          {ep.name}
                         </button>
                       ))}
                     </motion.div>
@@ -883,6 +950,52 @@ export function MediaDetails() {
               showText={false}
               size="large"
             />
+
+            {/* Download button */}
+            <motion.button
+              {...buttonPressProps}
+              onClick={handleDownload}
+              title="Download for offline viewing"
+              style={{
+                padding: '13px 22px',
+                fontSize: 15,
+                borderRadius: 14,
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                background: 'rgba(139,92,247,0.08)',
+                border: '1px solid rgba(139,92,247,0.3)',
+                color: 'var(--accent)',
+                cursor: 'pointer',
+              }}
+            >
+              <Download size={17} />
+              {mediaType === 'tv' ? `Download S${season}E${episode}` : 'Download'}
+            </motion.button>
+
+            {/* Batch download - TV only */}
+            {mediaType === 'tv' && (
+              <motion.button
+                {...buttonPressProps}
+                onClick={handleBatchDownload}
+                title={`Download all episodes of Season ${season}`}
+                style={{
+                  padding: '13px 22px',
+                  fontSize: 15,
+                  borderRadius: 14,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  background: 'rgba(59,130,246,0.08)',
+                  border: '1px solid rgba(59,130,246,0.3)',
+                  color: '#60a5fa',
+                  cursor: 'pointer',
+                }}
+              >
+                <Layers size={17} />
+                Download Season {season}
+              </motion.button>
+            )}
           </div>
 
           {/* Overview text with Read More toggle */}
@@ -1228,6 +1341,16 @@ export function MediaDetails() {
               )}
             </motion.div>
           </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Download Modal */}
+      <AnimatePresence>
+        {showDownloadModal && downloadTargets.length > 0 && (
+          <DownloadModal
+            targets={downloadTargets}
+            onClose={() => setShowDownloadModal(false)}
+          />
         )}
       </AnimatePresence>
     </div>

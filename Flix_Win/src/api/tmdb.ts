@@ -257,17 +257,139 @@ export const fetchTrendingMovies = async (page = 1, signal?: AbortSignal): Promi
 };
 
 
+/** Resolves an IMDb ID (tt-prefixed) to a TMDB numeric ID via the /find endpoint.
+ *  Returns { tmdbId, type } or null if not found. */
+export const findTmdbByImdbId = async (
+  imdbId: string,
+  signal?: AbortSignal
+): Promise<{ tmdbId: number; type: 'movie' | 'tv' } | null> => {
+  try {
+    const res = await fetchWithTimeout(
+      buildUrl(`/find/${imdbId}`, { external_source: 'imdb_id' }),
+      { signal, timeoutMs: 6000, retries: 1 }
+    );
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (data.tv_results?.length > 0) {
+      return { tmdbId: data.tv_results[0].id, type: 'tv' };
+    }
+    if (data.movie_results?.length > 0) {
+      return { tmdbId: data.movie_results[0].id, type: 'movie' };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+};
+
 /** Fetch movies/shows similar to the given TMDB ID.
- *  Merges /similar and /recommendations endpoints, deduplicates, shuffles lightly. */
+ *  For IMDb IDs, first resolves to a TMDB ID via /find, then queries similar+recommendations.
+ *  Falls back to Cinemeta genre catalog if TMDB resolution fails. */
 export const fetchSimilar = async (
   id: number | string,
   type: 'movie' | 'tv' = 'movie',
   signal?: AbortSignal
 ): Promise<Movie[]> => {
+  // ── IMDb ID path ──────────────────────────────────────────────────────────
   if (typeof id === 'string' && id.startsWith('tt')) {
-    // Return other Coastalwood/regional recommendations for IMDb titles
-    return COASTALWOOD_TULU_HITS.filter(m => m.id !== id).slice(0, 10);
+    // 1. Try resolving to a TMDB ID so we can use TMDB's rich recommendations
+    const resolved = await findTmdbByImdbId(id, signal);
+    if (resolved) {
+      const resolvedType = resolved.type;
+      try {
+        const [simRes, recRes] = await Promise.all([
+          fetchWithTimeout(buildUrl(`/${resolvedType}/${resolved.tmdbId}/similar`, { page: 1 }), { signal }),
+          fetchWithTimeout(buildUrl(`/${resolvedType}/${resolved.tmdbId}/recommendations`, { page: 1 }), { signal }),
+        ]);
+        const simData = simRes.ok ? await simRes.json() : { results: [] };
+        const recData = recRes.ok ? await recRes.json() : { results: [] };
+
+        const seen = new Set<number>();
+        const merged: Movie[] = [];
+        for (const item of [...(recData.results || []), ...(simData.results || [])]) {
+          if (!seen.has(item.id) && (item.poster_path || item.backdrop_path)) {
+            seen.add(item.id);
+            merged.push({ ...item, media_type: resolvedType });
+          }
+        }
+        if (merged.length > 0) return merged;
+      } catch (error: any) {
+        if (error?.name === 'AbortError') throw error;
+      }
+    }
+
+    // 2. Fallback: genre-based search via TMDB discover using metadata from Cinemeta
+    try {
+      const cinemetaType = type === 'tv' ? 'series' : 'movie';
+      const metaRes = await fetch(`https://v3-cinemeta.strem.io/meta/${cinemetaType}/${id}.json`);
+      if (metaRes.ok) {
+        const metaData = await metaRes.json();
+        const genres: string[] = metaData?.meta?.genres || metaData?.meta?.genre || [];
+
+        if (genres.length > 0) {
+          // Map genre names to TMDB genre IDs for discover
+          const genreMap: Record<string, number> = {
+            'Action': 28, 'Adventure': 12, 'Animation': 16, 'Comedy': 35,
+            'Crime': 80, 'Documentary': 99, 'Drama': 18, 'Family': 10751,
+            'Fantasy': 14, 'History': 36, 'Horror': 27, 'Music': 10402,
+            'Mystery': 9648, 'Romance': 10749, 'Science Fiction': 878, 'Sci-Fi': 878,
+            'Thriller': 53, 'War': 10752, 'Western': 37,
+            // TV genre IDs
+            'Action & Adventure': 10759, 'Kids': 10762, 'News': 10763,
+            'Reality': 10764, 'Soap': 10766, 'Talk': 10767,
+          };
+          const genreIds = genres.map(g => genreMap[g]).filter(Boolean);
+
+          if (genreIds.length > 0) {
+            const discoverType = type === 'tv' ? 'tv' : 'movie';
+            const res = await fetchWithTimeout(
+              buildUrl(`/discover/${discoverType}`, {
+                with_genres: genreIds.slice(0, 2).join(','),
+                sort_by: 'vote_count.desc',
+                page: 1,
+              }),
+              { signal }
+            );
+            if (res.ok) {
+              const data = await res.json();
+              const results: Movie[] = (data.results || [])
+                .filter((item: any) => item.poster_path && String(item.id) !== String(id))
+                .map((item: any) => ({ ...item, media_type: discoverType as 'movie' | 'tv' }))
+                .slice(0, 20);
+              if (results.length > 0) return results;
+            }
+          }
+        }
+      }
+    } catch (error: any) {
+      if (error?.name === 'AbortError') throw error;
+    }
+
+    // 3. Last resort: return other Coastalwood hits (only for actual Tulu titles)
+    const coastalMatch = COASTALWOOD_TULU_HITS.find(m => m.id === id || m.imdb_id === id);
+    if (coastalMatch) {
+      return COASTALWOOD_TULU_HITS.filter(m => m.id !== id).slice(0, 10);
+    }
+
+    // 4. Absolute fallback: trending content so section is never empty
+    try {
+      const trendType = type === 'tv' ? 'tv' : 'movie';
+      const res = await fetchWithTimeout(buildUrl(`/trending/${trendType}/week`, { page: 1 }), { signal, retries: 1 });
+      if (res.ok) {
+        const data = await res.json();
+        return (data.results || [])
+          .filter((item: any) => item.poster_path)
+          .map((item: any) => ({ ...item, media_type: trendType as 'movie' | 'tv' }))
+          .slice(0, 20);
+      }
+    } catch (error: any) {
+      if (error?.name === 'AbortError') throw error;
+    }
+
+    return [];
   }
+
+  // ── TMDB numeric ID path ──────────────────────────────────────────────────
   try {
     const [simRes, recRes] = await Promise.all([
       fetchWithTimeout(buildUrl(`/${type}/${id}/similar`, { page: 1 }), { signal }),
@@ -285,6 +407,29 @@ export const fetchSimilar = async (
         merged.push({ ...item, media_type: type });
       }
     }
+
+    // If TMDB similar/recommendations returned nothing, fall back to genre discover
+    if (merged.length === 0) {
+      const detailRes = await fetchWithTimeout(buildUrl(`/${type}/${id}`, {}), { signal });
+      if (detailRes.ok) {
+        const detail = await detailRes.json();
+        const genreIds = (detail.genres || []).map((g: any) => g.id).slice(0, 2);
+        if (genreIds.length > 0) {
+          const discRes = await fetchWithTimeout(
+            buildUrl(`/discover/${type}`, { with_genres: genreIds.join(','), sort_by: 'popularity.desc', page: 1 }),
+            { signal }
+          );
+          if (discRes.ok) {
+            const disc = await discRes.json();
+            return (disc.results || [])
+              .filter((item: any) => item.poster_path && item.id !== id)
+              .map((item: any) => ({ ...item, media_type: type }))
+              .slice(0, 20);
+          }
+        }
+      }
+    }
+
     return merged;
   } catch (error: any) {
     if (error?.name === 'AbortError') throw error;

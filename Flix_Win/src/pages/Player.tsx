@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from 'framer-motion';
-import { ArrowLeft, ChevronDown, MonitorSmartphone, Server, SkipForward, Tv2, Users, LogOut, Loader2, AlertTriangle, RefreshCw } from 'lucide-react';
+import { ArrowLeft, ChevronDown, HardDrive, MonitorSmartphone, Server, SkipForward, Tv2, Users, LogOut, Loader2, AlertTriangle, RefreshCw } from 'lucide-react';
 import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import { useNavigate, useParams, useSearchParams, useLocation } from 'react-router-dom';
 import { fetchMovieDetails } from '../api/tmdb';
@@ -8,6 +8,7 @@ import { useProviderStore } from '../store/providerStore';
 import { useContinuityStore } from '../store/continuityStore';
 import { useWatchPartyStore } from '../store/watchPartyStore';
 import { useHistoryStore } from '../store/historyStore';
+import { useDownloadStore } from '../store/downloadStore';
 import { fetchProviderStream } from '../api/streamApi';
 import { CustomVideoPlayer } from '../components/player/CustomVideoPlayer';
 
@@ -63,7 +64,16 @@ export function Player() {
     progress?: number;
     selectedLanguage?: string;
     language?: string;
+    /** Absolute local file path for offline playback (passed from DownloadsPage) */
+    localFile?: string;
+    /** Downloaded quality label e.g. '480p', '1080p' */
+    quality?: string;
   } | undefined;
+
+  // ── Offline mode: when launched from Downloads page with a local file ──
+  const localFile = locationState?.localFile || null;
+  const isOfflineMode = !!localFile;
+
   const { providers, selectedProviderId, selectProvider, init } = useProviderStore();
 
   const mediaType = (type === 'tv' ? 'tv' : 'movie') as 'movie' | 'tv';
@@ -462,11 +472,22 @@ export function Player() {
     }
   }, [id, mediaType, season, episode, provider, tryNextProvider]);
 
+  // In offline mode: serve the local file directly instead of extracting a stream
   useEffect(() => {
+    if (!isOfflineMode || !localFile) return;
+    // Convert local path to a file:// URL that the video element can use
+    const fileUrl = localFile.startsWith('file://') ? localFile : `file://${localFile}`;
+    setStreamUrls([fileUrl]);
+    setIsExtracting(false);
+    setExtractError(null);
+  }, [isOfflineMode, localFile]);
+
+  useEffect(() => {
+    if (isOfflineMode) return; // skip online extraction for offline content
     if (!fallbackToIframe && !allServersFailed) {
       loadStream();
     }
-  }, [loadStream, fallbackToIframe, allServersFailed]);
+  }, [loadStream, fallbackToIframe, allServersFailed, isOfflineMode]);
 
   // Live playback position captured from the embedded player's postMessage
   // events. Seeded with the transferred progress so a takeover chain
@@ -650,6 +671,65 @@ export function Player() {
     return () => clearInterval(check);
   }, [id, mediaType, season, episode]);
 
+  // ── Offline season/episode data from download store ───────────────────────
+  // When in offline mode, only show seasons/episodes that have been downloaded
+  const allDownloads = useDownloadStore(s => s.downloads);
+  const offlineSeasonEpisodes = useMemo(() => {
+    if (!isOfflineMode || mediaType !== 'tv') return null;
+    // Group completed downloads for this title by season
+    const map = new Map<number, number[]>();
+    for (const dl of allDownloads) {
+      if (
+        dl.status === 'completed' &&
+        dl.localPath &&
+        dl.media_type === 'tv' &&
+        String(dl.tmdbId) === String(id) &&
+        dl.season != null &&
+        dl.episode != null
+      ) {
+        if (!map.has(dl.season)) map.set(dl.season, []);
+        map.get(dl.season)!.push(dl.episode);
+      }
+    }
+    // Sort season numbers and episodes within each season
+    const sorted = new Map(
+      Array.from(map.entries())
+        .sort(([a], [b]) => a - b)
+        .map(([s, eps]) => [s, eps.sort((a, b) => a - b)])
+    );
+    return sorted;
+  }, [isOfflineMode, allDownloads, id, mediaType]);
+
+  // Download quality label for offline pill
+  const offlineQuality = useMemo(() => {
+    if (!isOfflineMode) return null;
+    const dl = allDownloads.find(d =>
+      d.status === 'completed' &&
+      String(d.tmdbId) === String(id) &&
+      (mediaType === 'movie' || (d.season === season && d.episode === episode))
+    );
+    return dl?.quality || locationState?.quality || null;
+  }, [isOfflineMode, allDownloads, id, mediaType, season, episode, locationState?.quality]);
+
+  // Navigate to a different downloaded episode, carrying localFile in state
+  const gotoOfflineEpisode = useCallback((s: number, ep: number) => {
+    const dl = allDownloads.find(d =>
+      d.status === 'completed' &&
+      d.localPath &&
+      d.media_type === 'tv' &&
+      String(d.tmdbId) === String(id) &&
+      d.season === s &&
+      d.episode === ep
+    );
+    if (!dl?.localPath) return;
+    navigate(`/play/tv/${id}?season=${s}&episode=${ep}`, {
+      replace: true,
+      state: { ...locationState, localFile: dl.localPath, quality: dl.quality },
+    });
+    setShowSeasons(false);
+    setShowEpisodes(false);
+  }, [allDownloads, id, navigate, locationState]);
+
   const gotoNextEpisode = useCallback(() => {
     const navState = { title: movieTitle, poster: posterPath, backdrop: backdropPath };
     if (episode < episodeCount) {
@@ -714,7 +794,9 @@ export function Player() {
     };
   }, [continuityLinked, movieTitle, id, mediaType, season, episode, selectedProviderId, selectedLanguage]);
 
-  if (!provider) return <div className="page-content">No provider available</div>;
+  if (!isOfflineMode && !provider) return <div className="page-content">No provider available</div>;
+  // In offline mode we don't need a provider object, but we still need a safe reference for non-offline UI paths
+  const safeProvider = provider || providers[0] || { id: 'offline', name: 'Offline', movieUrl: '', tvUrl: '', enabled: true };
 
   const template = mediaType === 'tv' ? (provider.tvUrl || provider.movieUrl) : provider.movieUrl;
   const isImdb = typeof id === 'string' && id.startsWith('tt');
@@ -819,15 +901,29 @@ export function Player() {
                 transition={{ duration: 0.15 }}
                 style={DROPDOWN}
               >
-                {Array.from({ length: totalSeasons }, (_, i) => i + 1).map(s => (
-                  <button
-                    key={s}
-                    style={ITEM(s === season)}
-                    onClick={() => gotoEpisode(s, 1)}
-                  >
-                    Season {s}
-                  </button>
-                ))}
+                {isOfflineMode && offlineSeasonEpisodes
+                  ? Array.from(offlineSeasonEpisodes.keys()).map(s => (
+                      <button
+                        key={s}
+                        style={ITEM(s === season)}
+                        onClick={() => {
+                          const eps = offlineSeasonEpisodes.get(s)!;
+                          gotoOfflineEpisode(s, eps[0]);
+                        }}
+                      >
+                        Season {s}
+                      </button>
+                    ))
+                  : Array.from({ length: totalSeasons }, (_, i) => i + 1).map(s => (
+                      <button
+                        key={s}
+                        style={ITEM(s === season)}
+                        onClick={() => gotoEpisode(s, 1)}
+                      >
+                        Season {s}
+                      </button>
+                    ))
+                }
               </motion.div>
             )}
           </AnimatePresence>
@@ -849,15 +945,26 @@ export function Player() {
                 transition={{ duration: 0.15 }}
                 style={DROPDOWN}
               >
-                {Array.from({ length: episodeCount }, (_, i) => i + 1).map(ep => (
-                  <button
-                    key={ep}
-                    style={ITEM(ep === episode)}
-                    onClick={() => gotoEpisode(season, ep)}
-                  >
-                    Episode {ep}
-                  </button>
-                ))}
+                {isOfflineMode && offlineSeasonEpisodes
+                  ? (offlineSeasonEpisodes.get(season) || []).map(ep => (
+                      <button
+                        key={ep}
+                        style={ITEM(ep === episode)}
+                        onClick={() => gotoOfflineEpisode(season, ep)}
+                      >
+                        Episode {ep}
+                      </button>
+                    ))
+                  : Array.from({ length: episodeCount }, (_, i) => i + 1).map(ep => (
+                      <button
+                        key={ep}
+                        style={ITEM(ep === episode)}
+                        onClick={() => gotoEpisode(season, ep)}
+                      >
+                        Episode {ep}
+                      </button>
+                    ))
+                }
               </motion.div>
             )}
           </AnimatePresence>
@@ -896,43 +1003,62 @@ export function Player() {
         )}
       </div>
 
-      {/* Server switcher */}
-      <div style={{ position: 'relative' }}>
-        <button className="player-glass-btn" style={PILL} onClick={() => { setShowProviders(v => !v); setShowSeasons(false); setShowEpisodes(false); }}>
-          <Server size={16} /> Server: {provider.name}
-        </button>
-        <AnimatePresence>
-          {showProviders && (
-            <motion.div
-              initial={{ opacity: 0, y: -8, scale: 0.97 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: -8, scale: 0.97 }}
-              transition={{ duration: 0.15 }}
-              style={DROPDOWN}
-            >
-              {providers.map(p => (
-                <button
-                  key={p.id}
-                  style={ITEM(p.id === selectedProviderId)}
-                  onClick={() => {
-                    userManuallySelectedRef.current = true;
-                    isAutoFailoverRef.current = false;
-                    triedProvidersRef.current.clear();
-                    setAllServersFailed(false);
-                    selectProvider(p.id);
-                    setShowProviders(false);
-                    if (isWPActive && wpStore.isHost) {
-                      wpStore.updateRoomState({ server: p.id, mirror: 0, timestamp: progressRef.current });
-                    }
-                  }}
-                >
-                  {p.name}
-                </button>
-              ))}
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </div>
+      {/* Server switcher — hidden in offline mode */}
+      {!isOfflineMode && (
+        <div style={{ position: 'relative' }}>
+          <button className="player-glass-btn" style={PILL} onClick={() => { setShowProviders(v => !v); setShowSeasons(false); setShowEpisodes(false); }}>
+            <Server size={16} /> Server: {safeProvider.name}
+          </button>
+          <AnimatePresence>
+            {showProviders && (
+              <motion.div
+                initial={{ opacity: 0, y: -8, scale: 0.97 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: -8, scale: 0.97 }}
+                transition={{ duration: 0.15 }}
+                style={DROPDOWN}
+              >
+                {providers.map(p => (
+                  <button
+                    key={p.id}
+                    style={ITEM(p.id === selectedProviderId)}
+                    onClick={() => {
+                      userManuallySelectedRef.current = true;
+                      isAutoFailoverRef.current = false;
+                      triedProvidersRef.current.clear();
+                      setAllServersFailed(false);
+                      selectProvider(p.id);
+                      setShowProviders(false);
+                      if (isWPActive && wpStore.isHost) {
+                        wpStore.updateRoomState({ server: p.id, mirror: 0, timestamp: progressRef.current });
+                      }
+                    }}
+                  >
+                    {p.name}
+                  </button>
+                ))}
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
+      )}
+
+      {/* Offline indicator — shown instead of server switcher */}
+      {isOfflineMode && (
+        <div
+          style={{
+            ...PILL,
+            background: 'rgba(34,197,94,0.15)',
+            borderColor: 'rgba(34,197,94,0.4)',
+            color: '#4ade80',
+            cursor: 'default',
+            gap: 6,
+          }}
+        >
+          <HardDrive size={14} />
+          Offline{offlineQuality ? ` · ${offlineQuality}` : ''}
+        </div>
+      )}
     </div>
   );
 
@@ -979,8 +1105,17 @@ export function Player() {
               <ArrowLeft size={32} />
             </button>
             <span style={{ fontSize: 17, fontWeight: 500 }}>
-              {mediaType === 'tv' ? `S${season}:E${episode}` : ''} — {provider.name}
+              {mediaType === 'tv' ? `S${season}:E${episode}` : ''} — {isOfflineMode ? movieTitle : safeProvider.name}
             </span>
+            {isOfflineMode && (
+              <span style={{
+                fontSize: 11, fontWeight: 600, padding: '3px 8px',
+                background: 'rgba(34,197,94,0.18)', border: '1px solid rgba(34,197,94,0.35)',
+                borderRadius: 20, color: '#4ade80', letterSpacing: '0.04em',
+              }}>
+                OFFLINE
+              </span>
+            )}
           </div>
 
           {headerRightContent}

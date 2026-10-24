@@ -11,13 +11,29 @@ export interface DownloadItem {
   media_type: 'movie' | 'tv';
   season?: number;
   episode?: number;
-  /** The vidvault URL that opens the quality-picker page */
-  downloadUrl: string;
+  episodeName?: string;
+  /** The m3u8 or direct stream URL */
+  streamUrl: string;
+  /** Quality label e.g. "1080p", "720p" */
+  quality?: string;
+  /** Language label e.g. "English", "Hindi" */
+  language?: string;
+  /** Subtitle URL */
+  subtitleUrl?: string;
   addedAt: number;
   /** True local file path for offline playback */
-  localUri?: string;
+  localPath?: string;
   progress?: number;
-  status?: 'downloading' | 'completed' | 'error';
+  status?: 'queued' | 'downloading' | 'completed' | 'error' | 'cancelled';
+  error?: string;
+  /** Total bytes */
+  totalBytes?: number;
+  /** Downloaded bytes */
+  downloadedBytes?: number;
+  /** Speed in bytes/s */
+  speed?: number;
+  /** Provider that was used */
+  providerId?: string;
 }
 
 interface DownloadState {
@@ -26,7 +42,9 @@ interface DownloadState {
   removeDownload: (key: string) => void;
   updateDownload: (key: string, data: Partial<DownloadItem>) => void;
   hasDownload: (key: string) => boolean;
+  getDownload: (key: string) => DownloadItem | undefined;
   clearDownloads: () => void;
+  clearCompleted: () => void;
 }
 
 export const useDownloadStore = create<DownloadState>()(
@@ -50,7 +68,7 @@ export const useDownloadStore = create<DownloadState>()(
 
       updateDownload: (key, data) => {
         set((state) => ({
-          downloads: state.downloads.map((d) => 
+          downloads: state.downloads.map((d) =>
             d.key === key ? { ...d, ...data } : d
           ),
         }));
@@ -60,7 +78,19 @@ export const useDownloadStore = create<DownloadState>()(
         return get().downloads.some((d) => d.key === key);
       },
 
+      getDownload: (key) => {
+        return get().downloads.find((d) => d.key === key);
+      },
+
       clearDownloads: () => set({ downloads: [] }),
+
+      clearCompleted: () => {
+        set((state) => ({
+          downloads: state.downloads.filter(
+            (d) => d.status !== 'completed' && d.status !== 'error' && d.status !== 'cancelled'
+          ),
+        }));
+      },
     }),
     {
       name: 'downloads-storage',
@@ -68,20 +98,6 @@ export const useDownloadStore = create<DownloadState>()(
     }
   )
 );
-
-/** Build a vidvault URL for the given media */
-export function buildVidVaultUrl(params: {
-  tmdbId: number;
-  mediaType: 'movie' | 'tv';
-  season?: number;
-  episode?: number;
-}): string {
-  const { tmdbId, mediaType, season, episode } = params;
-  if (mediaType === 'tv') {
-    return `https://vidvault.ru/tv/${tmdbId}${season}/${episode}`;
-  }
-  return `https://vidvault.ru/movie/${tmdbId}`;
-}
 
 /** Build a canonical download key */
 export function buildDownloadKey(params: {
@@ -95,4 +111,9 @@ export function buildDownloadKey(params: {
     return `${tmdbId}_tv_s${season}e${episode}`;
   }
   return `${tmdbId}_movie`;
+}
+
+/** Build a series folder key (groups all episodes of a show) */
+export function buildSeriesKey(tmdbId: number): string {
+  return `series_${tmdbId}`;
 }

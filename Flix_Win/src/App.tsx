@@ -1,7 +1,7 @@
-import { useEffect } from 'react';
+import { useEffect, useState, useCallback } from 'react';
 import { HashRouter, Routes, Route, NavLink, useLocation, Link, useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
-import { Home, Search, Heart, Users, Link2, Clock, Settings } from 'lucide-react';
+import { Home, Search, Heart, Users, Link2, Clock, Settings, Download } from 'lucide-react';
 import { HomePage } from './pages/HomePage';
 import { SearchPage } from './pages/SearchPage';
 import { FavoritesPage } from './pages/FavoritesPage';
@@ -9,14 +9,18 @@ import { MediaDetails } from './pages/MediaDetails';
 import { Player } from './pages/Player';
 import { HistoryPage } from './pages/HistoryPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { DownloadsPage } from './pages/DownloadsPage';
+import { NoNetworkPage } from './pages/NoNetworkPage';
 import { ContinuityBanner } from './components/ContinuityBanner';
 import { UpdatePrompt } from './components/ui/UpdatePrompt';
 import { FirstTimeDisclaimerModal } from './components/ui/FirstTimeDisclaimerModal';
 import { WatchPartyModal } from './components/ui/WatchPartyModal';
 import { LinkDevicesModal } from './components/ui/LinkDevicesModal';
 import { ErrorBoundary } from './components/ui/ErrorBoundary';
+import { DownloadToast } from './components/ui/DownloadToast';
 import { useUpdateStore } from './store/updateStore';
 import { useModalStore } from './store/modalStore';
+import { useDownloadStore } from './store/downloadStore';
 import appLogo from './assets/app-logo.png';
 
 const NAV_ITEMS: Array<{
@@ -31,6 +35,7 @@ const NAV_ITEMS: Array<{
   { modal: 'watchparty', label: 'Watch Party', icon: Users },
   { modal: 'linkdevices', label: 'Link Devices', icon: Link2 },
   { path: '/history', label: 'History', icon: Clock },
+  { path: '/downloads', label: 'Downloads', icon: Download },
   { path: '/settings', label: 'Settings', icon: Settings },
 ];
 
@@ -40,6 +45,12 @@ function NavigationRail() {
   const openWatchParty = useModalStore((s) => s.openWatchParty);
   const openLinkDevices = useModalStore((s) => s.openLinkDevices);
   const closeModal = useModalStore((s) => s.closeModal);
+  const downloads = useDownloadStore(s => s.downloads);
+
+  // Count active downloads for badge
+  const activeDownloadCount = downloads.filter(
+    d => d.status === 'downloading' || d.status === 'queued'
+  ).length;
 
   if (location.pathname.startsWith('/play')) return null;
 
@@ -53,7 +64,6 @@ function NavigationRail() {
             alt="FantasyFlix"
             className="nav-rail-logo-img"
             onError={(e) => {
-              // Fallback to relative ./app-logo.png if ever needed
               (e.currentTarget as HTMLImageElement).src = './app-logo.png';
             }}
           />
@@ -72,6 +82,8 @@ function NavigationRail() {
               (item.path === '/'
                 ? location.pathname === '/'
                 : location.pathname.startsWith(item.path!));
+
+          const showBadge = item.path === '/downloads' && activeDownloadCount > 0;
 
           if (isModalItem) {
             return (
@@ -97,7 +109,6 @@ function NavigationRail() {
                   cursor: 'pointer',
                 }}
               >
-                {/* Pure div — no layoutId. Sizing is 100% CSS-driven */}
                 {isActive && <div className="nav-rail-pill" />}
                 <div className="nav-rail-link-icon">
                   <Icon size={20} />
@@ -114,10 +125,25 @@ function NavigationRail() {
               onClick={() => closeModal()}
               className={`nav-rail-link${isActive ? ' active' : ''}`}
             >
-              {/* Pure div — no layoutId. Sizing is 100% CSS-driven (inset:0 fills the link). */}
               {isActive && <div className="nav-rail-pill" />}
-              <div className="nav-rail-link-icon">
+              <div className="nav-rail-link-icon" style={{ position: 'relative' }}>
                 <Icon size={20} />
+                {showBadge && (
+                  <span style={{
+                    position: 'absolute',
+                    top: -4, right: -4,
+                    width: 14, height: 14,
+                    borderRadius: '50%',
+                    background: 'var(--accent)',
+                    fontSize: '0.6rem',
+                    fontWeight: 700,
+                    color: '#fff',
+                    display: 'flex', alignItems: 'center', justifyContent: 'center',
+                    border: '2px solid var(--void)',
+                  }}>
+                    {activeDownloadCount > 9 ? '9+' : activeDownloadCount}
+                  </span>
+                )}
               </div>
               <span className="nav-rail-link-label">{item.label}</span>
             </NavLink>
@@ -151,6 +177,33 @@ function LinkDevicesRedirect() {
   return null;
 }
 
+// ── Global Network Status Overlay ──────────────────────────────────────────
+function NetworkStatusGuard({ children }: { children: React.ReactNode }) {
+  const location = useLocation();
+  const [isOffline, setIsOffline] = useState(!navigator.onLine);
+  const isPlayer = location.pathname.startsWith('/play');
+  const isDownloads = location.pathname.startsWith('/downloads');
+
+  const handleOffline = useCallback(() => setIsOffline(true), []);
+  const handleOnline = useCallback(() => setIsOffline(false), []);
+
+  useEffect(() => {
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [handleOffline, handleOnline]);
+
+  // Don't block downloads page or player - they work offline
+  if (isOffline && !isPlayer && !isDownloads) {
+    return <NoNetworkPage />;
+  }
+
+  return <>{children}</>;
+}
+
 function Layout() {
   const location = useLocation();
   const isPlayer = location.pathname.startsWith('/play');
@@ -178,19 +231,22 @@ function Layout() {
             style={{ width: '100%', height: '100%' }}
           >
             <ErrorBoundary>
-              <Routes location={location}>
-                <Route path="/" element={<HomePage />} />
-                <Route path="/search" element={<SearchPage />} />
-                <Route path="/favourites" element={<FavoritesPage />} />
-                <Route path="/movie/:id" element={<MediaDetails />} />
-                <Route path="/media/:type/:id" element={<MediaDetails />} />
-                <Route path="/play/:type/:id" element={<Player />} />
-                <Route path="/play/:id" element={<Player />} />
-                <Route path="/watchparty" element={<WatchPartyRedirect />} />
-                <Route path="/link-devices" element={<LinkDevicesRedirect />} />
-                <Route path="/history" element={<HistoryPage />} />
-                <Route path="/settings" element={<SettingsPage />} />
-              </Routes>
+              <NetworkStatusGuard>
+                <Routes location={location}>
+                  <Route path="/" element={<HomePage />} />
+                  <Route path="/search" element={<SearchPage />} />
+                  <Route path="/favourites" element={<FavoritesPage />} />
+                  <Route path="/movie/:id" element={<MediaDetails />} />
+                  <Route path="/media/:type/:id" element={<MediaDetails />} />
+                  <Route path="/play/:type/:id" element={<Player />} />
+                  <Route path="/play/:id" element={<Player />} />
+                  <Route path="/watchparty" element={<WatchPartyRedirect />} />
+                  <Route path="/link-devices" element={<LinkDevicesRedirect />} />
+                  <Route path="/history" element={<HistoryPage />} />
+                  <Route path="/downloads" element={<DownloadsPage />} />
+                  <Route path="/settings" element={<SettingsPage />} />
+                </Routes>
+              </NetworkStatusGuard>
             </ErrorBoundary>
           </motion.div>
         </AnimatePresence>
@@ -224,6 +280,7 @@ export default function App() {
   return (
     <HashRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
       <UpdatePrompt />
+      <DownloadToast />
       <FirstTimeDisclaimerModal />
       <Layout />
     </HashRouter>
