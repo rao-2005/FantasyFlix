@@ -1159,7 +1159,12 @@ export function MediaDetails() {
       )}
 
       {/* ── More Like This Section ── */}
-      <MoreLikeThisSection id={Number(id)} mediaType={mediaType} />
+      {/* Pass numeric TMDB ID when available; fall back to raw IMDb string so fetchSimilar
+          can resolve it via /find endpoint. Never pass Number(imdbString) → NaN. */}
+      <MoreLikeThisSection
+        id={movie?.id && !isNaN(Number(movie.id)) ? movie.id : id!}
+        mediaType={mediaType}
+      />
 
       {/* ── Cinematic Trailer Modal Overlay ── */}
       <AnimatePresence>
@@ -1274,7 +1279,8 @@ export function MediaDetails() {
               {/* Video Player (16:9) */}
               <div style={{ position: 'relative', width: '100%', paddingTop: '56.25%', background: '#000' }}>
                 <iframe
-                  src={`https://www.youtube-nocookie.com/embed/${activeTrailer.key}?autoplay=1&rel=0&modestbranding=1&origin=https://www.youtube.com`}
+                  key={activeTrailer.key}
+                  src={`https://www.youtube.com/embed/${activeTrailer.key}?autoplay=1&rel=0&modestbranding=1&enablejsapi=1&origin=https://www.youtube.com&widget_referrer=https://www.youtube.com`}
                   title={activeTrailer.name || 'Trailer'}
                   style={{
                     position: 'absolute',
@@ -1285,6 +1291,7 @@ export function MediaDetails() {
                     border: 'none',
                   }}
                   allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                  referrerPolicy="origin"
                   allowFullScreen
                 />
               </div>

@@ -1573,6 +1573,13 @@ export function setupStreamExtractorIPC() {
   // Universal Subtitle fetcher
   const handleFetchSubtitle = async (url: string) => {
     try {
+      // Handle local file paths (offline playback subtitle) — read directly from disk
+      if (url.startsWith('file://') || url.startsWith('/') || /^[A-Za-z]:\\/.test(url)) {
+        const localPath = url.startsWith('file://') ? new URL(url).pathname : url;
+        const content = fs.readFileSync(localPath, 'utf-8');
+        return { success: true, data: content };
+      }
+
       let targetUrl = url;
 
       // Automatically upgrade/redirect old broken Wyzie or OpenSubtitles URLs:

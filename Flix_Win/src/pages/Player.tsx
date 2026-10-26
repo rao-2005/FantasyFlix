@@ -68,6 +68,8 @@ export function Player() {
     localFile?: string;
     /** Downloaded quality label e.g. '480p', '1080p' */
     quality?: string;
+    /** Local path to the downloaded subtitle .vtt file */
+    subtitlePath?: string;
   } | undefined;
 
   // ── Offline mode: when launched from Downloads page with a local file ──
@@ -84,20 +86,49 @@ export function Player() {
   const historyItem = useMemo(() => {
     if (!id) return undefined;
     return useHistoryStore.getState().getHistoryItem(id);
-  }, [id]);
+  }, [id, season, episode]);
 
-  const isMatchingHistory =
-    historyItem &&
-    (mediaType === 'movie' ||
-      (historyItem.seasonNumber === season && historyItem.episodeNumber === episode));
+  const epKey = mediaType === 'tv' ? `s${season}e${episode}` : '';
+
+  // Look up saved episode progress:
+  // 1. From historyItem.episodes
+  // 2. From historyItem top-level if season & episode match
+  // 3. From standalone localStorage backup
+  const savedEpisodeData = useMemo(() => {
+    if (!id) return null;
+    if (mediaType === 'tv') {
+      if (epKey && historyItem?.episodes?.[epKey]) {
+        return historyItem.episodes[epKey];
+      }
+      if (historyItem?.seasonNumber === season && historyItem?.episodeNumber === episode && (historyItem.progress > 0 || historyItem.duration > 0)) {
+        return { progress: historyItem.progress, duration: historyItem.duration, lastWatchedAt: historyItem.lastWatchedAt };
+      }
+      try {
+        const stored = localStorage.getItem(`watch_prog_${id}_${epKey}`);
+        if (stored) return JSON.parse(stored);
+      } catch (e) {}
+      return null;
+    } else {
+      if (historyItem && (historyItem.progress > 0 || historyItem.duration > 0)) {
+        return { progress: historyItem.progress, duration: historyItem.duration, lastWatchedAt: historyItem.lastWatchedAt };
+      }
+      try {
+        const stored = localStorage.getItem(`watch_prog_${id}_movie`);
+        if (stored) return JSON.parse(stored);
+      } catch (e) {}
+      return null;
+    }
+  }, [historyItem, mediaType, epKey, season, episode, id]);
+
+  const isMatchingHistory = !!savedEpisodeData;
 
   // Progress (seconds) handed over from another device via continuity transfer or watch history
   const rawProgress = searchParams.get('progress') ?? locationState?.progress;
   const resumeProgress =
     rawProgress !== undefined && rawProgress !== null && rawProgress !== ''
       ? parseInt(String(rawProgress), 10)
-      : isMatchingHistory && historyItem?.progress
-      ? Math.floor(historyItem.progress)
+      : savedEpisodeData && savedEpisodeData.progress > 0
+      ? Math.floor(savedEpisodeData.progress)
       : 0;
 
   // Provider (server) handed over from another device or watch history
@@ -472,7 +503,7 @@ export function Player() {
     }
   }, [id, mediaType, season, episode, provider, tryNextProvider]);
 
-  // In offline mode: serve the local file directly instead of extracting a stream
+  // In offline mode: serve the local file directly + load subtitle from local path
   useEffect(() => {
     if (!isOfflineMode || !localFile) return;
     // Convert local path to a file:// URL that the video element can use
@@ -480,7 +511,14 @@ export function Player() {
     setStreamUrls([fileUrl]);
     setIsExtracting(false);
     setExtractError(null);
-  }, [isOfflineMode, localFile]);
+
+    // Load local subtitle file if provided
+    const subPath = locationState?.subtitlePath;
+    if (subPath) {
+      const subUrl = subPath.startsWith('file://') ? subPath : `file://${subPath}`;
+      setSubtitles([{ label: 'Subtitles', lang: 'en', url: subUrl }]);
+    }
+  }, [isOfflineMode, localFile, locationState?.subtitlePath]);
 
   useEffect(() => {
     if (isOfflineMode) return; // skip online extraction for offline content
@@ -500,10 +538,10 @@ export function Player() {
   // Reset captured position when the media / episode changes
   useEffect(() => {
     progressRef.current = resumeProgress > 0 ? resumeProgress : 0;
-    durationRef.current = 0;
+    durationRef.current = savedEpisodeData?.duration && savedEpisodeData.duration > 0 ? savedEpisodeData.duration : 0;
     lastBroadcastTimeRef.current = 0;
     lastBroadcastProgressRef.current = resumeProgress > 0 ? resumeProgress : 0;
-  }, [id, mediaType, season, episode]);
+  }, [id, mediaType, season, episode, resumeProgress, savedEpisodeData]);
 
   // ─── Watch Party sync ──────────────────────────────────────────────────
   const wpStore = useWatchPartyStore();
@@ -625,6 +663,16 @@ export function Player() {
     const save = () => {
       const curProg = Math.floor(progressRef.current);
       const curDur = Math.floor(durationRef.current);
+      const finalProg = curProg > 0 ? curProg : resumeProgress;
+      const finalDur = curDur > 0 ? curDur : (savedEpisodeData?.duration || 0);
+
+      // Save to standalone localStorage for unbreakable persistence per episode
+      if (finalProg > 0 || finalDur > 0) {
+        try {
+          const lKey = mediaType === 'tv' ? `watch_prog_${id}_${epKey}` : `watch_prog_${id}_movie`;
+          localStorage.setItem(lKey, JSON.stringify({ progress: finalProg, duration: finalDur, lastWatchedAt: Date.now() }));
+        } catch (e) {}
+      }
 
       addToHistory({
         id: String(id),
@@ -632,8 +680,8 @@ export function Player() {
         title: movieTitle,
         thumbnail: posterPath,
         backdrop: backdropPath || undefined,
-        progress: curProg > 0 ? curProg : resumeProgress,
-        duration: curDur,
+        progress: finalProg,
+        duration: finalDur,
         seasonNumber: mediaType === 'tv' ? season : undefined,
         episodeNumber: mediaType === 'tv' ? episode : undefined,
         selectedProvider: provider?.name,
@@ -650,26 +698,7 @@ export function Player() {
       clearInterval(interval);
       save(); // final position on unmount / episode change
     };
-  }, [id, mediaType, season, episode, movieTitle, posterPath, selectedProviderId, provider, providers, resumeProgress, selectedLanguage]);
-
-  // ─── "Next Episode" overlay (TV only) ──────────────────────────────────
-  // Appears during the last minute of an episode. Provider-agnostic: driven
-  // by the captured progress/duration postMessage events, not any specific
-  // player API. Hidden if the provider never reports a duration.
-  const [showNextEp, setShowNextEp] = useState(false);
-  const hasNextEpisode = mediaType === 'tv' && (episode < episodeCount || season < totalSeasons);
-  useEffect(() => {
-    if (mediaType !== 'tv') return;
-    setShowNextEp(false);
-    const check = setInterval(() => {
-      const dur = durationRef.current;
-      const prog = progressRef.current;
-      // Need a sane duration (>2min guards against bogus/placeholder values)
-      const inLastMinute = dur > 120 && prog > 0 && dur - prog <= 60 && dur - prog > 0;
-      setShowNextEp(inLastMinute);
-    }, 1_000);
-    return () => clearInterval(check);
-  }, [id, mediaType, season, episode]);
+  }, [id, mediaType, season, episode, movieTitle, posterPath, selectedProviderId, provider, providers, resumeProgress, selectedLanguage, epKey, savedEpisodeData]);
 
   // ── Offline season/episode data from download store ───────────────────────
   // When in offline mode, only show seasons/episodes that have been downloaded
@@ -729,6 +758,36 @@ export function Player() {
     setShowSeasons(false);
     setShowEpisodes(false);
   }, [allDownloads, id, navigate, locationState]);
+
+  // ─── "Next Episode" overlay (TV only) ──────────────────────────────────
+  // Appears during the last minute of an episode. Provider-agnostic: driven
+  // by the captured progress/duration postMessage events, not any specific
+  // player API. Hidden if the provider never reports a duration.
+  const [showNextEp, setShowNextEp] = useState(false);
+  // In offline mode: only show Next Ep if the next episode is actually downloaded
+  const hasNextEpisode = useMemo(() => {
+    if (mediaType !== 'tv') return false;
+    if (!isOfflineMode) return episode < episodeCount || season < totalSeasons;
+    if (!offlineSeasonEpisodes) return false;
+    // Check if next episode in same season is downloaded
+    const eps = offlineSeasonEpisodes.get(season) || [];
+    if (eps.includes(episode + 1)) return true;
+    // Check if first episode of next season is downloaded
+    const nextSeasonEps = offlineSeasonEpisodes.get(season + 1) || [];
+    return nextSeasonEps.length > 0;
+  }, [mediaType, isOfflineMode, episode, episodeCount, season, totalSeasons, offlineSeasonEpisodes]);
+  useEffect(() => {
+    if (mediaType !== 'tv') return;
+    setShowNextEp(false);
+    const check = setInterval(() => {
+      const dur = durationRef.current;
+      const prog = progressRef.current;
+      // Need a sane duration (>2min guards against bogus/placeholder values)
+      const inLastMinute = dur > 120 && prog > 0 && dur - prog <= 60 && dur - prog > 0;
+      setShowNextEp(inLastMinute);
+    }, 1_000);
+    return () => clearInterval(check);
+  }, [id, mediaType, season, episode]);
 
   const gotoNextEpisode = useCallback(() => {
     const navState = { title: movieTitle, poster: posterPath, backdrop: backdropPath };
@@ -1043,20 +1102,16 @@ export function Player() {
         </div>
       )}
 
-      {/* Offline indicator — shown instead of server switcher */}
+      {/* Offline indicator — shown instead of server switcher, styled like other pills */}
       {isOfflineMode && (
         <div
           style={{
             ...PILL,
-            background: 'rgba(34,197,94,0.15)',
-            borderColor: 'rgba(34,197,94,0.4)',
-            color: '#4ade80',
             cursor: 'default',
-            gap: 6,
           }}
         >
-          <HardDrive size={14} />
-          Offline{offlineQuality ? ` · ${offlineQuality}` : ''}
+          <HardDrive size={16} />
+          {offlineQuality || 'Offline'}
         </div>
       )}
     </div>

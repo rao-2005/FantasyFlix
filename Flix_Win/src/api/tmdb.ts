@@ -290,6 +290,15 @@ export const fetchSimilar = async (
   type: 'movie' | 'tv' = 'movie',
   signal?: AbortSignal
 ): Promise<Movie[]> => {
+  // Guard: reject NaN (happens when caller does Number('tt...'))
+  if (typeof id === 'number' && isNaN(id)) return [];
+  if (!id && id !== 0) return [];
+
+  // Coerce numeric strings that are NOT IMDb IDs to actual numbers
+  if (typeof id === 'string' && !id.startsWith('tt') && /^\d+$/.test(id)) {
+    id = Number(id);
+  }
+
   // ── IMDb ID path ──────────────────────────────────────────────────────────
   if (typeof id === 'string' && id.startsWith('tt')) {
     // 1. Try resolving to a TMDB ID so we can use TMDB's rich recommendations

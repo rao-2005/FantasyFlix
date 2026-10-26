@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useDownloadStore, DownloadItem } from '../store/downloadStore';
+import { useHistoryStore } from '../store/historyStore';
 import { EASE_OUT_EXPO, buttonPressProps } from '../utils/animations';
 
 // ─── Format helpers ─────────────────────────────────────────────────────────
@@ -54,16 +55,16 @@ function StatusBadge({ status }: { status?: string }) {
 }
 
 // ─── Progress bar ───────────────────────────────────────────────────────────
-function ProgressBar({ progress }: { progress?: number }) {
+function ProgressBar({ progress, color = 'var(--accent)' }: { progress?: number; color?: string }) {
   if (!progress && progress !== 0) return null;
   return (
     <div style={{
-      height: 4, borderRadius: 4,
+      height: 3, borderRadius: 4,
       background: 'rgba(255,255,255,0.08)',
       marginTop: 6, overflow: 'hidden',
     }}>
       <motion.div
-        style={{ height: '100%', background: 'var(--accent)', borderRadius: 4 }}
+        style={{ height: '100%', background: color, borderRadius: 4 }}
         animate={{ width: `${Math.min(progress, 100)}%` }}
         transition={{ duration: 0.3 }}
       />
@@ -85,6 +86,73 @@ function DownloadRow({
 }) {
   const isActive = item.status === 'downloading' || item.status === 'queued';
   const isCompleted = item.status === 'completed';
+
+  // Look up watch progress from history store reactively
+  const history = useHistoryStore(s => s.history);
+  const watchProgress = useMemo(() => {
+    const match = history.find(h => String(h.id) === String(item.tmdbId));
+
+    let progress = 0;
+    let duration = 0;
+
+    if (item.media_type === 'tv') {
+      const epKey = item.season != null && item.episode != null ? `s${item.season}e${item.episode}` : '';
+      if (epKey && match?.episodes && match.episodes[epKey]) {
+        progress = match.episodes[epKey].progress || 0;
+        duration = match.episodes[epKey].duration || 0;
+      } else if (match && match.seasonNumber === item.season && match.episodeNumber === item.episode) {
+        progress = match.progress || 0;
+        duration = match.duration || 0;
+      }
+
+      // Standalone localStorage check fallback
+      if (progress === 0 && epKey) {
+        try {
+          const stored = localStorage.getItem(`watch_prog_${item.tmdbId}_${epKey}`);
+          if (stored) {
+            const parsed = JSON.parse(stored);
+            if (parsed.progress > 0) {
+              progress = parsed.progress;
+              duration = parsed.duration || 0;
+            }
+          }
+        } catch (e) {}
+      }
+    } else {
+      if (match) {
+        progress = match.progress || 0;
+        duration = match.duration || 0;
+      }
+      if (progress === 0) {
+        try {
+          const stored = localStorage.getItem(`watch_prog_${item.tmdbId}_movie`);
+          if (stored) {
+            const parsed = JSON.parse(stored);
+            if (parsed.progress > 0) {
+              progress = parsed.progress;
+              duration = parsed.duration || 0;
+            }
+          }
+        } catch (e) {}
+      }
+    }
+
+    if (progress <= 0) return null;
+
+    if (!duration || duration < 10) {
+      if (match?.duration && match.duration > 600) {
+        duration = match.duration;
+      } else {
+        duration = Math.max(progress + 300, 2700);
+      }
+    }
+
+    const pct = Math.round((progress / duration) * 100);
+    if (pct < 2) return null; // don't show for barely-started (<2%)
+    const watchedMin = Math.floor(progress / 60);
+    const remainMin = Math.max(0, Math.ceil((duration - progress) / 60));
+    return { pct: Math.min(pct, 100), watchedMin, remainMin };
+  }, [history, item.tmdbId, item.media_type, item.season, item.episode]);
 
   return (
     <motion.div
@@ -151,9 +219,29 @@ function DownloadRow({
               {formatBytes(item.downloadedBytes)}{item.totalBytes && item.totalBytes > 0 ? ` / ${formatBytes(item.totalBytes)}` : ''}
             </span>
           )}
+          {/* Watch progress label for completed items */}
+          {isCompleted && watchProgress && (
+            <span style={{
+              fontSize: '0.7rem',
+              fontWeight: 500,
+              color: watchProgress.pct >= 95 ? '#22c55e' : 'var(--accent)',
+            }}>
+              {watchProgress.pct >= 95
+                ? `✓ Watched · ${watchProgress.watchedMin}m`
+                : `${watchProgress.watchedMin}m watched · ${watchProgress.remainMin}m left`}
+            </span>
+          )}
         </div>
+        {/* Download progress bar (active downloads) */}
         {isActive && (
           <ProgressBar progress={item.progress} />
+        )}
+        {/* Watch progress bar — amber for in-progress, green for fully watched */}
+        {isCompleted && watchProgress && (
+          <ProgressBar
+            progress={watchProgress.pct >= 95 ? 100 : watchProgress.pct}
+            color={watchProgress.pct >= 95 ? '#22c55e' : 'var(--accent)'}
+          />
         )}
       </div>
 
@@ -445,8 +533,14 @@ export function DownloadsPage() {
 
   const handlePlay = useCallback((item: DownloadItem) => {
     if (!item.localPath) return;
-    // Navigate to player with local file \u2014 isOfflineMode will be true in Player
-    navigate(`/play/${item.media_type}/${item.tmdbId}`, {
+    // Include season/episode in URL params so Player reads correct episode (not defaulting to 1)
+    const query = new URLSearchParams();
+    if (item.media_type === 'tv' && item.season != null) {
+      query.set('season', String(item.season));
+      if (item.episode != null) query.set('episode', String(item.episode));
+    }
+    const qs = query.toString() ? `?${query.toString()}` : '';
+    navigate(`/play/${item.media_type}/${item.tmdbId}${qs}`, {
       state: {
         title: item.title,
         poster: item.poster_path,

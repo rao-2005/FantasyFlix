@@ -12,6 +12,33 @@ import { spawn, ChildProcess } from 'child_process';
 import axios from 'axios';
 import log from './logger';
 
+// ─── Resolve bundled ffmpeg binary ───────────────────────────────────────────
+// In production the app is packaged in an asar archive; ffmpeg-static is
+// added to asarUnpack so it lands in <app>.app/Contents/Resources/app.asar.unpacked/
+function resolveFfmpegBin(): string {
+  // 1. Try ffmpeg-static (bundled) — works in both dev and production
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    let staticPath: string = require('ffmpeg-static');
+    // In packaged build the require path points inside the asar archive;
+    // the actual binary lives in the .unpacked sibling directory.
+    if (staticPath && staticPath.includes('app.asar')) {
+      staticPath = staticPath.replace('app.asar', 'app.asar.unpacked');
+    }
+    if (staticPath && existsSync(staticPath)) {
+      log.info(`[DownloadManager] Using ffmpeg-static binary: ${staticPath}`);
+      return staticPath;
+    }
+  } catch {
+    // ffmpeg-static not available
+  }
+  // 2. Fallback: system ffmpeg on PATH
+  log.info('[DownloadManager] ffmpeg-static not found, falling back to system ffmpeg');
+  return 'ffmpeg';
+}
+
+const FFMPEG_BIN = resolveFfmpegBin();
+
 // ─── Active downloads map ─────────────────────────────────────────────────────
 const activeDownloads = new Map<string, { process?: ChildProcess; cancel: () => void }>();
 
@@ -127,19 +154,8 @@ async function downloadHLS(
   onCancel: (fn: () => void) => void
 ): Promise<void> {
   return new Promise((resolve, reject) => {
-    // Find ffmpeg - try bundled first, then system
-    const ffmpegPaths = [
-      join(app.getAppPath(), 'resources', 'ffmpeg', process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg'),
-      'ffmpeg', // system PATH
-    ];
-
-    let ffmpegBin = 'ffmpeg';
-    for (const p of ffmpegPaths) {
-      if (existsSync(p)) {
-        ffmpegBin = p;
-        break;
-      }
-    }
+    // Use the pre-resolved ffmpeg binary (ffmpeg-static bundled > system PATH)
+    const ffmpegBin = FFMPEG_BIN;
 
     // Key ffmpeg flags for speed:
     //   -multiple_requests 1   → reuse HTTP connection for HLS segments (HTTP/1.1 keep-alive)
@@ -158,8 +174,9 @@ async function downloadHLS(
       '-thread_queue_size', '512',
       '-i', url,
       '-c', 'copy',
-      '-bsf:a', 'aac_adtstoasc',
       '-movflags', '+faststart',
+      // NOTE: -bsf:a aac_adtstoasc is omitted — only needed for MPEG-TS→MP4 with ADTS AAC.
+      // Many HLS streams use other codecs; the flag causes exit code 234 in those cases.
       '-progress', 'pipe:1',
       '-nostats',
       outputPath,
@@ -183,8 +200,11 @@ async function downloadHLS(
     // Lock in estimated total once we have a reliable reading (progress > 5%)
     let lockedTotalBytes = 0;
 
+    const stderrLines: string[] = [];
     proc.stderr?.on('data', (data: Buffer) => {
       const text = data.toString();
+      stderrLines.push(...text.split('\n').filter(Boolean));
+      if (stderrLines.length > 40) stderrLines.splice(0, stderrLines.length - 40);
       // Extract duration from stderr
       const dMatch = text.match(/Duration:\s*(\d+):(\d+):(\d+)/);
       if (dMatch) {
@@ -267,6 +287,8 @@ async function downloadHLS(
       if (code === 0) {
         resolve();
       } else {
+        const errDetail = stderrLines.slice(-5).join(' | ').slice(0, 400);
+        log.error(`[DownloadManager] ffmpeg exited ${code}: ${errDetail}`);
         reject(new Error(`ffmpeg exited with code ${code}`));
       }
     });
