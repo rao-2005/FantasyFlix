@@ -857,10 +857,12 @@ export function SettingsPage() {
       <div
         style={{
           borderTop: '1px solid rgba(255, 255, 255, 0.06)',
-          padding: '14px 0',
+          padding: '10px 0 12px',
           display: 'flex',
+          flexDirection: 'column',
           alignItems: 'center',
           justifyContent: 'center',
+          gap: 3,
           color: 'var(--muted)',
           fontSize: 12.5,
           fontWeight: 500,
@@ -870,6 +872,9 @@ export function SettingsPage() {
         }}
       >
         <span>Copyright &copy; 2026 Fantasy Group. All rights reserved.</span>
+        <span style={{ fontSize: 10.5, fontWeight: 400, opacity: 0.55, letterSpacing: '0.06em' }}>
+          Developed By Rakshak Rao
+        </span>
       </div>
     </div>
   );

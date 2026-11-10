@@ -1,0 +1,101 @@
+# FantasyFlix — Android TV / Google TV
+
+A Google TV / Android TV build of FantasyFlix that reuses the **exact Flix_Win
+desktop UI** (same React web bundle) inside a native WebView shell, with the
+native pieces (updater, extraction, downloads) re-implemented for Android and a
+D-pad + voice remote layer on top.
+
+## How it works (architecture)
+
+```
+┌─────────────────────────── Android TV APK (Kotlin) ───────────────────────────┐
+│ MainActivity  ── WebView (served over https://appassets… = secure origin)      │
+│    │                                                                           │
+│    │ addJavascriptInterface("FlixNative")      shouldInterceptRequest:         │
+│    │                                             • WebViewAssetLoader (www/)   │
+│    ▼                                             • AdBlocker (host blocklist)  │
+│  web-shim/tv-bridge.js  → builds window.electronAPI from FlixNative            │
+│  web-shim/spatial-nav.js → D-pad focus, OK=click, Back, voice search           │
+│    │                                                                           │
+│    ▼                                                                           │
+│  assets/www/  = Flix_Win `vite build` output (THE desktop UI, unchanged)       │
+└────────────────────────────────────────────────────────────────────────────────┘
+```
+
+- The web app is served from `https://appassets.androidplatform.net/...` (not
+  `file://`) so `crypto.subtle`, `crypto.randomUUID`, and embedded players work
+  (secure-context requirement).
+- `window.electronAPI` is recreated by the shim, so **the renderer runs
+  unchanged**. Stream extraction deliberately uses the renderer's built-in web
+  fallback path (no `electronAPI.stream`), extended by native sniffing later.
+
+## Build
+
+Prerequisites: Android Studio (or Android SDK + JDK 17), Node (for the web build).
+
+```bash
+# one-time: generate the Gradle wrapper jar (or just open the folder in Android Studio)
+cd Flix_AndTV
+gradle wrapper --gradle-version 8.9
+
+# stage the web UI only (copies Flix_Win build into assets, injects shim)
+bash scripts/build-web.sh
+
+# full release build → per-ABI + universal APKs in ./release/
+bash scripts/build-apk.sh
+```
+
+Open in Android Studio and Run to deploy to a Google TV emulator or a real box
+over `adb connect <tv-ip>`.
+
+## Updates — separate channel from mobile & desktop
+
+Updates ship as APKs via a **dedicated GitHub Releases repo**
+(`rao-2005/FantasyFlix-TV-Releases`, set in `UpdateManager.kt`). This is fully
+independent from the desktop channel (`FantasyFlix-Releases`) and the mobile
+Expo channel.
+
+In-app flow (native `UpdateManager`, wired to the existing Settings → update UI):
+1. App queries the GitHub `releases/latest` API and compares versions.
+2. If newer, downloads the APK matching the device ABI (streams progress).
+3. Hands it to the Android package installer → **user presses OK once** → the
+   old app is replaced in place and relaunched (app data kept).
+
+First install only: the user must allow "install unknown apps" for FantasyFlix
+once; the app opens that settings screen automatically when needed.
+
+To publish an update:
+```bash
+bash scripts/build-apk.sh
+# create a release tagged v<version> in FantasyFlix-TV-Releases,
+# upload every APK from ./release/ (names carry the ABI).
+```
+Bump the version in `../Flix_Win/package.json`; the APK `versionName`/
+`versionCode` and the bundle version follow automatically.
+
+## Remote control
+
+- **D-pad**: `web-shim/spatial-nav.js` makes clickable elements focusable and
+  moves a focus ring with arrow keys; **OK/Enter** activates; **Back** uses
+  WebView history (hash routes) then exits.
+- **Voice** ("open FantasyFlix", "search X on FantasyFlix"): the launcher
+  `SEARCH` / `MEDIA_PLAY_FROM_SEARCH` intents are routed into the app via
+  `window.__flixVoiceSearch(query)`, which drives the search page.
+- **Mic/camera** (watch-party WebRTC): granted to the web layer through
+  `WebChromeClient.onPermissionRequest` after the OS runtime permission.
+
+## Status / roadmap
+
+- [x] **Stage 1 (this):** WebView TV shell, secure-origin load, D-pad + voice,
+      adblock, native GitHub-APK self-updater, build pipeline.
+- [ ] **Stage 2:** Stream extraction — port the direct-API + AES-GCM providers
+      from `Flix_Win/electron/ipc/streamExtractor.ts` to in-WebView JS
+      (fetch + WebCrypto); add a native hidden-WebView sniffer bridge for the
+      network-sniffer providers.
+- [ ] **Stage 3:** Downloads — `DownloadBridge` using Android storage +
+      ffmpeg-kit for HLS→mp4, wired to `electronAPI.download`.
+- [ ] **Stage 4:** Continuity LAN server (port 47847) + watch-party call tuning
+      for TV.
+- [ ] **Stage 5:** TV polish — larger focus targets, top-shelf/recommendations
+      channel, leanback banner art, on-screen keyboard ergonomics.
+```

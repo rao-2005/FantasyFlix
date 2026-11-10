@@ -5,7 +5,22 @@ import { Clock, Clapperboard, Send } from 'lucide-react';
 
 // ─── Platform Detection ───────────────────────────────────────────────────────
 
-function getOS(): 'win' | 'mac' | 'desktop' {
+// The Android TV shell flags itself via the native bridge / platform attribute,
+// since it runs the renderer with a desktop user-agent (so stream providers
+// behave as on desktop). Detect that first so TV devices don't masquerade as PCs.
+function isAndroidTV(): boolean {
+  if (typeof window === 'undefined') return false;
+  const api = (window as any).electronAPI;
+  if (api?.isTV || api?.platform === 'android-tv') return true;
+  try {
+    return document.documentElement.getAttribute('data-platform') === 'tv';
+  } catch {
+    return false;
+  }
+}
+
+function getOS(): 'win' | 'mac' | 'desktop' | 'androidtv' {
+  if (isAndroidTV()) return 'androidtv';
   const p = navigator.platform?.toLowerCase() ?? '';
   if (p.includes('mac')) return 'mac';
   if (p.includes('win')) return 'win';
@@ -17,12 +32,14 @@ function getOS(): 'win' | 'mac' | 'desktop' {
 
 function getBrand(): string {
   const os = getOS();
+  if (os === 'androidtv') return 'Google TV';
   if (os === 'mac') return 'Apple';
   if (os === 'win') return 'Windows PC';
   return 'Desktop';
 }
 
 function getModel(): string {
+  if (isAndroidTV()) return 'Android TV';
   const ua = navigator.userAgent;
   const winMatch = ua.match(/Windows NT ([\d.]+)/);
   const macMatch = ua.match(/Mac OS X ([\d_]+)/);
@@ -148,6 +165,12 @@ export default function DeviceGuard({ children }: { children: React.ReactNode })
           await mergeDocument('devices', dId, {
             lastActive: new Date().toISOString(),
             appVersion: currentVersion,
+            // Refresh platform identity so a device that first registered under a
+            // stale user-agent (e.g. TV shell seen as Windows) self-corrects.
+            os: currentOS,
+            brand: currentBrand,
+            model: currentModel,
+            osVersion: currentModel,
           });
           if (!mounted) return;
           const status = docResult.data?.status ?? 'blocked';

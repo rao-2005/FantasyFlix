@@ -1,0 +1,195 @@
+/*
+ * FantasyFlix TV — remote media keys + player D-pad mode.
+ *
+ * Loaded AFTER spatial-nav.js. Shares state with it through `window.__flixTV`.
+ *
+ * Player page (#/play/...) has two input modes:
+ *   playback mode (default)  Left/Right = seek -/+10s, Up = volume up (+ reveals
+ *                            controls), Down = enter "controls mode", OK = play/pause.
+ *                            spatial-nav stands down completely, so the focus ring
+ *                            never fights the player's own key handler.
+ *   controls mode            spatial-nav drives the D-pad over the control bar
+ *                            (settings, subtitles, server, next episode…). While
+ *                            active, arrow keys are NOT forwarded to the player
+ *                            (no accidental seeking). BACK leaves this mode (and
+ *                            closes any open player menu) before leaving the page.
+ *
+ * Remote media keys (Play/Pause, FF, Rew, Next, Prev, Stop) are delivered two
+ * ways, both funnelled into the same handler:
+ *   - DOM keydown (e.key = MediaPlayPause / MediaFastForward / …), and
+ *   - window.__flixMediaKey(name), called by MainActivity.dispatchKeyEvent for
+ *     the Android keycodes the WebView does not reliably translate.
+ */
+(function () {
+  'use strict';
+
+  var TV = window.__flixTV = window.__flixTV || {};
+  TV.playerNav = false;
+
+  function inPlayer() { return /^#\/play\//.test(location.hash); }
+  TV.inPlayer = inPlayer;
+
+  function getVideo() {
+    var vids = document.querySelectorAll('video');
+    for (var i = 0; i < vids.length; i++) {
+      if (vids[i].getClientRects().length) return vids[i];
+    }
+    return vids[0] || null;
+  }
+
+  // Synthetic keys are tagged so spatial-nav / this file ignore them.
+  function sendKey(key, keyCode) {
+    var ev = new KeyboardEvent('keydown', { key: key, keyCode: keyCode, bubbles: true, cancelable: true });
+    ev.__flixSynth = true;
+    window.dispatchEvent(ev);
+  }
+
+  // The player's container listens to onMouseMove to reveal its controls.
+  var revealSeq = 0;
+  function reveal() {
+    var v = getVideo();
+    var target = (v && v.parentElement) || document.body;
+    revealSeq = (revealSeq + 1) % 4;
+    target.dispatchEvent(new MouseEvent('mousemove', {
+      bubbles: true,
+      clientX: Math.floor(window.innerWidth / 2) + revealSeq,
+      clientY: Math.floor(window.innerHeight / 2)
+    }));
+  }
+  TV.revealControls = reveal;
+
+  // ── Controls mode ────────────────────────────────────────────────────────────
+  var keepAlive = null;
+
+  function enterNav() {
+    if (TV.playerNav) return;
+    TV.playerNav = true;
+    reveal();
+    // Controls are unmounted when hidden: keep them alive while navigating.
+    clearInterval(keepAlive);
+    keepAlive = setInterval(function () {
+      if (!TV.playerNav || !inPlayer()) { exitNav(); return; }
+      reveal();
+    }, 1500);
+    setTimeout(function () {
+      if (!TV.playerNav || !TV.candidates || !TV.setFocus) return;
+      var list = TV.candidates();
+      if (!list.length) { exitNav(); return; }
+      // Prefer the play/pause button, else the lowest control on screen.
+      var best = null, bestScore = -Infinity;
+      for (var i = 0; i < list.length; i++) {
+        var el = list[i];
+        var label = ((el.getAttribute('title') || '') + ' ' + (el.getAttribute('aria-label') || '')).toLowerCase();
+        var r = el.getBoundingClientRect();
+        var score = r.top + (/play|pause/.test(label) ? 5000 : 0);
+        if (score > bestScore) { bestScore = score; best = el; }
+      }
+      if (best) TV.setFocus(best, 'down');
+    }, 220);
+  }
+
+  function exitNav() {
+    TV.playerNav = false;
+    clearInterval(keepAlive);
+    keepAlive = null;
+    if (TV.clearFocus) TV.clearFocus();
+  }
+
+  TV.enterPlayerNav = enterNav;
+  TV.exitPlayerNav = exitNav;
+
+  window.addEventListener('hashchange', function () { if (TV.playerNav) exitNav(); });
+
+  /**
+   * BACK while on the player. Returns true when consumed.
+   * Order: close menus (Escape) → leave controls mode → let history go back.
+   */
+  TV.playerBack = function () {
+    if (!inPlayer()) return false;
+    // Player + header menus close on Escape and call preventDefault when they do.
+    var ev = new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true, cancelable: true });
+    ev.__flixSynth = true;
+    window.dispatchEvent(ev);
+    if (ev.defaultPrevented) { reveal(); return true; }
+    if (TV.playerNav) { exitNav(); return true; }
+    return false;
+  };
+
+  // ── Media-key actions ────────────────────────────────────────────────────────
+  var lastAct = { name: '', t: 0 };
+
+  function mediaAction(name) {
+    var now = Date.now();
+    if (lastAct.name === name && now - lastAct.t < 150) return true; // de-dupe DOM+native
+    lastAct = { name: name, t: now };
+
+    if (!inPlayer()) return false;
+    var v = getVideo();
+    switch (name) {
+      case 'playpause':
+        sendKey(' ', 32); break;
+      case 'play':
+        if (!v || v.paused) sendKey(' ', 32); break;
+      case 'pause':
+        if (v && !v.paused) sendKey(' ', 32); break;
+      case 'ff':
+        sendKey('ArrowRight', 39); break;
+      case 'rewind':
+        sendKey('ArrowLeft', 37); break;
+      case 'next': {
+        var nb = document.querySelector('[title="Next Episode"]');
+        if (nb) nb.click();
+        else sendKey('ArrowRight', 39);
+        break;
+      }
+      case 'prev':
+        if (v) { try { v.currentTime = 0; } catch (e) {} }
+        break;
+      case 'stop':
+        history.back(); return true;
+      default:
+        return false;
+    }
+    reveal();
+    return true;
+  }
+
+  // Called from native (MainActivity.dispatchKeyEvent). Returns true if handled.
+  window.__flixMediaKey = function (name) { return mediaAction(name); };
+
+  var KEY_NAMES = {
+    MediaPlayPause: 'playpause', MediaPlay: 'play', MediaPause: 'pause',
+    MediaFastForward: 'ff', MediaRewind: 'rewind',
+    MediaTrackNext: 'next', MediaTrackPrevious: 'prev', MediaStop: 'stop'
+  };
+  var KEY_CODES = { 179: 'playpause', 250: 'play', 415: 'play', 19: null, 417: 'ff', 412: 'rewind', 176: 'next', 177: 'prev', 178: 'stop' };
+
+  function isTyping(t) {
+    return t && /^(input|textarea|select)$/i.test(t.tagName || '');
+  }
+
+  window.addEventListener('keydown', function (e) {
+    if (e.__flixSynth) return;
+
+    // 1) Media keys (work on any route that has a player; harmless elsewhere).
+    var media = KEY_NAMES[e.key] || (KEY_CODES.hasOwnProperty(e.keyCode) ? KEY_CODES[e.keyCode] : null);
+    if (media) {
+      if (mediaAction(media)) { e.preventDefault(); e.stopPropagation(); }
+      return;
+    }
+
+    // 2) Player playback-mode D-pad (spatial-nav has already stood down).
+    if (!inPlayer() || TV.playerNav || isTyping(e.target)) return;
+
+    var k = e.keyCode;
+    if (k === 13 || k === 23) {              // OK / DPAD_CENTER → play/pause
+      e.preventDefault(); e.stopPropagation();
+      sendKey(' ', 32); reveal();
+    } else if (k === 40) {                   // Down → controls mode
+      e.preventDefault(); e.stopPropagation();
+      enterNav();
+    } else if (k === 37 || k === 39 || k === 38) {
+      reveal();                              // player's own handler seeks / changes volume
+    }
+  }, true);
+})();

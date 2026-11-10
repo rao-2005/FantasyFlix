@@ -1244,6 +1244,7 @@ export function Player() {
                 </button>
                 <button
                   onClick={handleBack}
+                {!(window as any).electronAPI?.isTV && (
                   style={{
                     display: 'flex',
                     alignItems: 'center',
@@ -1265,6 +1266,7 @@ export function Player() {
               {/* Quick switch to a specific provider manually if desired */}
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'center', maxWidth: 480, marginTop: 14 }}>
                 {providers
+                )}
                   .filter((p) => p.enabled && p.id !== 'vidking')
                   .map((p) => (
                     <button

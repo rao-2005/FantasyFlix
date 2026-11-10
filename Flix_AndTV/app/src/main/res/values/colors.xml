@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Pure black frame so letterboxed video has no edge seam. -->
+    <color name="flix_bg">#000000</color>
+    <color name="flix_accent">#E50914</color>
+    <color name="ic_launcher_background">#0B0914</color>
+</resources>

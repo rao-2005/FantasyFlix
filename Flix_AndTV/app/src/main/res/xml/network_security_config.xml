@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Stream providers frequently serve manifests/segments over plain HTTP, and
+     the Electron build already runs with webSecurity disabled. Allow cleartext
+     so those streams load; everything first-party is still HTTPS. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
