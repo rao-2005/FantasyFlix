@@ -86,6 +86,14 @@ class UpdateManager(private val activity: Activity) {
                     .header("User-Agent", "FantasyFlixTV")
                     .build()
                 http.newCall(req).execute().use { resp ->
+                    if (resp.code == 404) {
+                        // Repo exists but has no published release yet → nothing newer.
+                        patch {
+                            put("status", "up-to-date")
+                            put("lastCheckedAt", System.currentTimeMillis())
+                        }
+                        return@execute
+                    }
                     if (!resp.isSuccessful) {
                         patch {
                             put("status", "error")
