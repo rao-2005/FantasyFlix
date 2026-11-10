@@ -64,14 +64,32 @@ In-app flow (native `UpdateManager`, wired to the existing Settings → update U
 First install only: the user must allow "install unknown apps" for FantasyFlix
 once; the app opens that settings screen automatically when needed.
 
-To publish an update:
+### Publishing an update
+
+One-time setup:
+1. Create the **public** repo `rao-2005/FantasyFlix-TV-Releases` (the app reads
+   `releases/latest` without a login, so it must be public).
+2. Create a release keystore and keep it safe. Every update must be signed with
+   the **same key** as the installed app, or Android refuses the in-place update:
+   ```bash
+   keytool -genkeypair -v -keystore fantasyflix-tv.jks -alias fantasyflix \
+     -keyalg RSA -keysize 2048 -validity 10000
+   ```
+   then create `keystore.properties` (git-ignored) next to `settings.gradle.kts`:
+   ```
+   storeFile=../fantasyflix-tv.jks
+   storePassword=...
+   keyAlias=fantasyflix
+   keyPassword=...
+   ```
+
+Each release:
 ```bash
-bash scripts/build-apk.sh
-# create a release tagged v<version> in FantasyFlix-TV-Releases,
-# upload every APK from ./release/ (names carry the ABI).
+# bump "version" in ../Flix_Win/package.json (APK versionName/versionCode follow)
+bash scripts/build-apk.sh          # per-ABI + universal APKs -> ./release/
+bash scripts/publish-release.sh    # gh release create v<version> + upload APKs
 ```
-Bump the version in `../Flix_Win/package.json`; the APK `versionName`/
-`versionCode` and the bundle version follow automatically.
+Installed TVs pick it up from Settings → Check for updates (or automatically).
 
 ## Remote control
 
