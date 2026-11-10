@@ -70,18 +70,8 @@ android {
     buildFeatures {
         buildConfig = true
     }
-
-    // Build one universal APK + per-ABI splits so the GitHub release can host
-    // the smaller per-arch files (armeabi-v7a / arm64-v8a / x86_64) like the
-    // mobile app already does.
-    splits {
-        abi {
-            isEnable = true
-            reset()
-            include("armeabi-v7a", "arm64-v8a", "x86_64")
-            isUniversalApk = true
-        }
-    }
+    // No ABI splits: the app ships no native libraries, so every ABI build would be
+    // byte-identical. One universal APK is published instead.
 }
 
 dependencies {

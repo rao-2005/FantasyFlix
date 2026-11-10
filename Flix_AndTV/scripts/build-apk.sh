@@ -14,7 +14,7 @@ bash scripts/build-web.sh
 
 # 2) Assemble release APKs (per-ABI splits + universal, per app/build.gradle.kts)
 if [ -x ./gradlew ]; then GRADLE=./gradlew; else GRADLE=gradle; fi
-echo "▶ Assembling release APKs with $GRADLE…"
+echo "▶ Assembling release APKs with ${GRADLE}..."
 $GRADLE :app:assembleRelease
 
 VERSION="$(node -p "require('../Flix_Win/package.json').version")"
