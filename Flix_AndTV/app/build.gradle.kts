@@ -7,9 +7,9 @@ plugins {
 }
 
 // ── Version single-source-of-truth ──────────────────────────────────────────
-// Keep versionName aligned with the shipped Flix_Win web bundle. versionCode is
+// TV has its own version (Flix_AndTV/version.txt), independent of the desktop app. versionCode is
 // a monotonically increasing integer derived from it (major*10000+minor*100+patch).
-val appVersionName = "1.0.46"
+val appVersionName = rootProject.file("version.txt").readText().trim()
 val appVersionCode = appVersionName.split(".").let {
     it[0].toInt() * 10000 + it[1].toInt() * 100 + it[2].toInt()
 }

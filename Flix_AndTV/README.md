@@ -85,7 +85,7 @@ One-time setup:
 
 Each release:
 ```bash
-# bump "version" in ../Flix_Win/package.json (APK versionName/versionCode follow)
+# bump the version in Flix_AndTV/version.txt (APK versionName/versionCode and the web bundle follow; independent of the desktop version)
 bash scripts/build-apk.sh          # per-ABI + universal APKs -> ./release/
 bash scripts/publish-release.sh    # gh release create v<version> + upload APKs
 ```

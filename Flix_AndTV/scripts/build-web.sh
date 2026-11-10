@@ -16,7 +16,7 @@ WIN_DIR="$(cd "$HERE/../Flix_Win" && pwd)"
 WWW="$HERE/app/src/main/assets/www"
 
 # Keep the TV APK version label in sync with the web bundle version.
-APP_VERSION="$(node -p "require('$WIN_DIR/package.json').version")"
+APP_VERSION="$(tr -d '[:space:]' < "$HERE/version.txt")"
 echo "▶ Building FantasyFlix web bundle v$APP_VERSION for TV…"
 
 # 1) Build the web renderer. VITE_APP_VERSION feeds DeviceGuard's version label.

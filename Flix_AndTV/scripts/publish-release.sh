@@ -3,7 +3,7 @@
 # Publish the TV APKs in ./release/ as a GitHub Release on the dedicated TV
 # update channel (rao-2005/FantasyFlix-TV-Releases). The in-app updater
 # (UpdateManager.kt) reads releases/latest from this repo, so:
-#   - the tag must be v<version> and match Flix_Win/package.json
+#   - the tag must be v<version> and match Flix_AndTV/version.txt
 #   - the repo must be PUBLIC (the app queries the API without a login)
 #   - the APKs must be signed with the same key as the installed app, or
 #     Android will refuse the in-place update (see keystore.properties below)
@@ -16,7 +16,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$HERE"
 
 REPO="rao-2005/FantasyFlix-TV-Releases"
-VERSION="$(node -p "require('../Flix_Win/package.json').version")"
+VERSION="$(tr -d '[:space:]' < "$HERE/version.txt")"
 TAG="v${VERSION}"
 NOTES="FantasyFlix TV ${VERSION}"
 DRAFT=""
@@ -46,7 +46,7 @@ if [ ${#APKS[@]} -eq 0 ]; then
 fi
 
 if gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
-  echo "✖ release $TAG already exists in $REPO (bump the version in Flix_Win/package.json)"
+  echo "✖ release $TAG already exists in $REPO (bump the version in Flix_AndTV/version.txt)"
   exit 1
 fi
 

@@ -17,7 +17,7 @@ if [ -x ./gradlew ]; then GRADLE=./gradlew; else GRADLE=gradle; fi
 echo "▶ Assembling release APKs with ${GRADLE}..."
 $GRADLE :app:assembleRelease
 
-VERSION="$(node -p "require('../Flix_Win/package.json').version")"
+VERSION="$(tr -d '[:space:]' < "$HERE/version.txt")"
 OUT="$HERE/release"
 mkdir -p "$OUT"
 rm -f "$OUT"/*.apk 2>/dev/null || true

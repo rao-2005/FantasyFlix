@@ -48,6 +48,12 @@
     'html[data-platform="tv"] .nav-rail-center{gap:2px !important;justify-content:safe center !important;min-height:0;}' +
     'html[data-platform="tv"] .nav-rail-bottom{height:0 !important;}' +
     'html[data-platform="tv"] .nav-rail-link{height:40px !important;}' +
+    // While focused the rail widens to 320px with a transparent gradient. That empty box
+    // sits on top of page content, so the occlusion check saw every button beneath it as
+    // "covered" and Right could never leave the rail. Make the rail's empty area
+    // click-through (hit-testing) while its own icons stay interactive.
+    '.nav-rail{pointer-events:none !important;}' +
+    '.nav-rail a,.nav-rail button,.nav-rail-link,.nav-rail-logo{pointer-events:auto !important;}' +
     '.nav-rail:focus-within .nav-rail-center{width:200px;}' +
     '.nav-rail:focus-within .nav-rail-link{width:200px;min-width:0;overflow:visible;gap:12px;}' +
     '.nav-rail:focus-within .nav-rail-link-label{opacity:1;transform:translateY(-50%) translateX(0);}' +
