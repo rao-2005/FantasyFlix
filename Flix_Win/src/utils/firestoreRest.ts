@@ -83,7 +83,7 @@ interface DocResult {
  * GET a single document by collection/docId.
  */
 export async function getDocument(collection: string, docId: string): Promise<DocResult> {
-  const url = `${BASE}/${collection}/${docId}?key=${API_KEY}`;
+  const url = `${BASE}/${collection}/${encodeURIComponent(docId)}?key=${API_KEY}`;
   const t0 = Date.now();
 
   try {
@@ -127,7 +127,7 @@ export async function setDocument(
   docId: string,
   data: Record<string, any>
 ): Promise<boolean> {
-  const url = `${BASE}/${collection}/${docId}?key=${API_KEY}`;
+  const url = `${BASE}/${collection}/${encodeURIComponent(docId)}?key=${API_KEY}`;
   const t0 = Date.now();
 
   try {
@@ -161,7 +161,7 @@ export async function mergeDocument(
   data: Record<string, any>
 ): Promise<boolean> {
   const fieldPaths = Object.keys(data).map(k => `updateMask.fieldPaths=${k}`).join('&');
-  const url = `${BASE}/${collection}/${docId}?${fieldPaths}&key=${API_KEY}`;
+  const url = `${BASE}/${collection}/${encodeURIComponent(docId)}?${fieldPaths}&key=${API_KEY}`;
   const t0 = Date.now();
 
   try {
@@ -190,7 +190,7 @@ export async function mergeDocument(
  * DELETE a document.
  */
 export async function deleteDocument(collection: string, docId: string): Promise<boolean> {
-  const url = `${BASE}/${collection}/${docId}?key=${API_KEY}`;
+  const url = `${BASE}/${collection}/${encodeURIComponent(docId)}?key=${API_KEY}`;
   const t0 = Date.now();
 
   try {
@@ -273,7 +273,10 @@ export async function queryDocuments(
     for (const item of results) {
       if (item.document) {
         const name: string = item.document.name;
-        const id = name.split('/').pop() || '';
+        const rawId = name.split('/').pop() || '';
+        // Document IDs may be percent-encoded (names with spaces/non-ASCII); legacy IDs are unaffected.
+        let id = rawId;
+        try { id = decodeURIComponent(rawId); } catch { /* keep raw */ }
         const data = fromFirestoreFields(item.document.fields || {});
         docs.push({ exists: true, id, data });
       }

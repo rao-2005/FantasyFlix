@@ -53,6 +53,36 @@ function getModel(): string {
 const STORAGE_ID     = 'auth_device_id';
 const STORAGE_STATUS = 'auth_device_status';
 const STORAGE_CONFIRMED = 'auth_device_id_confirmed';
+// Firestore document id of this device's registration. Devices registered before
+// name-based ids existed have no value here and use their device id (see docKey).
+const STORAGE_DOC_ID = 'auth_device_doc_id';
+
+/**
+ * Firestore document id for a NEW device registration: just the entered name, so the
+ * request is recognisable in the Firebase console. (If a different device already uses
+ * the exact same name, handleSubmitName appends " 2", " 3"... so nothing is overwritten.)
+ */
+function cleanDeviceName(name: string): string {
+  const clean = name
+    .normalize('NFC')
+    .replace(/[\/\\?#%\u0000-\u001f\u007f]/g, '-')   // path / URL-hostile characters
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 60)
+    .trim();
+  return clean && clean !== '.' && clean !== '..' ? clean : 'device';
+}
+
+/**
+ * Approval state. Devices registered before boolean statuses store the strings
+ * 'allowed' / 'blocked'; new devices store a boolean (false = pending/blocked,
+ * true = allowed). Both are understood; unknown/missing falls back to `fallback`.
+ */
+function normalizeStatus(raw: unknown, fallback: 'allowed' | 'blocked'): 'allowed' | 'blocked' {
+  if (raw === true || raw === 'allowed') return 'allowed';
+  if (raw === false || raw === 'blocked') return 'blocked';
+  return fallback;
+}
 
 // ─── Device ID ────────────────────────────────────────────────────────────────
 
@@ -76,6 +106,7 @@ const APP_VERSION: string = (import.meta as any).env?.VITE_APP_VERSION ?? '1.0.0
 export default function DeviceGuard({ children }: { children: React.ReactNode }) {
   const [deviceData, setDeviceData]     = useState<any>(null);
   const [deviceId,   setDeviceId]       = useState<string | null>(null);
+  const [docId,      setDocId]          = useState<string | null>(null);
   const [isReady,    setIsReady]        = useState(false);
   const [inputName,  setInputName]      = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -101,13 +132,17 @@ export default function DeviceGuard({ children }: { children: React.ReactNode })
         const isReinstall = !localStorage.getItem(STORAGE_CONFIRMED);
         if (mounted) setDeviceId(dId);
 
+        // Firestore doc id: name-based for new registrations, device id for legacy ones.
+        const docKey = localStorage.getItem(STORAGE_DOC_ID) || dId;
+        if (mounted) setDocId(docKey);
+
         const currentOS      = getOS();
         const currentBrand   = getBrand();
         const currentModel   = getModel();
         const currentVersion = APP_VERSION;
 
         // Step 3: Fetch device doc
-        const docResult = await getDocument('devices', dId);
+        const docResult = await getDocument('devices', docKey);
         if (!mounted) return;
 
         // Step 3a: Reinstall fingerprint matching
@@ -121,15 +156,18 @@ export default function DeviceGuard({ children }: { children: React.ReactNode })
 
           if (matches.length > 0) {
             const match          = matches[0];
-            const relinkedId     = match.id;
-            const relinkedStatus = match.data?.status ?? 'blocked';
+            const relinkedId     = match.id;                        // Firestore doc id
+            const relinkedDevice = (match.data?.id as string) || match.id;  // device id
+            const relinkedStatus = normalizeStatus(match.data?.status, 'blocked');
 
-            localStorage.setItem(STORAGE_ID,        relinkedId);
+            localStorage.setItem(STORAGE_ID,        relinkedDevice);
+            localStorage.setItem(STORAGE_DOC_ID,    relinkedId);
             localStorage.setItem(STORAGE_STATUS,    relinkedStatus);
             localStorage.setItem(STORAGE_CONFIRMED, '1');
 
             if (mounted) {
-              setDeviceId(relinkedId);
+              setDeviceId(relinkedDevice);
+              setDocId(relinkedId);
               setDeviceData({ ...match.data, status: relinkedStatus });
             }
 
@@ -143,26 +181,15 @@ export default function DeviceGuard({ children }: { children: React.ReactNode })
 
         localStorage.setItem(STORAGE_CONFIRMED, '1');
 
-        // Step 4: Create or update device doc
+        // Step 4: Update the device doc, or - for a brand-new device - wait for the user to
+        // enter a name. The request document is created on name submit (handleSubmitName),
+        // with the name in its document id, so no nameless/ID-only documents are written.
         if (!docResult.exists) {
           const defaultStatus = 'blocked';
-          await setDocument('devices', dId, {
-            id:         dId,
-            status:     defaultStatus,
-            name:       '',
-            os:         currentOS,
-            osVersion:  currentModel,
-            brand:      currentBrand,
-            model:      currentModel,
-            appVersion: currentVersion,
-            firstSeen:  new Date().toISOString(),
-            lastActive: new Date().toISOString(),
-          });
-          if (!mounted) return;
           setDeviceData({ status: defaultStatus, name: '' });
           localStorage.setItem(STORAGE_STATUS, defaultStatus);
         } else {
-          await mergeDocument('devices', dId, {
+          await mergeDocument('devices', docKey, {
             lastActive: new Date().toISOString(),
             appVersion: currentVersion,
             // Refresh platform identity so a device that first registered under a
@@ -173,8 +200,8 @@ export default function DeviceGuard({ children }: { children: React.ReactNode })
             osVersion: currentModel,
           });
           if (!mounted) return;
-          const status = docResult.data?.status ?? 'blocked';
-          setDeviceData(docResult.data);
+          const status = normalizeStatus(docResult.data?.status, 'blocked');
+          setDeviceData({ ...docResult.data, status });
           localStorage.setItem(STORAGE_STATUS, status);
         }
       } catch (err) {
@@ -197,9 +224,9 @@ export default function DeviceGuard({ children }: { children: React.ReactNode })
 
     const poll = async () => {
       try {
-        const docResult = await getDocument('devices', deviceId);
+        const docResult = await getDocument('devices', docId ?? deviceId);
         if (docResult.exists && docResult.data) {
-          const newStatus = docResult.data.status ?? 'blocked';
+          const newStatus = normalizeStatus(docResult.data.status, 'blocked');
           setDeviceData((prev: any) => {
             if (prev?.status !== newStatus) {
               localStorage.setItem(STORAGE_STATUS, newStatus);
@@ -215,15 +242,59 @@ export default function DeviceGuard({ children }: { children: React.ReactNode })
 
     pollRef.current = setInterval(poll, 30_000);
     return () => { if (pollRef.current) clearInterval(pollRef.current); };
-  }, [deviceId, isReady]);
+  }, [deviceId, docId, isReady]);
 
   // ── Name submission ───────────────────────────────────────────────────────
   const handleSubmitName = async () => {
-    if (!inputName.trim() || !deviceId) return;
+    const trimmed = inputName.trim();
+    if (!trimmed || !deviceId) return;
     setIsSubmitting(true);
     try {
-      await mergeDocument('devices', deviceId, { name: inputName.trim() });
-      setDeviceData((prev: any) => ({ ...prev, name: inputName.trim() }));
+      const current = docId ?? deviceId;
+      const existing = await getDocument('devices', current);
+      if (existing.networkError) throw new Error('Could not reach the server');
+
+      if (existing.exists) {
+        // Registered before name-based ids (doc id == device id): keep that document.
+        await mergeDocument('devices', current, { name: trimmed });
+      } else {
+        // Document id = the entered name. Only if a DIFFERENT device already has that exact
+        // name do we add a number, so one device can never overwrite another's request.
+        const baseId = cleanDeviceName(trimmed);
+        let newDocId = baseId;
+        for (let n = 2; ; n++) {
+          const clash = await getDocument('devices', newDocId);
+          if (clash.networkError) throw new Error('Could not reach the server');
+          if (!clash.exists) {
+          const now = new Date().toISOString();
+          const model = getModel();
+            const ok = await setDocument('devices', newDocId, {
+            id:         deviceId,
+            status:     false,   // boolean: false = pending, true = allowed
+            name:       trimmed,
+            os:         getOS(),
+            osVersion:  model,
+            brand:      getBrand(),
+            model,
+            appVersion: APP_VERSION,
+            firstSeen:  now,
+            lastActive: now,
+            });
+            if (!ok) throw new Error('Could not send the request');
+            break;
+          }
+          if (clash.data?.id === deviceId) {
+            // Already registered by this device: keep its status, just refresh the name.
+            await mergeDocument('devices', newDocId, { name: trimmed });
+            break;
+          }
+          if (n > 50) throw new Error('Too many devices with this name');
+          newDocId = `${baseId} ${n}`;
+        }
+        localStorage.setItem(STORAGE_DOC_ID, newDocId);
+        setDocId(newDocId);
+      }
+      setDeviceData((prev: any) => ({ ...prev, name: trimmed }));
     } catch (err) {
       console.error('[DeviceGuard] name update failed:', err);
     } finally {
