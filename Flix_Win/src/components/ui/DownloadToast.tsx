@@ -49,7 +49,7 @@ export function DownloadToast() {
         status: data.status,
         progress: data.progress,
         localPath: data.localPath,
-        speed: data.speed,
+        ...(data.status === 'downloading' ? (data.speed > 0 ? { speed: data.speed } : {}) : { speed: 0 }),
         downloadedBytes: data.downloadedBytes,
         totalBytes: data.totalBytes,
         error: data.error,
@@ -246,7 +246,7 @@ export function DownloadToast() {
                       : ''}
                     {toast.speed && toast.speed > 0
                       ? ` · ${formatBytes(toast.speed)}/s`
-                      : ''}
+                      : ' · Calculating…'}
                     {toast.providerName ? ` · ${toast.providerName}` : ''}
                   </>
                 )}

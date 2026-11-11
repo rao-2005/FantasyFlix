@@ -20,6 +20,8 @@ function toFirestoreValue(val: any): any {
   if (val === null || val === undefined) return { nullValue: null };
   if (typeof val === 'string') return { stringValue: val };
   if (typeof val === 'number') {
+    // NaN / Infinity serialise to JSON null and make Firestore reject the whole write
+    if (!Number.isFinite(val)) return { nullValue: null };
     return Number.isInteger(val) ? { integerValue: String(val) } : { doubleValue: val };
   }
   if (typeof val === 'boolean') return { booleanValue: val };
@@ -68,6 +70,9 @@ function toFirestoreFields(obj: Record<string, any>): Record<string, any> {
 // ─── REST Operations ─────────────────────────────────────────────────────────
 
 const TIMEOUT_MS = 8000;
+
+/** Last failed write's reason — surfaced in the UI when a watch party can't be created. */
+export let lastWriteError = '';
 
 interface DocResult {
   exists: boolean;
@@ -144,10 +149,17 @@ export async function setDocument(
 
     const elapsed = Date.now() - t0;
     debugLog(`REST: SET ${collection}/${docId} ${res.ok ? 'OK' : 'FAIL'} ${res.status} ${elapsed}ms`);
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      lastWriteError = `HTTP ${res.status} ${body.slice(0, 160)}`;
+      console.error(`[Firestore] SET ${collection}/${docId} failed:`, lastWriteError);
+    }
     return res.ok;
   } catch (err: any) {
     const elapsed = Date.now() - t0;
     debugLog(`REST: SET ${collection}/${docId} ERR ${elapsed}ms ${err?.message?.slice(0, 40)}`);
+    lastWriteError = String(err?.message || err);
+    console.error(`[Firestore] SET ${collection}/${docId} error:`, lastWriteError);
     return false;
   }
 }

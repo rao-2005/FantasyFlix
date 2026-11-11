@@ -1,5 +1,7 @@
 import { create } from 'zustand';
 import { getDocument, setDocument, mergeDocument, deleteDocument } from '../utils/firestoreRest';
+import * as firestore from '../utils/firestoreRest';
+import { controlBus } from '../utils/controlBus';
 
 interface WatchPartyNotification {
   title: string;
@@ -11,7 +13,8 @@ interface WatchPartyNotification {
 interface WatchPartyState {
   roomId: string | null;
   isHost: boolean;
-  tmdbId: number | null;
+  /** TMDB numeric id, or an IMDb id string (tt…) for IMDb-sourced titles */
+  tmdbId: number | string | null;
   mediaType: 'movie' | 'tv' | null;
   season: number;
   episode: number;
@@ -20,6 +23,8 @@ interface WatchPartyState {
   timestamp: number;
   isPlaying: boolean;
   language: string | null;
+  /** 'auto' or a resolution height (e.g. 1080) — followed by guests */
+  quality: string | number | null;
   lastUpdatedAt: number;
   notification: WatchPartyNotification | null;
 
@@ -34,6 +39,9 @@ const POLL_INTERVAL_MS = 1000;
 
 export const useWatchPartyStore = create<WatchPartyState>((set, get) => {
   let pollInterval: ReturnType<typeof setInterval> | null = null;
+  let leaving = false;
+  let writing = false;
+  let dirty = false;
 
   const stopPolling = () => {
     if (pollInterval) {
@@ -56,9 +64,32 @@ export const useWatchPartyStore = create<WatchPartyState>((set, get) => {
       timestamp: 0,
       isPlaying: false,
       language: null,
+      quality: null,
       lastUpdatedAt: 0,
     });
   };
+
+  const hostEnded = () => {
+    resetState();
+    set({
+      notification: {
+        title: 'Watch Party Ended',
+        message: 'The host has left the room.',
+        icon: 'log-out-outline',
+        iconColor: '#FF3B30',
+      },
+    });
+  };
+
+  // Instant control path: messages from the host arrive over WebRTC data channels
+  controlBus.subscribe((msg) => {
+    const st = get();
+    if (!msg || !st.roomId || st.isHost || msg.roomId !== st.roomId) return;
+    if (msg.t === 'ended') { hostEnded(); return; }
+    if (msg.t === 'state' && msg.updates) {
+      set({ ...msg.updates, lastUpdatedAt: msg.at ?? Date.now() });
+    }
+  });
 
   const startPolling = (roomId: string, isHost: boolean) => {
     stopPolling();
@@ -74,15 +105,7 @@ export const useWatchPartyStore = create<WatchPartyState>((set, get) => {
             return;
           }
           // Genuine 404: Document was deleted entirely
-          resetState();
-          set({
-            notification: {
-              title: 'Watch Party Ended',
-              message: 'The host has closed the watch party.',
-              icon: 'log-out-outline',
-              iconColor: '#FF3B30',
-            },
-          });
+          hostEnded();
           return;
         }
 
@@ -91,17 +114,12 @@ export const useWatchPartyStore = create<WatchPartyState>((set, get) => {
 
         // Host set hostActive to false → they left
         if (data.hostActive === false) {
-          resetState();
-          set({
-            notification: {
-              title: 'Watch Party Ended',
-              message: 'The host has closed the watch party.',
-              icon: 'log-out-outline',
-              iconColor: '#FF3B30',
-            },
-          });
+          hostEnded();
           return;
         }
+
+        // Ignore stale polls that would roll back newer state received over the data channel
+        if ((data.lastUpdatedAt ?? 0) < get().lastUpdatedAt) return;
 
         set({
           tmdbId: data.tmdbId,
@@ -113,6 +131,7 @@ export const useWatchPartyStore = create<WatchPartyState>((set, get) => {
           timestamp: data.timestamp ?? 0,
           isPlaying: data.isPlaying ?? false,
           language: data.language ?? null,
+          quality: data.quality ?? null,
           lastUpdatedAt: data.lastUpdatedAt ?? Date.now(),
         });
       } catch (e) {
@@ -133,6 +152,7 @@ export const useWatchPartyStore = create<WatchPartyState>((set, get) => {
     timestamp: 0,
     isPlaying: false,
     language: null,
+    quality: null,
     lastUpdatedAt: 0,
     notification: null,
 
@@ -151,11 +171,25 @@ export const useWatchPartyStore = create<WatchPartyState>((set, get) => {
         timestamp: initialState.timestamp ?? 0,
         isPlaying: initialState.isPlaying ?? false,
         language: initialState.language ?? null,
+        quality: initialState.quality ?? null,
         lastUpdatedAt: Date.now(),
         hostActive: true,
       };
 
-      await setDocument('watchParties', newRoomId, payload);
+      // Never enter a room that doesn't exist server-side (guests would get "invalid code")
+      let created = await setDocument('watchParties', newRoomId, payload);
+      if (!created) created = await setDocument('watchParties', newRoomId, payload);
+      if (!created) {
+        set({
+          notification: {
+            title: 'Could not create watch party',
+            message: `Server write failed (${firestore.lastWriteError || 'no response'}). Check your connection and try again.`,
+            icon: 'alert-circle',
+            iconColor: '#FF3B30',
+          },
+        });
+        return '';
+      }
 
       set({
         roomId: newRoomId,
@@ -193,29 +227,60 @@ export const useWatchPartyStore = create<WatchPartyState>((set, get) => {
     leaveRoom: async () => {
       const { roomId, isHost } = get();
 
-      // If host leaves, delete the room immediately
-      if (isHost && roomId) {
-        try {
-          await deleteDocument('watchParties', roomId);
-        } catch (e) { console.error(e); }
+      // Block any further host writes first, otherwise a pending write can re-create the room doc
+      leaving = true;
+      try {
+        if (isHost && roomId) {
+          controlBus.send({ t: 'ended', roomId });
+          await mergeDocument('watchParties', roomId, { hostActive: false }).catch(() => {});
+          await deleteDocument('watchParties', roomId).catch((e) => console.error(e));
+        }
+      } finally {
+        resetState();
+        leaving = false;
       }
-
-      resetState();
     },
 
     updateRoomState: async (updates) => {
       const { roomId, isHost } = get();
-      if (!roomId || !isHost) return;
+      if (!roomId || !isHost || leaving) return;
 
       // Always update local state
       set((current) => ({ ...current, ...updates }));
 
-      // Always write to Firestore — skipping the equality check so rapid
-      // pause → resume sequences (and language changes) always reach guests.
-      await mergeDocument('watchParties', roomId, {
-        ...updates,
-        lastUpdatedAt: Date.now()
-      }).catch(console.error);
+      // Instant path to guests (data channels); Firestore below remains the fallback
+      controlBus.send({ t: 'state', roomId, updates, at: Date.now() });
+
+      // The host is the only writer, so write the COMPLETE room state every time (never a partial
+      // merge): a partial write could create a doc that is missing tmdbId / mediaType, which leaves
+      // guests stuck on "waiting for host". Writes are serialised so an older state can't land last.
+      if (writing) { dirty = true; return; }
+      writing = true;
+      try {
+        do {
+          dirty = false;
+          const st = get();
+          if (!st.roomId || !st.isHost || leaving) break;
+          await setDocument('watchParties', st.roomId, {
+            tmdbId: st.tmdbId ?? null,
+            mediaType: st.mediaType ?? null,
+            season: st.season ?? 1,
+            episode: st.episode ?? 1,
+            server: st.server ?? null,
+            mirror: st.mirror ?? 0,
+            timestamp: st.timestamp ?? 0,
+            isPlaying: st.isPlaying ?? false,
+            language: st.language ?? null,
+            quality: st.quality ?? null,
+            lastUpdatedAt: Date.now(),
+            hostActive: true,
+          });
+        } while (dirty);
+      } catch (e) {
+        console.error(e);
+      } finally {
+        writing = false;
+      }
     }
   };
 });

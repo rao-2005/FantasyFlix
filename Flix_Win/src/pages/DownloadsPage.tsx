@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useDownloadStore, DownloadItem } from '../store/downloadStore';
-import { useHistoryStore } from '../store/historyStore';
+import { useHistoryStore, historyMatches } from '../store/historyStore';
 import { EASE_OUT_EXPO, buttonPressProps } from '../utils/animations';
 
 // ─── Format helpers ─────────────────────────────────────────────────────────
@@ -90,7 +90,7 @@ function DownloadRow({
   // Look up watch progress from history store reactively
   const history = useHistoryStore(s => s.history);
   const watchProgress = useMemo(() => {
-    const match = history.find(h => String(h.id) === String(item.tmdbId));
+    const match = history.find(h => historyMatches(h, item.tmdbId, item.title, item.media_type));
 
     let progress = 0;
     let duration = 0;
@@ -209,9 +209,9 @@ function DownloadRow({
               {item.providerId}
             </span>
           )}
-          {item.status === 'downloading' && item.speed != null && item.speed > 0 && (
-            <span style={{ fontSize: '0.72rem', color: 'var(--accent)', fontWeight: 600 }}>
-              {formatSpeed(item.speed)}
+          {item.status === 'downloading' && (
+            <span style={{ fontSize: '0.72rem', color: 'var(--accent)', fontWeight: 600, minWidth: 64, display: 'inline-block' }}>
+              {item.speed && item.speed > 0 ? formatSpeed(item.speed) : 'Calculating…'}
             </span>
           )}
           {item.status === 'downloading' && item.downloadedBytes != null && item.downloadedBytes > 0 && (
@@ -521,7 +521,7 @@ export function DownloadsPage() {
         status: data.status,
         progress: data.progress,
         localPath: data.localPath,
-        speed: data.speed,
+        ...(data.status === 'downloading' ? (data.speed > 0 ? { speed: data.speed } : {}) : { speed: 0 }),
         downloadedBytes: data.downloadedBytes,
         totalBytes: data.totalBytes,
         error: data.error,

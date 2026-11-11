@@ -18,6 +18,7 @@ import { WatchPartyModal } from './components/ui/WatchPartyModal';
 import { LinkDevicesModal } from './components/ui/LinkDevicesModal';
 import { ErrorBoundary } from './components/ui/ErrorBoundary';
 import { DownloadToast } from './components/ui/DownloadToast';
+import { WatchPartyNotice } from './components/ui/WatchPartyNotice';
 import { useUpdateStore } from './store/updateStore';
 import { useModalStore } from './store/modalStore';
 import { useDownloadStore } from './store/downloadStore';
@@ -281,6 +282,7 @@ export default function App() {
     <HashRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
       <UpdatePrompt />
       <DownloadToast />
+      <WatchPartyNotice />
       <FirstTimeDisclaimerModal />
       <Layout />
     </HashRouter>

@@ -1333,3 +1333,6 @@ button {
 }
 
 
+
+@keyframes call-spin { to { transform: rotate(360deg); } }
+.spin { animation: call-spin 0.9s linear infinite; }

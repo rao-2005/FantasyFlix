@@ -21,5 +21,8 @@ import { app } from 'electron';
 export const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged;
 
 if (isDev) {
-  app.setPath('userData', `${app.getPath('userData')}-dev`);
+  // FLIX_DEV_INSTANCE=2 npm run dev  → a second, fully separate dev app (own userData and
+  // single-instance lock), used to test watch party / calling with two clients on one machine.
+  const instance = process.env.FLIX_DEV_INSTANCE ? `-${process.env.FLIX_DEV_INSTANCE}` : '';
+  app.setPath('userData', `${app.getPath('userData')}-dev${instance}`);
 }

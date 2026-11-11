@@ -21,7 +21,7 @@ import {
 import { useWatchPartyStore } from '../store/watchPartyStore';
 import { useProviderStore } from '../store/providerStore';
 import { useFavoritesStore } from '../store/favoritesStore';
-import { useHistoryStore } from '../store/historyStore';
+import { useHistoryStore, historyMatches } from '../store/historyStore';
 import { FavoriteToggleButton } from '../components/ui/FavoriteToggleButton';
 import { FavoriteHeartBadge } from '../components/ui/FavoriteHeartBadge';
 import { DownloadModal, DownloadTarget } from '../components/ui/DownloadModal';
@@ -319,6 +319,40 @@ export function MediaDetails() {
   const selectedProviderId = useProviderStore(s => s.selectedProviderId);
   const isFavorite = useFavoritesStore(s => s.isFavorite(movie?.id));
 
+  // ── Watch history (reactive, unified across online + offline plays) ──
+  const historyList = useHistoryStore(s => s.history);
+  const histItem = useMemo(() => {
+    if (!id) return undefined;
+    const title = movie?.title || movie?.name;
+    return historyList.find(h => historyMatches(h, id, title, mediaType) || (movie?.id != null && historyMatches(h, movie.id, title, mediaType)));
+  }, [historyList, id, movie, mediaType]);
+
+  // Jump selection to the last watched season/episode once per title
+  const restoredForRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!histItem || !movie || mediaType !== 'tv') return;
+    const key = String(id);
+    if (restoredForRef.current === key) return;
+    restoredForRef.current = key;
+    if (histItem.seasonNumber != null && histItem.episodeNumber != null) {
+      setSeason(histItem.seasonNumber);
+      setEpisode(histItem.episodeNumber);
+    }
+  }, [histItem, movie, mediaType, id]);
+
+  /** Saved progress for a given episode (tv) or the movie. */
+  const getSavedProgress = useCallback((s?: number, e?: number) => {
+    if (!histItem) return null;
+    if (mediaType === 'tv') {
+      const rec = histItem.episodes?.[`s${s}e${e}`]
+        ?? (histItem.seasonNumber === s && histItem.episodeNumber === e
+          ? { progress: histItem.progress, duration: histItem.duration, lastWatchedAt: histItem.lastWatchedAt }
+          : undefined);
+      return rec && rec.progress > 0 ? rec : null;
+    }
+    return histItem.progress > 0 ? { progress: histItem.progress, duration: histItem.duration, lastWatchedAt: histItem.lastWatchedAt } : null;
+  }, [histItem, mediaType]);
+
   // Download state
   const [showDownloadModal, setShowDownloadModal] = useState(false);
   const [downloadTargets, setDownloadTargets] = useState<DownloadTarget[]>([]);
@@ -382,7 +416,7 @@ export function MediaDetails() {
     const targetServer = selectedProviderId || 'vaplayer';
     const targetId = movie?.id || id;
 
-    await wpStore.createRoom({
+    const createdRoom = await wpStore.createRoom({
       tmdbId: targetId,
       mediaType,
       season,
@@ -390,6 +424,7 @@ export function MediaDetails() {
       server: targetServer,
       timestamp: 0,
     });
+    if (!createdRoom) return; // creation failed — the store already showed why
 
     const params = new URLSearchParams();
     if (mediaType === 'tv') {
@@ -469,18 +504,30 @@ export function MediaDetails() {
 
   const isLongOverview = (movie.overview || '').length > 200;
 
+  const savedNow = getSavedProgress(season, episode);
+  const finishedNow = !!savedNow && savedNow.duration > 0 && savedNow.progress / savedNow.duration >= 0.95;
+  const canContinue = !!savedNow && savedNow.progress >= 10 && !finishedNow;
+  const fmtResume = (sec: number) => {
+    const m = Math.floor(sec / 60);
+    return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : m >= 1 ? `${m} min` : `${Math.floor(sec)}s`;
+  };
+  const playLabel = canContinue
+    ? (mediaType === 'tv' ? `Continue S${season}:E${episode} · ${fmtResume(savedNow!.progress)}` : `Continue from ${fmtResume(savedNow!.progress)}`)
+    : (mediaType === 'tv' ? `Play S${season}:E${episode}` : (finishedNow ? 'Watch Again' : 'Play Now'));
+
   const handlePlay = () => {
     const resolvedImdb =
       (movie as any)?.imdb_id ||
       (movie as any)?.external_ids?.imdb_id ||
       (typeof movie?.id === 'string' && movie?.id.startsWith('tt') ? movie.id : undefined);
-    const hist = useHistoryStore.getState().getHistoryItem(movie?.id || id);
+    const hist = histItem;
+    const saved = getSavedProgress(season, episode);
 
-    const isMatch = hist && (mediaType === 'movie' || (hist.seasonNumber === season && hist.episodeNumber === episode));
+    const isMatch = hist && (mediaType === 'movie' || !!saved);
     const targetServer = (isMatch && hist.selectedProviderId) || selectedProviderId || 'vaplayer';
     const targetMirror = isMatch && hist.selectedMirror !== undefined ? hist.selectedMirror : 0;
     const targetLang = hist?.selectedLanguage;
-    const targetProgress = isMatch && hist.progress > 0 ? Math.floor(hist.progress) : 0;
+    const targetProgress = saved && saved.progress > 5 && !(saved.duration > 0 && saved.progress / saved.duration >= 0.95) ? Math.floor(saved.progress) : 0;
 
     const navState = {
       title: movie.title || movie.name || '',
@@ -883,6 +930,17 @@ export function MediaDetails() {
                         >
                           <span style={{ opacity: 0.6, marginRight: 6 }}>E{ep.number}</span>
                           {ep.name}
+                          {(() => {
+                            const r = getSavedProgress(season, ep.number);
+                            if (!r) return null;
+                            const done = r.duration > 0 && r.progress / r.duration >= 0.95;
+                            const last = histItem?.seasonNumber === season && histItem?.episodeNumber === ep.number;
+                            return (
+                              <span style={{ marginLeft: 8, fontSize: 11, color: 'var(--accent)', opacity: 0.9 }}>
+                                {done ? '✓ Watched' : last ? `Continue · ${fmtResume(r.progress)}` : `${fmtResume(r.progress)} in`}
+                              </span>
+                            );
+                          })()}
                         </button>
                       ))}
                     </motion.div>
@@ -905,7 +963,7 @@ export function MediaDetails() {
               }}
             >
               <Play size={18} fill="currentColor" />
-              {mediaType === 'tv' ? `Play S${season}:E${episode}` : 'Play Now'}
+              {playLabel}
             </motion.button>
 
             {defaultTrailer && (

@@ -42,6 +42,24 @@ const FFMPEG_BIN = resolveFfmpegBin();
 // ─── Active downloads map ─────────────────────────────────────────────────────
 const activeDownloads = new Map<string, { process?: ChildProcess; cancel: () => void }>();
 
+// ─── Speed smoother ───────────────────────────────────────────────────────────
+// Rolling-window average so the reported speed never flickers to 0 between bursts
+// (ffmpeg writes output in chunks; raw per-tick deltas are often 0).
+function createSpeedSmoother(windowMs = 6000) {
+  const samples: { t: number; bytes: number }[] = [];
+  let last = 0;
+  return (bytes: number): number => {
+    const now = Date.now();
+    samples.push({ t: now, bytes });
+    while (samples.length > 2 && now - samples[0].t > windowMs) samples.shift();
+    const first = samples[0];
+    const dt = (now - first.t) / 1000;
+    const delta = bytes - first.bytes;
+    if (dt >= 0.5 && delta > 0) last = delta / dt;
+    return last;
+  };
+}
+
 // ─── Downloads directory ──────────────────────────────────────────────────────
 function getDownloadsDir(): string {
   const dir = join(app.getPath('userData'), 'Downloads');
@@ -101,6 +119,7 @@ async function downloadDirect(
   let downloadedBytes = 0;
   let lastProgressTime = Date.now();
   let lastProgressBytes = 0;
+  const smoothSpeed = createSpeedSmoother();
 
   // Use 4MB write buffer to reduce disk I/O overhead
   writer = createWriteStream(outputPath, { highWaterMark: 4 * 1024 * 1024 });
@@ -112,8 +131,7 @@ async function downloadDirect(
       const now = Date.now();
       const elapsed = (now - lastProgressTime) / 1000;
       if (elapsed >= 0.5) {
-        const bytesSinceLastUpdate = downloadedBytes - lastProgressBytes;
-        const speed = bytesSinceLastUpdate / elapsed;
+        const speed = smoothSpeed(downloadedBytes);
         const progress = totalBytes > 0 ? (downloadedBytes / totalBytes) * 100 : 0;
         sendProgress(downloadKey, {
           status: 'downloading',
@@ -195,10 +213,10 @@ async function downloadHLS(
 
     // Parse ffmpeg progress output
     let lastProgressTime = Date.now();
-    let lastFileSize = 0;
     let durationSec = 0;
     // Lock in estimated total once we have a reliable reading (progress > 5%)
     let lockedTotalBytes = 0;
+    const smoothSpeed = createSpeedSmoother();
 
     const stderrLines: string[] = [];
     proc.stderr?.on('data', (data: Buffer) => {
@@ -266,8 +284,7 @@ async function downloadHLS(
         log.info(`[DownloadManager] Locked in total size estimate: ${(lockedTotalBytes / 1024 / 1024).toFixed(1)} MB at ${progress.toFixed(1)}%`);
       }
 
-      const bytesDelta = currentFileSize - lastFileSize;
-      const speed = elapsed > 0 && bytesDelta > 0 ? bytesDelta / elapsed : 0;
+      const speed = smoothSpeed(currentFileSize);
 
       sendProgress(downloadKey, {
         status: 'downloading',
@@ -279,7 +296,6 @@ async function downloadHLS(
       });
 
       lastProgressTime = now;
-      lastFileSize = currentFileSize;
     });
 
     proc.on('close', (code) => {

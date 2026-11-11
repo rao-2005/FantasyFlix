@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useWatchPartyStore } from '../../store/watchPartyStore';
 import { useModalStore } from '../../store/modalStore';
 import { useNavigate } from 'react-router-dom';
@@ -30,9 +30,15 @@ export function WatchPartyModal() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, closeModal]);
 
-  // Guest sync transition into player
+  // Guest sync transition into player — once per room. (This effect re-runs on every host
+  // timestamp tick; navigating each time stacked dozens of /play entries in history, which is
+  // why the Back button appeared to do nothing.)
+  const joinedNavRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!roomId || isHost || !tmdbId || !mediaType) return;
+    if (!roomId) { joinedNavRef.current = null; return; }
+    if (isHost || !tmdbId || !mediaType) return;
+    if (joinedNavRef.current === roomId) return;
+    joinedNavRef.current = roomId;
     const params = new URLSearchParams();
     if (mediaType === 'tv') {
       params.set('season', String(season || 1));

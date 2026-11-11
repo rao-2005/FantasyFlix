@@ -438,6 +438,10 @@ app.whenReady().then(() => {
   setupStreamExtractorIPC()
   setupDownloadManagerIPC()
 
+  // Watch-party voice/video chat: keep Electron's default (allow) for mic/camera.
+  // macOS shows its own system prompt using the NSMicrophone/NSCamera usage strings.
+  session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(true))
+
   createWindow()
 
   // macOS: re-create window when dock icon is clicked

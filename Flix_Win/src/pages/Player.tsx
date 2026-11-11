@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from 'framer-motion';
-import { ArrowLeft, ChevronDown, HardDrive, MonitorSmartphone, Server, SkipForward, Tv2, Users, LogOut, Loader2, AlertTriangle, RefreshCw } from 'lucide-react';
+import { ArrowLeft, ListVideo, ChevronDown, HardDrive, MonitorSmartphone, Server, SkipForward, Tv2, Users, LogOut, Loader2, AlertTriangle, RefreshCw, Check, X as XIcon, Minus } from 'lucide-react';
 import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import { useNavigate, useParams, useSearchParams, useLocation } from 'react-router-dom';
 import { fetchMovieDetails } from '../api/tmdb';
@@ -11,6 +11,11 @@ import { useHistoryStore } from '../store/historyStore';
 import { useDownloadStore } from '../store/downloadStore';
 import { fetchProviderStream } from '../api/streamApi';
 import { CustomVideoPlayer } from '../components/player/CustomVideoPlayer';
+import { CallPanel } from '../components/call/CallPanel';
+import { usePlayerPreferencesStore } from '../store/playerPreferencesStore';
+
+// Android TV shell: top-bar buttons show only their icon (the labels are too wide for a TV).
+const IS_TV = typeof window !== 'undefined' && !!(window as any).electronAPI?.isTV;
 
 const PILL: React.CSSProperties = {
   display: 'flex', alignItems: 'center', gap: 8,
@@ -46,6 +51,21 @@ const ITEM = (active: boolean): React.CSSProperties => ({
   color: active ? 'var(--accent, #a78bfa)' : '#ffffff',
   transition: 'all 0.12s ease',
 });
+
+/** Live state of a server during (parallel) stream search. */
+type ServerStatus = 'queued' | 'trying' | 'ok' | 'failed';
+/** Max servers extracted at once (sniffer providers spawn hidden windows/WebViews). */
+const PARALLEL_SERVER_LIMIT = 4;
+
+/** Spinner = trying, green check = stream found, red cross = failed, dim dash = queued. */
+function ServerStatusIcon({ status }: { status?: ServerStatus }) {
+  if (!status) return null;
+  const common: React.CSSProperties = { flexShrink: 0, marginLeft: 10 };
+  if (status === 'trying') return <Loader2 className="animate-spin" size={14} color="var(--accent, #a78bfa)" style={common} aria-label="Trying" />;
+  if (status === 'ok') return <Check size={15} color="#34d399" strokeWidth={3} style={common} aria-label="Working" />;
+  if (status === 'failed') return <XIcon size={15} color="#f87171" strokeWidth={3} style={common} aria-label="Unavailable" />;
+  return <Minus size={14} color="rgba(255,255,255,0.35)" style={common} aria-label="Queued" />;
+}
 
 export function Player() {
   const { id, type } = useParams<{ id: string; type?: string }>();
@@ -85,8 +105,8 @@ export function Player() {
   // Read saved history item as fallback for any missing parameters
   const historyItem = useMemo(() => {
     if (!id) return undefined;
-    return useHistoryStore.getState().getHistoryItem(id);
-  }, [id, season, episode]);
+    return useHistoryStore.getState().getHistoryItem(id, locationState?.title);
+  }, [id, season, episode, locationState?.title]);
 
   const epKey = mediaType === 'tv' ? `s${season}e${episode}` : '';
 
@@ -354,6 +374,34 @@ export function Player() {
   const isAutoFailoverRef = useRef<boolean>(true);
   const loadStreamLockRef = useRef<boolean>(false);
   const [allServersFailed, setAllServersFailed] = useState(false);
+  // Parallel server search: per-server status + progress, and run/caching bookkeeping.
+  const [serverStatus, setServerStatus] = useState<Record<string, ServerStatus>>({});
+  const [raceProgress, setRaceProgress] = useState<{ done: number; total: number } | null>(null);
+  const raceIdRef = useRef(0);                    // bumps to invalidate stale/cancelled races
+  const raceRunningRef = useRef(false);
+  const resultCacheRef = useRef<Map<string, any>>(new Map());   // providerId -> extracted result
+  const appliedProviderRef = useRef<string | null>(null);       // provider whose stream is applied
+  // Synchronous mirror of serverStatus so async race/failover code reads current values.
+  const serverStatusRef = useRef<Record<string, ServerStatus>>({});
+  const writeStatuses = useCallback((next: Record<string, ServerStatus>) => {
+    serverStatusRef.current = next;
+    setServerStatus(next);
+  }, []);
+  const setStatus = useCallback((pid: string, st: ServerStatus) => {
+    if (serverStatusRef.current[pid] === st) return;
+    serverStatusRef.current = { ...serverStatusRef.current, [pid]: st };
+    setServerStatus(serverStatusRef.current);
+  }, []);
+  // Playback failover: servers whose stream played badly (each is tried at most once per title).
+  const playbackFailedRef = useRef<Set<string>>(new Set());
+  const waitingFailoverRef = useRef(false);
+  const advanceFailoverRef = useRef<() => void>(() => {});
+  const cancelRace = useCallback(() => {
+    raceIdRef.current++;
+    raceRunningRef.current = false;
+    setRaceProgress(null);
+  }, []);
+  useEffect(() => () => { raceIdRef.current++; }, []);
 
   // Reset iframe fallback on title, episode, or provider changes
   useEffect(() => {
@@ -365,6 +413,15 @@ export function Player() {
     triedProvidersRef.current.clear();
     setAllServersFailed(false);
     isAutoFailoverRef.current = true;
+    // New title/episode: drop any in-flight race, cached results and server statuses
+    raceIdRef.current++;
+    raceRunningRef.current = false;
+    resultCacheRef.current.clear();
+    appliedProviderRef.current = null;
+    playbackFailedRef.current.clear();
+    waitingFailoverRef.current = false;
+    writeStatuses({});
+    setRaceProgress(null);
     
     // Only default to first provider if no specific server was requested in URL/state AND current selection is invalid
     const requestedServer = resumeProviderId || resumeProvider;
@@ -396,17 +453,210 @@ export function Player() {
 
   const handleRetryAllServers = useCallback(() => {
     triedProvidersRef.current.clear();
+    cancelRace();
+    resultCacheRef.current.clear();
+    appliedProviderRef.current = null;
+    playbackFailedRef.current.clear();
+    waitingFailoverRef.current = false;
+    writeStatuses({});
     setAllServersFailed(false);
     isAutoFailoverRef.current = true;
     if (providers.length > 0) {
       selectProvider(providers[0].id);
     }
-  }, [providers, selectProvider]);
+  }, [providers, selectProvider, cancelRace, writeStatuses]);
+
+  // Applies an extraction result to the player state (shared by the single-server and
+  // parallel-race paths). Recreated each render; reached via applyResultRef.
+  const applyStreamResult = (res: any, fromProviderId: string) => {
+    setStreamUrls(res.streamUrls);
+    const extractedLangs = res.languages || [];
+    setLanguages(extractedLangs);
+
+    // Priority for language selection:
+    // 1. User's active/resumed language (matched case-insensitively in extracted languages)
+    // 2. Extractor's reported default selectedLanguage
+    // 3. First available extracted language
+    const preferredLang =
+      selectedLanguageRef.current ||
+      resumeLanguage ||
+      (id ? useHistoryStore.getState().getHistoryItem(id, locationState?.title)?.selectedLanguage : undefined);
+
+    let chosenLang = '';
+    if (preferredLang && extractedLangs.length > 0) {
+      const prefLower = String(preferredLang).trim().toLowerCase();
+      const match = extractedLangs.find(
+        (l: any) => l && l.language && String(l.language).trim().toLowerCase() === prefLower
+      );
+      if (match) {
+        chosenLang = match.language;
+      }
+    }
+
+    if (!chosenLang) {
+      chosenLang = (preferredLang ? String(preferredLang) : '') || res.selectedLanguage || extractedLangs[0]?.language || '';
+    }
+
+    setSelectedLanguage(chosenLang);
+    if (chosenLang) {
+      selectedLanguageRef.current = chosenLang;
+      if (id) {
+        useHistoryStore.getState().updateItem(String(id), { selectedLanguage: chosenLang });
+      }
+    }
+
+    setSubtitles(res.subtitles || []);
+    appliedProviderRef.current = fromProviderId;
+    setIsExtracting(false);
+    setExtractError(null);
+  };
+  const applyResultRef = useRef(applyStreamResult);
+  applyResultRef.current = applyStreamResult;
+
+  // Builds the extraction request for one provider (same params the single-server path uses).
+  const extractFor = (p: any) => {
+    const template = mediaType === 'tv' ? (p.tvUrl || p.movieUrl) : p.movieUrl;
+    const isImdb = typeof id === 'string' && id.startsWith('tt');
+    const effectiveTmdbId = isImdb ? 0 : (Number(id) || 0);
+    const passedImdbId = locationState?.imdbId || searchParams.get('imdbId') || (isImdb ? id : undefined);
+    const embedUrl = buildEmbedUrl(template, { tmdbId: effectiveTmdbId, imdbId: passedImdbId, season, episode });
+    return fetchProviderStream({
+      providerId: p.id,
+      tmdbId: effectiveTmdbId,
+      type: mediaType,
+      season,
+      episode,
+      embedUrl,
+      imdbId: passedImdbId,
+    });
+  };
+  const extractForRef = useRef(extractFor);
+  extractForRef.current = extractFor;
+  const selectedIdRef = useRef<string | undefined>(undefined);
+  selectedIdRef.current = provider?.id;
+
+  /**
+   * Parallel server search: extract from up to PARALLEL_SERVER_LIMIT servers at once (queue
+   * kept in provider priority order; a free slot immediately starts the next server) and play
+   * the FIRST one that returns a stream. Slow/dead servers no longer hold up working ones.
+   * `preferredId` (the selected / resume server) goes first, with a short head start when the
+   * user explicitly asked for it so its normal behaviour is preserved.
+   */
+  const startServerRace = useCallback((preferredId?: string) => {
+    if (raceRunningRef.current) return;
+    const list = providers.filter(p => p.enabled && p.id !== 'vidking');
+    if (list.length === 0) {
+      setAllServersFailed(true);
+      setIsExtracting(false);
+      return;
+    }
+    const runId = ++raceIdRef.current;
+    const ordered = preferredId
+      ? [...list.filter(p => p.id === preferredId), ...list.filter(p => p.id !== preferredId)]
+      : list;
+    const total = ordered.length;
+    const stale = () => raceIdRef.current !== runId;
+    const headStart = !!(resumeProviderId || resumeProvider) && ordered[0]?.id === preferredId;
+
+    raceRunningRef.current = true;
+    setStreamUrls([]);
+    setLanguages([]);
+    setSubtitles([]);
+    setIsExtracting(true);
+    setExtractError(null);
+    const init: Record<string, ServerStatus> = {};
+    ordered.forEach(p => { init[p.id] = 'queued'; });
+    writeStatuses(init);
+    setRaceProgress({ done: 0, total });
+
+    let done = 0;
+    let won = false;
+    let next = 0;
+    let resolvePreferred: () => void = () => {};
+    const preferredSettled = new Promise<void>(r => { resolvePreferred = r; });
+    const headGate = headStart
+      ? Promise.race([preferredSettled, new Promise<void>(r => setTimeout(r, 2500))])
+      : Promise.resolve();
+
+    const runOne = async (p: any, isFirst: boolean) => {
+      setStatus(p.id, 'trying');
+      let res: any;
+      try {
+        res = await extractForRef.current(p);
+      } catch (e: any) {
+        res = { success: false, error: e?.message || 'Stream extraction error' };
+      }
+      if (isFirst) resolvePreferred();
+      if (stale()) return;
+      done++;
+      const found = !!(res && res.success && res.streamUrls && res.streamUrls.length > 0);
+      setStatus(p.id, found ? 'ok' : 'failed');
+      if (found && won) resultCacheRef.current.set(p.id, res);
+      if (won) advanceFailoverRef.current();   // wakes a playback failover waiting on this server
+      if (found && !won) {
+        won = true;
+        raceRunningRef.current = false;
+        setRaceProgress(null);
+        resultCacheRef.current.set(p.id, res);
+        console.info(`[ParallelSearch] ${p.name} responded first (${done}/${total})`);
+        if (selectedIdRef.current === p.id) {
+          applyResultRef.current(res, p.id);
+        } else {
+          // loadStream consumes the cached result for the newly selected server.
+          selectProvider(p.id);
+        }
+        return;
+      }
+      if (found) {
+        resultCacheRef.current.set(p.id, res); // also works: instant switch later
+        return;
+      }
+      console.warn(`[ParallelSearch] ${p.name} failed:`, res?.error);
+      if (!won) {
+        setRaceProgress({ done, total });
+        if (done >= total) {
+          raceRunningRef.current = false;
+          setRaceProgress(null);
+          console.warn('[ParallelSearch] All servers exhausted');
+          setAllServersFailed(true);
+          setIsExtracting(false);
+          setExtractError(null);
+        }
+      }
+    };
+
+    const worker = async () => {
+      while (!won && !stale()) {
+        const idx = next++;
+        if (idx >= total) return;
+        if (idx > 0) await headGate;
+        if (won || stale()) return;
+        await runOne(ordered[idx], idx === 0);
+      }
+    };
+    Array.from({ length: Math.min(PARALLEL_SERVER_LIMIT, total) }, () => worker());
+  }, [providers, resumeProviderId, resumeProvider, selectProvider, setStatus, writeStatuses]);
 
   const loadStream = useCallback(async () => {
     if (!id || !provider) return;
     // Prevent re-entrant calls during rapid failover cycling
     if (loadStreamLockRef.current) return;
+
+    // Auto-failover mode: search servers in parallel instead of one after another.
+    // (Watch-party guests follow the host's server, so they keep the sequential path.)
+    const isWpGuest = wpStoreRef.current.roomId !== null && !wpStoreRef.current.isHost;
+    if (isAutoFailoverRef.current && !isWpGuest) {
+      const cached = resultCacheRef.current.get(provider.id);
+      if (cached) {
+        if (appliedProviderRef.current !== provider.id) {
+          applyResultRef.current(cached, provider.id);
+        }
+        return;
+      }
+      if (!raceRunningRef.current) startServerRace(provider.id === 'vidking' ? undefined : provider.id);
+      return;
+    }
+
     loadStreamLockRef.current = true;
 
     try {
@@ -415,6 +665,7 @@ export function Player() {
       setSubtitles([]);
       setIsExtracting(true);
       setExtractError(null);
+      setStatus(provider.id, 'trying');
 
       if (provider.id === 'vidking') {
         if (isAutoFailoverRef.current) {
@@ -443,46 +694,11 @@ export function Player() {
       });
 
       if (res.success && res.streamUrls && res.streamUrls.length > 0) {
-        setStreamUrls(res.streamUrls);
-        const extractedLangs = res.languages || [];
-        setLanguages(extractedLangs);
-
-        // Priority for language selection:
-        // 1. User's active/resumed language (matched case-insensitively in extracted languages)
-        // 2. Extractor's reported default selectedLanguage
-        // 3. First available extracted language
-        const preferredLang =
-          selectedLanguageRef.current ||
-          resumeLanguage ||
-          (id ? useHistoryStore.getState().getHistoryItem(id)?.selectedLanguage : undefined);
-
-        let chosenLang = '';
-        if (preferredLang && extractedLangs.length > 0) {
-          const prefLower = String(preferredLang).trim().toLowerCase();
-          const match = extractedLangs.find(
-            (l: any) => l && l.language && String(l.language).trim().toLowerCase() === prefLower
-          );
-          if (match) {
-            chosenLang = match.language;
-          }
-        }
-
-        if (!chosenLang) {
-          chosenLang = (preferredLang ? String(preferredLang) : '') || res.selectedLanguage || extractedLangs[0]?.language || '';
-        }
-
-        setSelectedLanguage(chosenLang);
-        if (chosenLang) {
-          selectedLanguageRef.current = chosenLang;
-          if (id) {
-            useHistoryStore.getState().updateItem(String(id), { selectedLanguage: chosenLang });
-          }
-        }
-
-        setSubtitles(res.subtitles || []);
-        setIsExtracting(false);
+        setStatus(provider.id, 'ok');
+        applyResultRef.current(res, provider.id);
       } else {
         console.warn(`[Player] Extraction failed for ${provider.name}:`, res.error);
+        setStatus(provider.id, 'failed');
         if (isAutoFailoverRef.current) {
           tryNextProvider();
         } else {
@@ -492,6 +708,7 @@ export function Player() {
       }
     } catch (e: any) {
       console.warn(`[Player] Extraction error for ${provider.name}:`, e);
+      setStatus(provider.id, 'failed');
       if (isAutoFailoverRef.current) {
         tryNextProvider();
       } else {
@@ -501,7 +718,7 @@ export function Player() {
     } finally {
       loadStreamLockRef.current = false;
     }
-  }, [id, mediaType, season, episode, provider, tryNextProvider]);
+  }, [id, mediaType, season, episode, provider, tryNextProvider, startServerRace, setStatus]);
 
   // In offline mode: serve the local file directly + load subtitle from local path
   useEffect(() => {
@@ -547,6 +764,9 @@ export function Player() {
   const wpStore = useWatchPartyStore();
   const isWPActive = wpStore.roomId !== null;
   const wpStoreRef = useRef(wpStore);
+  const lastHostSyncRef = useRef(0);
+  // Party media id: TMDB number, or the IMDb string as-is (Number('tt123') would be NaN)
+  const partyMediaId: number | string = typeof id === 'string' && id.startsWith('tt') ? id : Number(id);
   wpStoreRef.current = wpStore;
 
   // Host: push playback state to the room on mount and every 2s
@@ -554,7 +774,7 @@ export function Player() {
     if (!isWPActive || !wpStore.isHost) return;
 
     wpStore.updateRoomState({
-      tmdbId: Number(id),
+      tmdbId: partyMediaId,
       mediaType,
       season,
       episode,
@@ -577,7 +797,7 @@ export function Player() {
     if (!wpStore.tmdbId) return;
 
     // Media change (host switched to another movie/series)
-    if (wpStore.tmdbId !== Number(id) || (wpStore.mediaType && wpStore.mediaType !== mediaType)) {
+    if (String(wpStore.tmdbId) !== String(id) || (wpStore.mediaType && wpStore.mediaType !== mediaType)) {
       const targetType = wpStore.mediaType || 'movie';
       const targetId = wpStore.tmdbId;
       const targetSeason = wpStore.season || 1;
@@ -652,6 +872,21 @@ export function Player() {
     });
   }, [id, mediaType]);
 
+
+  // ─── Watch party: quality sync (host → guests) ────────────────────────
+  const preferredQuality = usePlayerPreferencesStore(s => s.preferredQuality);
+  useEffect(() => {
+    if (isWPActive && wpStoreRef.current.isHost && wpStoreRef.current.quality !== preferredQuality) {
+      wpStoreRef.current.updateRoomState({ quality: preferredQuality });
+    }
+  }, [isWPActive, preferredQuality]);
+  useEffect(() => {
+    if (!isWPActive || wpStore.isHost || wpStore.quality == null) return;
+    const q = wpStore.quality === 'auto' ? 'auto' : Number(wpStore.quality);
+    if (q !== usePlayerPreferencesStore.getState().preferredQuality) {
+      usePlayerPreferencesStore.getState().setPreferredQuality(q as any);
+    }
+  }, [isWPActive, wpStore.isHost, wpStore.quality]);
 
   // ─── Watch history (localStorage only) ─────────────────────────────────
   // Save progress + selected server every 5s and on unmount so the History
@@ -904,11 +1139,84 @@ export function Player() {
     }
   }, [isWPActive]);
 
-  const handleAllMirrorsFailed = useCallback(() => {
-    if (isAutoFailoverRef.current) {
-      tryNextProvider();
+  /**
+   * Playback failover. The active server extracted fine but its stream hosts are dead (all
+   * mirrors failed). Instead of a fresh sequential search, switch to the next server whose
+   * parallel-race result is already cached (priority order, no new extraction); if none is
+   * cached yet but others are still queued/trying, wait for them (queued ones are started);
+   * only when no candidate remains fall through to the "all servers failed" UI.
+   * Each server is used at most once per title/episode/retry, and a server the user picked
+   * manually is never auto-switched away from.
+   */
+  const advanceFailover = () => {
+    if (!waitingFailoverRef.current) return;
+    const order = providers.filter(p => p.enabled && p.id !== 'vidking');
+    const usable = (id: string) => !playbackFailedRef.current.has(id);
+    const cand = order.find(p => usable(p.id) && resultCacheRef.current.has(p.id));
+    if (cand) {
+      waitingFailoverRef.current = false;
+      console.info(`[PlaybackFailover] Switching to ${cand.name} (cached result)`);
+      setIsExtracting(false);
+      selectProvider(cand.id);       // loadStream applies the cached result — no new extraction
+      return;
     }
-  }, [tryNextProvider]);
+    const st = serverStatusRef.current;
+    const pending = order.some(p => usable(p.id) && (st[p.id] === 'queued' || st[p.id] === 'trying'));
+    if (pending) {
+      setIsExtracting(true);
+      setRaceProgress({ done: order.filter(p => st[p.id] === 'ok' || st[p.id] === 'failed').length, total: order.length });
+      startQueuedServers();
+      return;
+    }
+    waitingFailoverRef.current = false;
+    console.warn('[PlaybackFailover] No working server left');
+    setRaceProgress(null);
+    setAllServersFailed(true);
+    setIsExtracting(false);
+    setExtractError(null);
+  };
+  advanceFailoverRef.current = advanceFailover;
+
+  // Starts extraction for servers still 'queued' (the first race stops launching once it has a
+  // winner), up to the same concurrency cap; each completion wakes advanceFailover().
+  const startQueuedServers = () => {
+    const runId = raceIdRef.current;
+    const stale = () => raceIdRef.current !== runId;
+    const pump = () => {
+      if (stale()) return;
+      const order = providers.filter(p => p.enabled && p.id !== 'vidking');
+      let trying = order.filter(p => serverStatusRef.current[p.id] === 'trying').length;
+      for (const p of order) {
+        if (trying >= PARALLEL_SERVER_LIMIT) break;
+        if (serverStatusRef.current[p.id] !== 'queued') continue;
+        trying++;
+        setStatus(p.id, 'trying');
+        (async () => {
+          let res: any;
+          try { res = await extractForRef.current(p); } catch (e: any) { res = { success: false, error: e?.message }; }
+          if (stale()) return;
+          const found = !!(res && res.success && res.streamUrls && res.streamUrls.length > 0);
+          setStatus(p.id, found ? 'ok' : 'failed');
+          if (found) resultCacheRef.current.set(p.id, res);
+          advanceFailoverRef.current();
+          pump();
+        })();
+      }
+    };
+    pump();
+  };
+
+  const handleAllMirrorsFailed = useCallback(() => {
+    if (!isAutoFailoverRef.current) return;        // user chose this server: stay on it
+    const isWpGuest = wpStoreRef.current.roomId !== null && !wpStoreRef.current.isHost;
+    if (isWpGuest) { tryNextProvider(); return; }  // guests keep the sequential behaviour
+    const failedId = selectedIdRef.current;
+    if (!failedId || playbackFailedRef.current.has(failedId)) return;   // never loop / double-fire
+    playbackFailedRef.current.add(failedId);
+    setStatus(failedId, 'failed');
+    waitingFailoverRef.current = true;
+    advanceFailoverRef.current();
+  }, [tryNextProvider, setStatus]);
 
   // Close header menus (season, episode, provider) on Escape key
   useEffect(() => {
@@ -949,7 +1257,7 @@ export function Player() {
       {mediaType === 'tv' && (
         <div style={{ position: 'relative' }}>
           <button className="player-glass-btn" style={PILL} onClick={() => { setShowSeasons(v => !v); setShowEpisodes(false); setShowProviders(false); }}>
-            <Tv2 size={16} /> Season {season} <ChevronDown size={14} />
+            <Tv2 size={16} />{!IS_TV && <> Season {season} <ChevronDown size={14} /></>}
           </button>
           <AnimatePresence>
             {showSeasons && (
@@ -993,7 +1301,7 @@ export function Player() {
       {mediaType === 'tv' && (
         <div style={{ position: 'relative' }}>
           <button className="player-glass-btn" style={PILL} onClick={() => { setShowEpisodes(v => !v); setShowSeasons(false); setShowProviders(false); }}>
-            Episode {episode} <ChevronDown size={14} />
+            {IS_TV ? <ListVideo size={16} /> : <>Episode {episode} <ChevronDown size={14} /></>}
           </button>
           <AnimatePresence>
             {showEpisodes && (
@@ -1053,11 +1361,11 @@ export function Player() {
             }}
             onClick={async () => {
               await wpStore.createRoom({
-                tmdbId: Number(id), mediaType, season, episode, server: selectedProviderId, timestamp: progressRef.current
+                tmdbId: partyMediaId, mediaType, season, episode, server: selectedProviderId, timestamp: progressRef.current
               });
             }}
           >
-            <Users size={16} /> Create Room
+            <Users size={16} />{!IS_TV && ' Create Room'}
           </button>
         )}
       </div>
@@ -1066,7 +1374,7 @@ export function Player() {
       {!isOfflineMode && (
         <div style={{ position: 'relative' }}>
           <button className="player-glass-btn" style={PILL} onClick={() => { setShowProviders(v => !v); setShowSeasons(false); setShowEpisodes(false); }}>
-            <Server size={16} /> Server: {safeProvider.name}
+            <Server size={16} />{!IS_TV && <> Server: {safeProvider.name}</>}
           </button>
           <AnimatePresence>
             {showProviders && (
@@ -1084,6 +1392,7 @@ export function Player() {
                     onClick={() => {
                       userManuallySelectedRef.current = true;
                       isAutoFailoverRef.current = false;
+                      cancelRace();
                       triedProvidersRef.current.clear();
                       setAllServersFailed(false);
                       selectProvider(p.id);
@@ -1093,7 +1402,8 @@ export function Player() {
                       }
                     }}
                   >
-                    {p.name}
+                    <span>{p.name}</span>
+                    <ServerStatusIcon status={serverStatus[p.id]} />
                   </button>
                 ))}
               </motion.div>
@@ -1139,6 +1449,9 @@ export function Player() {
           pointerEvents: isCustomPlayerActive ? 'none' : 'auto',
         }}
       />
+
+      {/* Voice / video chat for watch party rooms */}
+      <CallPanel />
 
       {/* ── Top bar (rendered for iFrames or during extraction) ── */}
       {!isCustomPlayerActive && (
@@ -1221,6 +1534,7 @@ export function Player() {
                 >
                   <RefreshCw size={15} /> Retry All Servers
                 </button>
+                {!(window as any).electronAPI?.isTV && (
                 <button
                   onClick={() => {
                     const q = encodeURIComponent(`${movieTitle} full movie`);
@@ -1242,9 +1556,9 @@ export function Player() {
                 >
                   Search on YouTube
                 </button>
+                )}
                 <button
                   onClick={handleBack}
-                {!(window as any).electronAPI?.isTV && (
                   style={{
                     display: 'flex',
                     alignItems: 'center',
@@ -1266,7 +1580,6 @@ export function Player() {
               {/* Quick switch to a specific provider manually if desired */}
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'center', maxWidth: 480, marginTop: 14 }}>
                 {providers
-                )}
                   .filter((p) => p.enabled && p.id !== 'vidking')
                   .map((p) => (
                     <button
@@ -1274,6 +1587,7 @@ export function Player() {
                       onClick={() => {
                         userManuallySelectedRef.current = true;
                         isAutoFailoverRef.current = false;
+                        cancelRace();
                         triedProvidersRef.current.clear();
                         setAllServersFailed(false);
                         selectProvider(p.id);
@@ -1293,6 +1607,7 @@ export function Player() {
                       }}
                     >
                       Try {p.name} manually
+                      <ServerStatusIcon status={serverStatus[p.id]} />
                     </button>
                   ))}
               </div>
@@ -1312,9 +1627,11 @@ export function Player() {
             >
               <Loader2 className="animate-spin" size={44} color="var(--accent, #8b5cf6)" />
               <span style={{ color: 'rgba(255,255,255,0.7)', fontSize: 14, fontWeight: 500 }}>
-                {isAutoFailoverRef.current && triedProvidersRef.current.size > 0
-                  ? `Checking server ${triedProvidersRef.current.size + 1} (${provider.name})…`
-                  : `Extracting stream from ${provider.name}…`}
+                {raceProgress
+                  ? `Searching servers… (${raceProgress.done}/${raceProgress.total} checked)`
+                  : isAutoFailoverRef.current && triedProvidersRef.current.size > 0
+                    ? `Checking server ${triedProvidersRef.current.size + 1} (${provider.name})…`
+                    : `Extracting stream from ${provider.name}…`}
               </span>
             </div>
           ) : streamUrls.length > 0 ? (
@@ -1376,9 +1693,13 @@ export function Player() {
                   }
                 }
 
-                if (isWPActive && wpStore.isHost) {
-                  if (!wpStore.isPlaying || Math.abs(wpStore.timestamp - cur) > 5) {
-                    wpStore.updateRoomState({ timestamp: cur, isPlaying: true });
+                // Host heartbeat: keep guests' clocks aligned while playing. Never touches
+                // isPlaying here — a trailing timeupdate after pause must not un-pause guests.
+                if (isWPActive && wpStoreRef.current.isHost && wpStoreRef.current.isPlaying) {
+                  const now = Date.now();
+                  if (now - lastHostSyncRef.current >= 2000) {
+                    lastHostSyncRef.current = now;
+                    wpStoreRef.current.updateRoomState({ timestamp: cur });
                   }
                 }
               }}
@@ -1492,6 +1813,7 @@ export function Player() {
                       onClick={() => {
                         userManuallySelectedRef.current = true;
                         isAutoFailoverRef.current = false;
+                        cancelRace();
                         triedProvidersRef.current.clear();
                         setAllServersFailed(false);
                         selectProvider(p.id);
@@ -1511,6 +1833,7 @@ export function Player() {
                       }}
                     >
                       Switch to {p.name}
+                      <ServerStatusIcon status={serverStatus[p.id]} />
                     </button>
                   ))}
               </div>
