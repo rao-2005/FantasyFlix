@@ -28,6 +28,9 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { fetchSubtitleContent } from '../../api/streamApi';
 import { usePlayerPreferencesStore } from '../../store/playerPreferencesStore';
 
+// Android TV shell: top-bar buttons show only their icon (the labels are too wide for a TV).
+const IS_TV = typeof window !== 'undefined' && !!(window as any).electronAPI?.isTV;
+
 export interface SubtitleCue {
   start: number;
   end: number;
@@ -2034,7 +2037,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                     className="player-glass-btn"
                   >
                     <ArrowLeft size={16} />
-                    <span>Back</span>
+                    {!IS_TV && <span>Back</span>}
                   </button>
                 )}
                 <div style={{ color: '#fff', fontSize: 16, fontWeight: 600, textShadow: '0 2px 4px rgba(0,0,0,0.7)' }}>
@@ -2059,7 +2062,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                         borderColor: showServerMenu ? 'rgba(139,92,246,0.45)' : undefined,
                       }}
                     >
-                      <Layers size={14} /> Mirror {currentStreamIndex + 1}
+                      <Layers size={14} />{!IS_TV && <> Mirror {currentStreamIndex + 1}</>}
                     </button>
 
                     <AnimatePresence>
@@ -2117,7 +2120,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                         borderColor: showLanguageMenu ? 'rgba(139,92,246,0.45)' : undefined,
                       }}
                     >
-                      <Globe size={14} /> {currentLanguage || (availableLanguages[0] ?? 'English')}
+                      <Globe size={14} />{!IS_TV && <> {currentLanguage || (availableLanguages[0] ?? 'English')}</>}
                     </button>
 
                     <AnimatePresence>

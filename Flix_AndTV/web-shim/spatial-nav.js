@@ -63,6 +63,7 @@
   (document.head || document.documentElement).appendChild(style);
 
   var current = null;
+  var currentFp = null;           // fingerprint of `current`, to re-find it after a re-render
   var autoFocused = false;        // true while focus was assigned by us, not by a key press
   var lastContent = null;         // last focused element outside the sidebar rail
   var lastByRoute = Object.create(null); // route -> fingerprint of last focused element
@@ -127,7 +128,10 @@
   function pick(dir) {
     var list = candidates();
     if (!list.length) return null;
-    if (!current || !isVisible(current)) return nearestToViewportCenter(list);
+    if (!current || !isVisible(current)) {
+      var contentOnly = list.filter(function (el) { return !inRail(el); });
+      return nearestToViewportCenter(contentOnly.length ? contentOnly : list);
+    }
 
     // Right from the sidebar → jump back to where the user was in the content.
     if (dir === 'right' && inRail(current) && lastContent && lastContent !== current &&
@@ -148,6 +152,25 @@
         (dir === 'left' && dx < -4) || (dir === 'right' && dx > 4) ||
         (dir === 'up' && dy < -4) || (dir === 'down' && dy > 4);
       if (!inDir) continue;
+
+      // Up/Down never hop between the sidebar and the page: only Left (into the rail)
+      // and Right (back out) cross that boundary. Without this, the nearest item
+      // "above"/"below" the content was often a sidebar icon.
+      if ((dir === 'up' || dir === 'down') && inRail(el) !== inRail(current)) continue;
+
+      // A card and its inner image/label are one target: nested elements at (almost) the
+      // same spot made focus "move" without going anywhere.
+      if ((el.contains(current) || current.contains(el)) && Math.hypot(dx, dy) < 40) continue;
+
+      // Strictly beyond the current element along the travel axis (not merely offset):
+      // a neighbour in the same row is Left/Right, never Up/Down, and vice versa.
+      // (A wrapper and the button inside it overlap by nature; those may reach each other.)
+      if (!el.contains(current) && !current.contains(el)) {
+        if (dir === 'up'    && r.bottom > cr.top + 12) continue;
+        if (dir === 'down'  && r.top    < cr.bottom - 12) continue;
+        if (dir === 'left'  && r.right  > cr.left + 12) continue;
+        if (dir === 'right' && r.left   < cr.right - 12) continue;
+      }
 
       // Primary axis distance + heavy penalty for cross-axis drift.
       var primary = (dir === 'left' || dir === 'right') ? Math.abs(dx) : Math.abs(dy);
@@ -221,6 +244,84 @@
   function showIme() { try { if (window.FlixTV && window.FlixTV.showKeyboard) window.FlixTV.showKeyboard(); } catch (e) {} }
   function hideIme() { try { if (window.FlixTV && window.FlixTV.hideKeyboard) window.FlixTV.hideKeyboard(); } catch (e) {} }
 
+  // ── On-screen keyboard policy ────────────────────────────────────────────────
+  // Moving the D-pad focus over a text box must NOT pop the keyboard (it grabbed the D-pad
+  // and sent focus to keys). Text boxes start as inputmode="none"; pressing OK opens the
+  // keyboard; Enter/Done, Back, Escape or moving away close it and return D-pad control.
+  var imeInput = null;
+  var pendingOpen = null;            // text box waiting for the OK key to be released
+  var imeOpenedAt = 0;               // one OK press yields keyCode 23 then 13: ignore the echo
+  var NON_TEXT = /^(checkbox|radio|range|button|submit|reset|file|color|image|hidden)$/;
+
+  function guardInputs() {
+    var list = document.querySelectorAll('input,textarea');
+    for (var i = 0; i < list.length; i++) {
+      var el = list[i];
+      if (el.__flixGuard || el === imeInput) continue;
+      var t = (el.getAttribute('type') || 'text').toLowerCase();
+      if (NON_TEXT.test(t)) continue;
+      el.__flixGuard = true;
+      el.__flixMode = el.getAttribute('inputmode');
+      el.setAttribute('inputmode', 'none');
+    }
+  }
+
+  function openIme(el) {
+    imeInput = el;
+    imeOpenedAt = Date.now();
+    // Always cycle focus so the WebView creates a fresh input connection for this box
+    // (a box that is already focused would otherwise never ask for the keyboard).
+    try { el.blur(); } catch (e) {}
+    if (el.__flixGuard) {
+      if (el.__flixMode) el.setAttribute('inputmode', el.__flixMode); else el.removeAttribute('inputmode');
+    }
+    el.focus();
+    try { var n = el.value ? el.value.length : 0; el.setSelectionRange(n, n); } catch (e) {}
+    // The engine raises the keyboard itself when a text box gets real focus (inputmode restored).
+    // Only ask natively if, a moment later, it did not.
+    setTimeout(function () { if (imeInput === el && document.activeElement === el && !window.__flixImeUp) showIme(); }, 450);
+  }
+
+  function closeIme() {
+    var el = imeInput;
+    imeInput = null;
+    if (el) {
+      if (el.__flixGuard) el.setAttribute('inputmode', 'none');
+      try { if (document.activeElement === el) el.blur(); } catch (e) {}
+    }
+    hideIme();
+  }
+  // Pages auto-focus their text box on mount (search); that would pop the keyboard before
+  // our guard runs. Catch every focus synchronously and suppress the keyboard unless the
+  // user explicitly pressed OK on that box.
+  document.addEventListener('focusin', function (e) {
+    var t = e.target;
+    if (!isTextField(t) || t === imeInput) return;
+    guardInputs();
+    try { t.blur(); } catch (er) {}        // auto-focused on mount: keep the ring, drop real focus
+    hideIme();
+  }, true);
+  if (window.MutationObserver) {
+    new MutationObserver(function () { guardInputs(); }).observe(document.documentElement, { childList: true, subtree: true });
+  }
+  window.addEventListener('keyup', function (e) {
+    if ((e.keyCode === 13 || e.keyCode === 23) && pendingOpen) {
+      var el = pendingOpen; pendingOpen = null;
+      setTimeout(function () { openIme(el); }, 30);
+    }
+  }, true);
+  // Called by the native host when the system keyboard is dismissed (e.g. Back key).
+  window.__flixImeHidden = function () { window.__flixImeUp = false; if (imeInput) closeIme(); };
+  window.__flixImeShown = function () { window.__flixImeUp = true; };
+  document.addEventListener('focusout', function (e) {
+    var t = e.target;
+    if (t && t === imeInput) setTimeout(function () {
+      // The whole page loses focus while the keyboard window is up: that is not "moved away".
+      if (document.activeElement === t || !document.hasFocus()) return;
+      closeIme();
+    }, 0);
+  }, true);
+
   function clearFocus() {
     if (current) current.classList.remove('flix-tv-focus', 'flix-tv-pop');
     current = null;
@@ -233,14 +334,21 @@
     var prev = current;
     if (prev && prev !== el) {
       prev.classList.remove('flix-tv-focus', 'flix-tv-pop');
-      if (isTextField(prev) && !isTextField(el)) hideIme();
+      if (isTextField(prev) && prev !== el) closeIme();
     }
     current = el;
+    try { currentFp = fingerprint(el); } catch (e) { currentFp = null; }
     el.classList.add('flix-tv-focus');
     if (popEligible(el)) el.classList.add('flix-tv-pop');
     if (!inRail(el)) lastContent = el;
     if (keyDriven) { autoFocused = false; remember(el); }
-    try { el.focus({ preventScroll: true }); } catch (e) {}
+    // Text boxes get the ring only; real DOM focus (and the keyboard) arrives when OK is pressed.
+    // A really-focused box makes the WebView swallow the OK key before the page ever sees it.
+    if (isTextField(el) && el !== imeInput) {
+      try { if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur(); } catch (e) {}
+    } else {
+      try { el.focus({ preventScroll: true }); } catch (e) {}
+    }
     // Horizontal moves must not jolt the page vertically (and vice versa).
     var horizontal = (dir === 'left' || dir === 'right');
     var vertical = (dir === 'up' || dir === 'down');
@@ -257,7 +365,13 @@
     if (!el) return;
     // Text inputs: let the system keyboard take over instead of "clicking".
     var tag = (el.tagName || '').toLowerCase();
-    if (tag === 'input' || tag === 'textarea') { el.focus(); showIme(); return; }
+    if (tag === 'input' || tag === 'textarea') {
+      // Open on key RELEASE: opening during keydown let the native OK-up event steal focus
+      // straight back out of the box.
+      pendingOpen = el;
+      setTimeout(function () { if (pendingOpen === el) { pendingOpen = null; openIme(el); } }, 350);  // safety net
+      return;
+    }
     el.click();
   }
 
@@ -265,47 +379,83 @@
   TV.candidates = candidates;
   TV.setFocus = function (el, dir) { setFocus(el, dir || null, true); };
   TV.clearFocus = clearFocus;
+  // Debug/QA: which visible clickable elements can NOT be reached by D-pad from the start focus?
+  TV.audit = function () {
+    var list = candidates();
+    if (!list.length) return { total: 0, unreachable: [] };
+    var start = current && isVisible(current) ? current : initialFocus();
+    var saved = current, seen = new Set([start]), queue = [start];
+    while (queue.length) {
+      var node = queue.shift();
+      current = node;
+      ['up', 'down', 'left', 'right'].forEach(function (d) {
+        var n = pick(d);
+        if (n && !seen.has(n)) { seen.add(n); queue.push(n); }
+      });
+    }
+    current = saved;
+    var lost = list.filter(function (el) { return !seen.has(el); }).map(function (el) {
+      var r = rectOf(el);
+      return ((el.innerText || el.getAttribute('aria-label') || el.getAttribute('title') || el.tagName) + '').replace(/\s+/g, ' ').trim().slice(0, 28) + ' @' + Math.round(r.left) + ',' + Math.round(r.top);
+    });
+    return { total: list.length, reachable: seen.size, unreachable: lost };
+  };
   TV.current = function () { return current; };
 
-  // Nearest scrollable ancestor (for revealing off-screen content on TV).
+  // Nearest ancestor that can really scroll in `dir` (has overflow AND room left to move).
+  // Horizontal card rows also report overflow-y:auto with a few px of slack; skipping those
+  // lets Up/Down reach the page scroller instead of stalling on the row.
   function scrollableAncestor(el, dir) {
     var vertical = (dir === 'up' || dir === 'down');
     var node = el;
     while (node && node !== document.body && node !== document.documentElement) {
       var cs = getComputedStyle(node);
-      var oy = cs.overflowY, ox = cs.overflowX;
-      if (vertical && (oy === 'auto' || oy === 'scroll') && node.scrollHeight > node.clientHeight + 4) return node;
-      if (!vertical && (ox === 'auto' || ox === 'scroll') && node.scrollWidth > node.clientWidth + 4) return node;
+      if (vertical) {
+        var oy = cs.overflowY;
+        if ((oy === 'auto' || oy === 'scroll') && node.scrollHeight > node.clientHeight + 24) {
+          var maxY = node.scrollHeight - node.clientHeight;
+          if (dir === 'down' ? node.scrollTop < maxY - 2 : node.scrollTop > 2) return node;
+        }
+      } else {
+        var ox = cs.overflowX;
+        if ((ox === 'auto' || ox === 'scroll') && node.scrollWidth > node.clientWidth + 24) {
+          var maxX = node.scrollWidth - node.clientWidth;
+          if (dir === 'right' ? node.scrollLeft < maxX - 2 : node.scrollLeft > 2) return node;
+        }
+      }
       node = node.parentElement;
     }
     return document.scrollingElement || document.documentElement;
   }
 
-  // Scroll a container a chunk in `dir`; returns true if it actually moved.
+  // Scroll the right container a chunk in `dir`; returns that container if it can move, else null.
   function scrollChunk(dir) {
     var base = (current && isVisible(current))
       ? current
       : document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2);
     var sc = scrollableAncestor(base, dir);
-    if (!sc) return false;
-    var before, after;
+    if (!sc) return null;
     if (dir === 'up' || dir === 'down') {
-      before = sc.scrollTop;
+      var maxY = sc.scrollHeight - sc.clientHeight;
+      if (dir === 'down' ? sc.scrollTop >= maxY - 2 : sc.scrollTop <= 2) return null;
       sc.scrollBy({ top: (dir === 'down' ? 1 : -1) * window.innerHeight * 0.6, behavior: 'smooth' });
-      after = sc.scrollTop;
-      // scrollBy with smooth updates async; detect room instead
-      var room = dir === 'down'
-        ? sc.scrollTop < sc.scrollHeight - sc.clientHeight - 2
-        : sc.scrollTop > 2;
-      return room || after !== before;
     } else {
-      before = sc.scrollLeft;
+      var maxX = sc.scrollWidth - sc.clientWidth;
+      if (dir === 'right' ? sc.scrollLeft >= maxX - 2 : sc.scrollLeft <= 2) return null;
       sc.scrollBy({ left: (dir === 'right' ? 1 : -1) * window.innerWidth * 0.6, behavior: 'smooth' });
-      var roomX = dir === 'right'
-        ? sc.scrollLeft < sc.scrollWidth - sc.clientWidth - 2
-        : sc.scrollLeft > 2;
-      return roomX || sc.scrollLeft !== before;
     }
+    return sc;
+  }
+
+  // Run cb once the (smooth) scroll of `sc` has come to rest.
+  function afterScroll(sc, cb) {
+    var last = null, still = 0, t0 = Date.now();
+    (function tick() {
+      var cur = sc.scrollTop + ':' + sc.scrollLeft;
+      still = (cur === last) ? still + 1 : 0;
+      last = cur;
+      if (still >= 3 || Date.now() - t0 > 1000) cb(); else requestAnimationFrame(tick);
+    })();
   }
 
   // ── Key handling ────────────────────────────────────────────────────────────
@@ -317,12 +467,35 @@
     var inPlayer = !!(TV.inPlayer && TV.inPlayer());
     if (inPlayer && !TV.playerNav) return;
 
+    // Escape: collapse the keyboard.
+    if (e.keyCode === 27 && imeInput) { e.preventDefault(); closeIme(); return; }
+
     var dir = DIR[e.keyCode];
     if (dir) {
+      reacquire();
       // If focus is inside a text field, let Left/Right move the caret.
       var ae = document.activeElement;
       var inText = ae && isTextField(ae) && (dir === 'left' || dir === 'right');
       if (inText) return;
+
+      // Slider (volume, subtitle size...): Left/Right change the value in steps instead of
+      // moving focus away or being swallowed; Up/Down still move focus off it.
+      var slider = (current && current.tagName === 'INPUT' && current.type === 'range') ? current : null;
+      if (slider && (dir === 'left' || dir === 'right')) {
+        e.preventDefault();
+        e.stopPropagation();                      // never also seek the video
+        var min = parseFloat(slider.min || '0'), max = parseFloat(slider.max || '100');
+        var stepAttr = parseFloat(slider.step) || ((max - min) / 100);
+        var jump = Math.max(stepAttr, (max - min) / 20);        // 5% per press
+        var val = parseFloat(slider.value) + (dir === 'right' ? jump : -jump);
+        val = Math.min(max, Math.max(min, val));
+        var setV = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+        setV.call(slider, String(val));
+        slider.dispatchEvent(new Event('input', { bubbles: true }));   // React onChange
+        slider.dispatchEvent(new Event('change', { bubbles: true }));
+        if (TV.revealControls && TV.inPlayer && TV.inPlayer()) TV.revealControls();
+        return;
+      }
       var next = pick(dir);
       if (next) {
         e.preventDefault();
@@ -332,19 +505,26 @@
       }
       // No focusable neighbour in view → scroll to reveal off-screen content,
       // then re-pick once the new region is on screen.
-      if (scrollChunk(dir)) {
+      var scrolled = scrollChunk(dir);
+      if (scrolled) {
         e.preventDefault();
         if (inPlayer) e.stopPropagation();
-        setTimeout(function () {
-          var after = pick(dir) || nearestToViewportCenter(candidates());
+        afterScroll(scrolled, function () {
+          // Pick again from the (unchanged) current element now that new content is on screen.
+          // Never jump to "whatever is nearest the centre": if nothing is there, stay put.
+          var after = pick(dir);
           if (after) setFocus(after, dir, true);
-        }, 260);
+        });
         return;
       }
       if (inPlayer) { e.preventDefault(); e.stopPropagation(); }
       return;
     }
     if (e.keyCode === 13 || e.keyCode === 23) { // Enter / DPAD_CENTER
+      // Enter/Done while typing: let the page act on it (e.g. run the search), then close
+      // the keyboard. Never re-activate the box here, which would reopen the keyboard.
+      if (Date.now() - imeOpenedAt < 700) { e.preventDefault(); return; }   // echo of the OK that opened it
+      if (imeInput && isTextField(document.activeElement)) { setTimeout(closeIme, 0); return; }
       if (current) {
         e.preventDefault();
         if (inPlayer) e.stopPropagation();
@@ -404,7 +584,20 @@
     return readingOrderFirst(pool);
   }
 
+  // React re-renders (hero carousel, row refresh) replace DOM nodes: the focused element
+  // is then detached and focus would be lost or jump elsewhere. Find its equivalent.
+  function reacquire() {
+    if (!current || document.contains(current)) return;
+    var fp = currentFp;
+    clearFocus();
+    if (!fp) return;
+    var m = matchFingerprint(candidates(), fp);
+    if (m) { setFocus(m, null, false); autoFocused = false; }
+  }
+
   function ensureFocus() {
+    guardInputs();
+    reacquire();
     // Player playback mode: no ring at all.
     if (TV.inPlayer && TV.inPlayer() && !TV.playerNav) { if (current) clearFocus(); return; }
     if (Date.now() < settlingUntil) { scheduleFocus(); return; }

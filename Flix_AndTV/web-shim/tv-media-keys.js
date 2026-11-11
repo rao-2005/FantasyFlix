@@ -60,15 +60,21 @@
 
   // ── Controls mode ────────────────────────────────────────────────────────────
   var keepAlive = null;
+  var navLastKey = 0;                 // last D-pad/OK press while in controls mode
+  var NAV_IDLE_MS = 5000;             // no key for this long -> leave controls mode so they auto-hide
+  window.addEventListener('keydown', function () { if (TV.playerNav) navLastKey = Date.now(); }, true);
 
   function enterNav() {
     if (TV.playerNav) return;
     TV.playerNav = true;
+    navLastKey = Date.now();
     reveal();
     // Controls are unmounted when hidden: keep them alive while navigating.
     clearInterval(keepAlive);
     keepAlive = setInterval(function () {
       if (!TV.playerNav || !inPlayer()) { exitNav(); return; }
+      // Idle: stop holding the controls open. The player's own timer then fades them out.
+      if (Date.now() - navLastKey > NAV_IDLE_MS) { exitNav(); return; }
       reveal();
     }, 1500);
     setTimeout(function () {

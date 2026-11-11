@@ -22,6 +22,8 @@ import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.WebViewAssetLoader
 import app.fantasyflix.tv.bridge.AdBlocker
 import app.fantasyflix.tv.bridge.DownloadBridge
@@ -48,6 +50,7 @@ class MainActivity : AppCompatActivity() {
     private val adBlocker = AdBlocker
 
     // Fullscreen video (WebChromeClient custom view) state
+    private var imeWasVisible = false
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private var pendingPermissionRequest: PermissionRequest? = null
@@ -75,6 +78,22 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(0xFF000000.toInt())
         }
         setContentView(webView)
+
+        // When the system keyboard is dismissed (Back key, Done), tell the page so it can hand
+        // D-pad control back to the focus ring instead of leaving the user "inside" the keyboard.
+        ViewCompat.setOnApplyWindowInsetsListener(window.decorView) { v, insets ->
+            val visible = insets.isVisible(WindowInsetsCompat.Type.ime())
+            if (imeWasVisible && !visible) {
+                webView.post {
+                    webView.evaluateJavascript("window.__flixImeHidden && window.__flixImeHidden()", null)
+                }
+            }
+            if (!imeWasVisible && visible) {
+                webView.post { webView.evaluateJavascript("window.__flixImeShown && window.__flixImeShown()", null) }
+            }
+            imeWasVisible = visible
+            ViewCompat.onApplyWindowInsets(v, insets)
+        }
 
         configureWebView()
 
@@ -345,7 +364,11 @@ class MainActivity : AppCompatActivity() {
                 webView.requestFocus()
                 val imm = getSystemService(android.content.Context.INPUT_METHOD_SERVICE)
                     as android.view.inputmethod.InputMethodManager
-                imm.showSoftInput(webView, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+                // FORCED: IMPLICIT is ignored when a hardware keyboard/remote is attached, and the page
+                // only has an input connection a moment after the box is focused.
+                webView.postDelayed({
+                    imm.showSoftInput(webView, android.view.inputmethod.InputMethodManager.SHOW_FORCED)
+                }, 80)
             }
         }
 
