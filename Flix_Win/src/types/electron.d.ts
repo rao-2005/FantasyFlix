@@ -51,10 +51,24 @@ export interface ElectronUpdatesAPI {
   onState: (callback: (state: UpdateState) => void) => () => void;
 }
 
+export interface ElectronStreamAPI {
+  /** `runId` (optional) lets cancelRun() abort this extraction. */
+  extractStream: (params: any) => Promise<any>;
+  fetchSubtitle?: (url: string) => Promise<any>;
+  /** Abort all in-flight extraction work started with this runId. */
+  cancelRun?: (runId: string) => void;
+  /** Verify an extracted result is actually playable (see streamApi.probeStream). */
+  probe?: (res: any, timeoutMs?: number) => Promise<{ ok: boolean; reason?: string; ms: number }>;
+  /** Subtitles for a title, independent of the chosen server. */
+  subtitles?: (params: { tmdbId?: number | string; imdbId?: string; type: 'movie' | 'tv'; season?: number; episode?: number })
+    => Promise<Array<{ label: string; lang: string; url: string; fps?: number; release?: string }>>;
+}
+
 declare global {
   interface Window {
     electronAPI?: {
       updates?: ElectronUpdatesAPI;
+      stream?: ElectronStreamAPI;
       [key: string]: any;
     };
     updaterBridge?: ElectronUpdatesAPI;

@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import { LogOut, Users } from 'lucide-react';
 import { useWatchPartyStore } from '../../store/watchPartyStore';
+import { PROJECTOR_UI } from '../player/playerMotion';
 
 /**
  * Global watch-party toast. When the host closes the room, guests get a notice and, if
@@ -27,9 +28,11 @@ export function WatchPartyNotice() {
     return () => clearTimeout(t);
   }, [notification]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const hidden = PROJECTOR_UI && notification?.title === 'Watch Party Created';
+
   return (
     <AnimatePresence>
-      {notification && (
+      {notification && !hidden && (
         <motion.div
           key={notification.title + notification.message}
           initial={{ opacity: 0, y: -16 }}
@@ -39,9 +42,9 @@ export function WatchPartyNotice() {
           style={{
             position: 'fixed', top: 44, left: '50%', transform: 'translateX(-50%)', zIndex: 9999,
             display: 'flex', alignItems: 'center', gap: 12, padding: '12px 18px', borderRadius: 14,
-            background: 'rgba(20,20,28,0.92)', border: '1px solid rgba(255,255,255,0.14)',
+            background: PROJECTOR_UI ? '#14101F' : 'rgba(20,20,28,0.92)', border: PROJECTOR_UI ? '1px solid rgba(243,241,250,0.14)' : '1px solid rgba(255,255,255,0.14)',
             boxShadow: '0 12px 32px rgba(0,0,0,0.6)', color: '#fff', cursor: 'pointer', maxWidth: 420,
-            backdropFilter: 'blur(16px)',
+            ...(PROJECTOR_UI ? {} : { backdropFilter: 'blur(16px)' }),
           }}
         >
           <span style={{ color: notification.iconColor || 'var(--accent)' }}>

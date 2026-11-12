@@ -1,0 +1,161 @@
+/* Server search screen (Projector UI, desktop). Flat, no blur, transform/opacity animation only. */
+
+.ss-screen {
+  --ss-void: #07060c;
+  --ss-text: #f3f1fa;
+  --ss-muted: #8d88a3;
+  --ss-line: rgba(243, 241, 250, 0.14);
+  --ss-accent: #8b5cf7;
+  --ss-ok: #4cc38a;
+  --ss-bad: #e5646b;
+
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--ss-void);
+  color: var(--ss-text);
+  font-family: 'Inter', system-ui, sans-serif;
+}
+
+.ss-block {
+  width: min(420px, 86%);
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+}
+
+.ss-progress {
+  height: 2px;
+  background: var(--ss-line);
+  overflow: hidden;
+  margin-bottom: 28px;
+}
+
+.ss-progress-fill {
+  height: 100%;
+  width: 100%;
+  background: rgba(243, 241, 250, 0.72);
+  transform: scaleX(0);
+  transform-origin: left center;
+}
+
+.ss-title {
+  margin: 0;
+  font-family: 'Outfit', 'Inter', system-ui, sans-serif;
+  font-size: 28px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 1.15;
+}
+
+.ss-sub {
+  margin: 8px 0 22px;
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  font-size: 14px;
+  line-height: 1.4;
+  color: var(--ss-muted);
+}
+
+.ss-count {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ss-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.ss-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 42px;
+  padding: 0 2px;
+  border-top: 1px solid var(--ss-line);
+  overflow: hidden;
+}
+
+.ss-row:last-child {
+  border-bottom: 1px solid var(--ss-line);
+}
+
+.ss-name {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+  font-size: 15px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ss-tag {
+  font-size: 12.5px;
+  font-weight: 400;
+  color: var(--ss-muted);
+}
+
+.ss-mark {
+  position: relative;
+  z-index: 1;
+  width: 18px;
+  height: 18px;
+  flex: none;
+  display: grid;
+  place-items: center;
+}
+
+.ss-mark--queued { color: rgba(141, 136, 163, 0.55); }
+.ss-mark--ok { color: var(--ss-ok); }
+.ss-mark--failed { color: var(--ss-bad); }
+
+.ss-spin {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid rgba(243, 241, 250, 0.18);
+  border-top-color: var(--ss-text);
+  animation: ss-rotate 0.8s linear infinite;
+}
+
+@keyframes ss-rotate {
+  to { transform: rotate(360deg); }
+}
+
+/* The winner: one violet wipe across its row, played once. */
+.ss-sweep {
+  position: absolute;
+  inset: 0;
+  background: rgba(139, 92, 247, 0.28);
+  border-left: 2px solid var(--ss-accent);
+  transform: scaleX(0);
+  transform-origin: left center;
+  pointer-events: none;
+}
+
+.ss-row--winner .ss-name { color: var(--ss-text); }
+
+.sr-only-ss {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ss-spin { animation: none; border-top-color: rgba(243, 241, 250, 0.18); border-right-color: var(--ss-text); }
+}

@@ -1,9 +1,26 @@
 import { ipcMain, session, BrowserWindow } from 'electron';
-import axios from 'axios';
+import axios, { AxiosInstance } from 'axios';
 import crypto from 'crypto';
+import fs from 'fs';
 import log from './logger';
 import { extractVidukiStreamElectron } from './vidukiExtractor';
 import { extractFilmuStreamElectron } from './filmuExtractor';
+
+export interface ExtractParams {
+  providerId?: string;
+  tmdbId?: number | string;
+  type: 'movie' | 'tv';
+  season?: number;
+  episode?: number;
+  embedUrl?: string;
+  imdbId?: string;
+  /** Groups the extractions of one parallel server race; see `stream:cancel-run`. */
+  runId?: string;
+  /** Never substitute VaPlayer's streams when this provider fails (implied when runId is set). */
+  noFallback?: boolean;
+  /** 0-based server priority (lower = more important). Orders the sniffer queue; missing = lowest. */
+  priority?: number;
+}
 
 export interface ExtractedStreamResult {
   success: boolean;
@@ -136,19 +153,155 @@ const hostReferers = new Map<string, string>([
 
 let lastTouStreamReferer = 'https://toustream.xyz/tou/movies/550';
 
+// ─── Run / job registry (cancellation) ───────────────────────────────────────────────
+// The renderer races several servers at once and tags every extraction with a `runId`.
+// When a winner is chosen it calls `stream:cancel-run`, which aborts everything still in
+// flight for that run (HTTP requests, hidden sniffer windows, timers) so nothing keeps
+// loading pages/ads in the background while the video plays.
+interface Job {
+  runId?: string;
+  priority: number;          // lower = more important (Infinity when unknown)
+  cancelled: boolean;
+  controller: AbortController;
+  onCancel: Set<() => void>;
+}
+const jobsByRun = new Map<string, Set<Job>>();
+
+function createJob(runId?: string, priority?: number): Job {
+  const job: Job = { runId, priority: typeof priority === 'number' && isFinite(priority) ? priority : Infinity, cancelled: false, controller: new AbortController(), onCancel: new Set() };
+  if (runId) {
+    let set = jobsByRun.get(runId);
+    if (!set) { set = new Set(); jobsByRun.set(runId, set); }
+    set.add(job);
+  }
+  return job;
+}
+
+function finishJob(job: Job) {
+  if (!job.runId) return;
+  const set = jobsByRun.get(job.runId);
+  if (!set) return;
+  set.delete(job);
+  if (set.size === 0) jobsByRun.delete(job.runId);
+}
+
+function cancelJob(job: Job) {
+  if (job.cancelled) return;
+  job.cancelled = true;
+  try { job.controller.abort(); } catch {}
+  for (const fn of Array.from(job.onCancel)) {
+    try { fn(); } catch {}
+  }
+  job.onCancel.clear();
+}
+
+/** Abort every in-flight extraction of a run. Idempotent; unknown ids are ignored. */
+function cancelRun(runId: string): number {
+  const set = jobsByRun.get(runId);
+  if (!set) return 0;
+  jobsByRun.delete(runId);   // work started later under the same id (on-demand failover) is unaffected
+  const jobs = Array.from(set);
+  for (const job of jobs) cancelJob(job);
+  log.info(`[StreamExtractor] Cancelled run ${runId} (${jobs.length} in-flight extraction(s))`);
+  return jobs.length;
+}
+
+/** Resolve with `onCancel()` as soon as the job is cancelled, otherwise with the promise's result. */
+function raceCancel<T>(job: Job, work: Promise<T>, onCancel: () => T): Promise<T> {
+  if (job.cancelled) return Promise.resolve(onCancel());
+  return new Promise<T>((resolve, reject) => {
+    const cancelFn = () => resolve(onCancel());
+    job.onCancel.add(cancelFn);
+    work.then(
+      (v) => { job.onCancel.delete(cancelFn); resolve(v); },
+      (e) => { job.onCancel.delete(cancelFn); reject(e); },
+    );
+  });
+}
+
+// Sniffer concurrency: every sniffer is a full Chromium window. Run at most MAX_SNIFFERS at once
+// (the rest wait in line) and reuse a fixed pool of in-memory partitions instead of creating a new
+// session per run, which was never freed.
+const MAX_SNIFFERS = 2;
+const snifferSlots: boolean[] = new Array(MAX_SNIFFERS).fill(false);
+interface SnifferWaiter { grant: () => boolean; priority: number; job?: Job }
+const snifferWaiters: SnifferWaiter[] = [];
+
+/**
+ * Wait for a sniffer slot. Waiters are served by job priority (lower number first, stable for
+ * ties, unknown priority last), so the most important server is never stuck behind slow or dead ones.
+ */
+function acquireSnifferSlot(job?: Job): Promise<number | null> {
+  return new Promise((resolve) => {
+    const tryTake = (): boolean => {
+      const i = snifferSlots.indexOf(false);
+      if (i < 0) return false;
+      snifferSlots[i] = true;
+      resolve(i);
+      return true;
+    };
+    if (job?.cancelled) { resolve(null); return; }
+    if (snifferWaiters.length === 0 && tryTake()) return;
+    const waiter: SnifferWaiter = { grant: tryTake, priority: job ? job.priority : Infinity, job };
+    // stable insert: before the first waiter with a strictly worse (higher number) priority
+    let at = snifferWaiters.findIndex((w) => w.priority > waiter.priority);
+    if (at < 0) at = snifferWaiters.length;
+    snifferWaiters.splice(at, 0, waiter);
+    if (job) {
+      job.onCancel.add(() => {
+        const k = snifferWaiters.indexOf(waiter);
+        if (k >= 0) { snifferWaiters.splice(k, 1); resolve(null); }
+      });
+    }
+  });
+}
+
+function releaseSnifferSlot(slot: number) {
+  snifferSlots[slot] = false;
+  while (snifferWaiters.length > 0) {
+    const head = snifferWaiters[0];
+    if (head.job?.cancelled) { snifferWaiters.shift(); continue; }   // never start work for a cancelled run
+    if (head.grant()) snifferWaiters.shift();
+    else break;
+  }
+}
+
+// imdb -> tmdb, resolved once per title. Providers are addressed by TMDB id; without this a title
+// opened by IMDb id reaches them as tmdb=0 and they answer with nothing.
+const tmdbIdByImdb = new Map<string, number>();
+async function getTmdbId(imdbId: string, type: 'movie' | 'tv', http: AxiosInstance = axios): Promise<number> {
+  const cached = tmdbIdByImdb.get(imdbId);
+  if (cached !== undefined) return cached;
+  const pick = (data: any): number => {
+    const list = type === 'tv' ? data?.tv_results : data?.movie_results;
+    return Number(list?.[0]?.id) || Number(data?.tv_results?.[0]?.id) || Number(data?.movie_results?.[0]?.id) || 0;
+  };
+  for (const base of [
+    `https://tmdb-proxy.rakshakraoemail.workers.dev/3/find/${imdbId}`,
+    `https://api.themoviedb.org/3/find/${imdbId}`,
+  ]) {
+    try {
+      const res = await http.get(`${base}?api_key=${TMDB_API_KEY}&external_source=imdb_id`, { timeout: 4000 });
+      const id = pick(res.data);
+      if (id > 0) { tmdbIdByImdb.set(imdbId, id); return id; }
+    } catch {}
+  }
+  return 0;
+}
+
 /**
  * Resolve IMDB ID for a TMDB ID if not already known
  */
-async function getImdbId(tmdbId: number, type: 'movie' | 'tv'): Promise<string | undefined> {
+async function getImdbId(tmdbId: number, type: 'movie' | 'tv', http: AxiosInstance = axios): Promise<string | undefined> {
   try {
     const proxyUrl = `https://tmdb-proxy.rakshakraoemail.workers.dev/3/${type}/${tmdbId}/external_ids?api_key=${TMDB_API_KEY}`;
-    const res = await axios.get(proxyUrl, { timeout: 3500 });
+    const res = await http.get(proxyUrl, { timeout: 3500 });
     if (res.data?.imdb_id) return res.data.imdb_id;
   } catch {}
 
   try {
     const directUrl = `https://api.themoviedb.org/3/${type}/${tmdbId}/external_ids?api_key=${TMDB_API_KEY}`;
-    const res = await axios.get(directUrl, { timeout: 3500 });
+    const res = await http.get(directUrl, { timeout: 3500 });
     if (res.data?.imdb_id) return res.data.imdb_id;
   } catch {}
 
@@ -233,8 +386,10 @@ async function fetchSubtitlesForTitle(params: {
   defaultSubs?: any[];
   providerId?: string;
   embedUrl?: string;
-}): Promise<Array<{ label: string; lang: string; url: string }>> {
-  const result: Array<{ label: string; lang: string; url: string }> = [];
+  http?: AxiosInstance;
+}): Promise<Array<{ label: string; lang: string; url: string; fps?: number; release?: string }>> {
+  const http: AxiosInstance = params.http || axios;
+  const result: Array<{ label: string; lang: string; url: string; fps?: number; release?: string }> = [];
   const seen = new Set<string>();
 
   // 1. Include default_subs if already provided
@@ -264,7 +419,7 @@ async function fetchSubtitlesForTitle(params: {
           : `https://streams.toustream.xyz/tou/subtitles?id=${params.tmdbId}`;
 
       log.info(`[Subtitles] Fetching TouStream subtitles from: ${subApi}`);
-      const subRes = await axios.get(subApi, {
+      const subRes = await http.get(subApi, {
         headers: { 'User-Agent': CHROME_UA, Referer: 'https://toustream.xyz/' },
         timeout: 4500,
       });
@@ -293,7 +448,7 @@ async function fetchSubtitlesForTitle(params: {
   // 2. Resolve IMDB ID if missing
   let imdbId = params.imdbId;
   if (!imdbId && params.tmdbId) {
-    imdbId = await getImdbId(params.tmdbId, params.type);
+    imdbId = await getImdbId(params.tmdbId, params.type, http);
   }
 
   if (imdbId) {
@@ -310,7 +465,7 @@ async function fetchSubtitlesForTitle(params: {
       const stremioUrl = `https://opensubtitles-v3.strem.io/subtitles/${stremioType}/${stremioId}.json`;
 
       log.info(`[Subtitles] Fetching OpenSubtitles from Stremio CDN: ${stremioUrl}`);
-      const osRes = await axios.get(stremioUrl, {
+      const osRes = await http.get(stremioUrl, {
         headers: {
           'User-Agent': CHROME_UA,
           Accept: 'application/json',
@@ -320,7 +475,25 @@ async function fetchSubtitlesForTitle(params: {
 
       const list = osRes.data?.subtitles;
       if (Array.isArray(list) && list.length > 0) {
-        for (const item of list) {
+        // OpenSubtitles tracks are made for ONE specific release. Streams here are almost always
+        // WEB-DL / BluRay at 23.976 fps, and a track timed for a 25 fps DVD rip or an HDTV capture
+        // (ad breaks!) drifts or jumps. The list used to be taken first-come per language, so
+        // whichever release happened to be listed first won. Rank instead: closest to the stream wins.
+        const rank = (it: any): number => {
+          const fps = Number(it.fpsMilli) || 0;
+          const rel = `${it.movieReleaseName || ''} ${it.subtitleFileName || ''} ${it.releaseFormat || ''}`.toLowerCase();
+          let score = 0;
+          if (fps >= 23900 && fps <= 24100) score += 0;
+          else if (fps === 0) score += 2;
+          else if (fps >= 24900 && fps <= 25100) score += 5;      // PAL timeline, ~4% drift
+          else score += 8;                                         // 29.97 / odd rates
+          if (/web[-. ]?dl|webrip|\bweb\b|amzn|nf\b|dsnp|hmax|atvp|blu-?ray|bdrip|brrip|remux/.test(rel)) score -= 3;
+          else if (/hdtv|pdtv|tvrip|dsr/.test(rel)) score += 2;    // broadcast capture: ad-break cuts
+          else if (/dvd|xvid|divx/.test(rel)) score += 3;
+          return score * 1000 - (Number(it.g) || 0);               // download-rank breaks ties
+        };
+        const ordered = [...list].sort((a: any, b: any) => rank(a) - rank(b));
+        for (const item of ordered) {
           if (!item.url) continue;
           const langCode = item.lang || 'en';
           const langName = resolveSubtitleLanguage(langCode);
@@ -336,6 +509,8 @@ async function fetchSubtitlesForTitle(params: {
             label,
             lang: langCode,
             url: item.url,
+            fps: Number(item.fpsMilli) ? Number(item.fpsMilli) / 1000 : undefined,
+            release: item.movieReleaseName || item.subtitleFileName || undefined,
           });
         }
       }
@@ -352,7 +527,7 @@ async function fetchSubtitlesForTitle(params: {
             : `https://rest.opensubtitles.org/search/imdbid-${cleanImdb}`;
 
         log.info(`[Subtitles] Trying legacy OpenSubtitles fallback: ${osUrl}`);
-        const osRes = await axios.get(osUrl, {
+        const osRes = await http.get(osUrl, {
           headers: {
             'X-User-Agent': 'trailers.to-UA',
             Accept: 'application/json',
@@ -408,7 +583,11 @@ async function fetchSubtitlesForTitle(params: {
  * so Chromium renders the page normally, allowing Cloudflare Turnstile (TouStream) and player scripts to run
  * without any visible window appearing on screen.
  */
-function sniffEmbedStream(embedUrl: string): Promise<{ streamUrls: string[]; subtitles?: any[]; title?: string } | null> {
+function sniffEmbedStreamInner(
+  embedUrl: string,
+  slot: number,
+  job?: Job,
+): Promise<{ streamUrls: string[]; subtitles?: any[]; title?: string } | null> {
   return new Promise((resolve) => {
     let finished = false;
     const capturedStreams: string[] = [];
@@ -417,7 +596,7 @@ function sniffEmbedStream(embedUrl: string): Promise<{ streamUrls: string[]; sub
     log.info(`[StreamSniffer] Launching off-screen sniffer for: ${embedUrl}`);
 
     // Create an isolated in-memory session partition for this sniffer run
-    const partitionId = `sniffer-${Date.now()}-${Math.random()}`;
+    const partitionId = `sniffer-slot-${slot}`;   // fixed pool: cleared after every run, never grows
     const snifferSession = session.fromPartition(partitionId);
 
     const snifferWin = new BrowserWindow({
@@ -443,13 +622,24 @@ function sniffEmbedStream(embedUrl: string): Promise<{ streamUrls: string[]; sub
       try { child.destroy(); } catch {}
     });
 
+    let onCancelRef: (() => void) | null = null;
+    let cleaned = false;
     const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      if (job && onCancelRef) job.onCancel.delete(onCancelRef);
       try {
         snifferSession.webRequest.onBeforeRequest(null);
       } catch {}
       try {
-        if (!snifferWin.isDestroyed()) snifferWin.destroy();
+        if (!snifferWin.isDestroyed()) {
+          try { snifferWin.webContents.stop(); } catch {}
+          snifferWin.destroy();
+        }
       } catch {}
+      // Leave the pooled partition clean for the next run.
+      try { snifferSession.clearStorageData().catch(() => {}); } catch {}
+      try { snifferSession.clearCache().catch(() => {}); } catch {}
     };
 
     const filter = (details: any, callback: any) => {
@@ -687,7 +877,7 @@ function sniffEmbedStream(embedUrl: string): Promise<{ streamUrls: string[]; sub
     }, 500);
 
     // Timeout: 12 seconds max (gives Turnstile & multi-server fallbacks ample time to complete)
-    setTimeout(() => {
+    const hardTimeout = setTimeout(() => {
       clearInterval(clickInterval);
       if (!finished) {
         finished = true;
@@ -702,166 +892,292 @@ function sniffEmbedStream(embedUrl: string): Promise<{ streamUrls: string[]; sub
         }
       }
     }, 12000);
+
+    // Cancelled by the renderer (a winner was chosen): stop loading immediately.
+    onCancelRef = () => {
+      if (finished) { cleanup(); return; }
+      finished = true;
+      clearInterval(clickInterval);
+      clearTimeout(hardTimeout);
+      log.info(`[StreamSniffer] Cancelled sniffer for: ${embedUrl}`);
+      cleanup();
+      resolve(null);
+    };
+    if (job) {
+      if (job.cancelled) onCancelRef();
+      else job.onCancel.add(onCancelRef);
+    }
   });
+}
+
+/** Queue for a sniffer slot (max MAX_SNIFFERS windows at once), then run the sniffer. */
+async function sniffEmbedStream(
+  embedUrl: string,
+  job?: Job,
+): Promise<{ streamUrls: string[]; subtitles?: any[]; title?: string } | null> {
+  const slot = await acquireSnifferSlot(job);
+  if (slot === null) return null;                       // cancelled while waiting for a slot
+  if (job?.cancelled) { releaseSnifferSlot(slot); return null; }
+  try {
+    return await sniffEmbedStreamInner(embedUrl, slot, job);
+  } finally {
+    releaseSnifferSlot(slot);
+  }
+}
+
+
+// ─── Request-header rules (shared by the player session and the stream probe) ────────────
+function setHeader(h: Record<string, any>, name: string, value: string) {
+  const lower = name.toLowerCase();
+  for (const k of Object.keys(h)) if (k.toLowerCase() === lower) delete h[k];
+  h[name] = value;
+}
+function dropHeader(h: Record<string, any>, name: string) {
+  const lower = name.toLowerCase();
+  for (const k of Object.keys(h)) if (k.toLowerCase() === lower) delete h[k];
+}
+
+/**
+ * Headers a request to `rawUrl` must carry (Referer / Origin / User-Agent per streaming host).
+ * Returns `base` unchanged when no rule applies. Used by BOTH the default-session
+ * onBeforeSendHeaders hook and probeStream(), so they can never diverge.
+ */
+function headersForUrl(rawUrl: string, base: Record<string, any> = {}): Record<string, any> {
+  try {
+    const urlObj = new URL(rawUrl);
+    const host = urlObj.host;
+    const pathname = urlObj.pathname;
+    const withRef = (referer: string, origin: string) => {
+      const h = { ...base };
+      setHeader(h, 'Referer', referer);
+      setHeader(h, 'Origin', origin);
+      setHeader(h, 'User-Agent', CHROME_UA);
+      return h;
+    };
+
+    // 1. VaPlayer and NextGenCloudFabric requests
+    if (
+      host.includes('vaplayer.ru') ||
+      host.includes('nextgencloudfabric.com') ||
+      host.includes('hiddenmountaintravelstories') ||
+      pathname.includes('/pl/') ||
+      pathname.includes('/content/')
+    ) {
+      return withRef('https://nextgencloudfabric.com/', 'https://nextgencloudfabric.com');
+    }
+
+    // 2. VidRock CDNs (TikTok CDN, ngcorp, celestialdreamer, polaroidfever, crmseraph, lucidmechanism, ibyteimg, vidrock)
+    if (
+      host.includes('tiktokcdn.com') ||
+      host.includes('ibyteimg.com') ||
+      host.includes('ngcorp.dad') ||
+      host.includes('celestialdreamer') ||
+      host.includes('polaroidfever') ||
+      host.includes('crmseraph') ||
+      host.includes('lucidmechanism') ||
+      host.includes('streamembed.cc') ||
+      host.includes('vidrock.net')
+    ) {
+      return withRef('https://vidrock.net/', 'https://vidrock.net');
+    }
+
+    // 2b. VidEasy CDNs and API
+    if (host.includes('videasy.to') || host.includes('speedracelight.com')) {
+      return withRef('https://player.videasy.to/', 'https://player.videasy.to');
+    }
+
+    // 2c. Viduki CDNs and multi-language API
+    if (host.includes('multilang-api.viduki.net')) {
+      return withRef('https://viduki.net/', 'https://viduki.net');
+    }
+    if (host.includes('viduki.net') || host.includes('luxki440das') || host.includes('slast430did')) {
+      return withRef('https://slast430did.com', 'https://viduki.net');
+    }
+
+    // 2d. FilmU CDNs and API
+    if (host.includes('filmu.in') || host.includes('rousav.tech') || host.includes('animecurx.tech')) {
+      return withRef('https://embed.filmu.in/', 'https://embed.filmu.in');
+    }
+
+    // 3. VidLink CDNs (hakunaymatata - MUST NOT send Referer, otherwise 429 is returned)
+    if (host.includes('hakunaymatata.com')) {
+      const h = { ...base };
+      dropHeader(h, 'Referer');
+      dropHeader(h, 'Origin');
+      setHeader(h, 'User-Agent', CHROME_UA);
+      return h;
+    }
+    if (host.includes('vidlink.pro')) {
+      return withRef('https://vidlink.pro/', 'https://vidlink.pro');
+    }
+
+    // 4. CineSrc CDNs (bright67.online, cinesrc.st)
+    if (host.includes('cinesrc.st') || host.includes('bright67.online')) {
+      return withRef('https://cinesrc.st/', 'https://cinesrc.st');
+    }
+
+    // 5. TouStream stream proxy and endpoints
+    if (host.includes('toustream.xyz')) {
+      let referer = lastTouStreamReferer || hostReferers.get(host) || 'https://toustream.xyz/tou/movies/550';
+      if (!referer.includes('/tou/') && !referer.includes('/watch/')) {
+        referer = lastTouStreamReferer || 'https://toustream.xyz/tou/movies/550';
+      }
+      return withRef(referer, 'https://toustream.xyz');
+    }
+
+    // 6. Other registered streaming hosts
+    if (
+      activeStreamHosts.has(host) ||
+      pathname.includes('/playlist/') ||
+      pathname.includes('/hls/') ||
+      pathname.endsWith('.m3u8')
+    ) {
+      const referer = hostReferers.get(host) || 'https://nextgencloudfabric.com/';
+      return withRef(referer.endsWith('/') ? referer : `${referer}/`, new URL(referer).origin);
+    }
+  } catch {}
+  return base;
+}
+
+// ─── Stream probe: is this extraction result actually playable? ────────────────────────────
+export interface StreamProbeResult { ok: boolean; reason?: string; ms: number; url?: string }
+
+/** Read at most `maxBytes` from the start of `url`, then drop the connection. */
+async function readFirstBytes(
+  url: string,
+  headers: Record<string, any>,
+  maxBytes: number,
+  signal: AbortSignal,
+): Promise<{ status: number; contentType: string; data: Buffer }> {
+  const res = await axios.get(url, {
+    headers,
+    responseType: 'stream',
+    signal,
+    validateStatus: () => true,
+    maxRedirects: 5,
+  });
+  const stream: any = res.data;
+  const chunks: Buffer[] = [];
+  let total = 0;
+  await new Promise<void>((resolve, reject) => {
+    const done = () => resolve();
+    stream.on('data', (c: Buffer) => {
+      chunks.push(c);
+      total += c.length;
+      if (total >= maxBytes) { done(); try { stream.destroy(); } catch {} }
+    });
+    stream.on('end', done);
+    stream.on('close', done);
+    stream.on('error', (e: any) => { if (total > 0) done(); else reject(e); });
+  });
+  return {
+    status: res.status,
+    contentType: String(res.headers['content-type'] || ''),
+    data: Buffer.concat(chunks).subarray(0, maxBytes),
+  };
+}
+
+const looksLikeHtml = (buf: Buffer, contentType: string) => buf.length > 0 && buf[0] === 0x3c && /html/i.test(contentType);
+
+async function probeOne(url: string, extra: Record<string, any> | undefined, signal: AbortSignal): Promise<StreamProbeResult> {
+  const t0 = Date.now();
+  const fail = (reason: string): StreamProbeResult => ({ ok: false, reason, ms: Date.now() - t0, url });
+  const hdrs = (u: string, more?: Record<string, any>) =>
+    headersForUrl(u, { 'User-Agent': CHROME_UA, Accept: '*/*', ...(extra || {}), ...(more || {}) });
+
+  const isDirectMedia = /\.(mp4|mkv|webm)(\?|$)/i.test(url);
+  const first = await readFirstBytes(url, hdrs(url, isDirectMedia ? { Range: 'bytes=0-262143' } : undefined), 262144, signal);
+  if (first.status >= 400) return fail(`HTTP ${first.status}`);
+  const text = first.data.toString('utf8').trimStart();
+
+  if (text.startsWith('#EXTM3U')) {
+    let mediaUrl = url;
+    let mediaText = text;
+    if (/#EXT-X-STREAM-INF/.test(text)) {
+      const lines = text.split(/\r?\n/);
+      const i = lines.findIndex((l) => l.startsWith('#EXT-X-STREAM-INF'));
+      const variant = lines.slice(i + 1).find((l) => l.trim() && !l.startsWith('#'));
+      if (!variant) return fail('master playlist without variants');
+      mediaUrl = new URL(variant.trim(), url).href;
+      const v = await readFirstBytes(mediaUrl, hdrs(mediaUrl), 262144, signal);
+      if (v.status >= 400) return fail(`variant HTTP ${v.status}`);
+      mediaText = v.data.toString('utf8').trimStart();
+      if (!mediaText.startsWith('#EXTM3U')) return fail('variant is not a playlist');
+    }
+    const seg = mediaText.split(/\r?\n/).find((l) => l.trim() && !l.startsWith('#'));
+    if (!seg) return fail('playlist has no segments');
+    const segUrl = new URL(seg.trim(), mediaUrl).href;
+    const s = await readFirstBytes(segUrl, hdrs(segUrl, { Range: 'bytes=0-2047' }), 2048, signal);
+    if (s.status !== 200 && s.status !== 206) return fail(`segment HTTP ${s.status}`);
+    if (s.data.length === 0) return fail('empty segment');
+    if (looksLikeHtml(s.data, s.contentType)) return fail('segment is an HTML page');
+    return { ok: true, ms: Date.now() - t0, url };
+  }
+
+  // Not a playlist: direct media (mp4/webm/ts proxy ...)
+  if (first.status !== 200 && first.status !== 206) return fail(`HTTP ${first.status}`);
+  if (first.data.length === 0) return fail('empty response');
+  if (looksLikeHtml(first.data, first.contentType) || /^<(!doctype|html)/i.test(text)) return fail('response is a web page, not media');
+  return { ok: true, ms: Date.now() - t0, url };
+}
+
+/**
+ * Verify an extraction result is playable: the first playlist loads, a segment (or the media itself)
+ * returns bytes, using the same Referer/Origin rules as the player. Any of up to 3 candidate URLs
+ * passing is enough (the player has mirrors).
+ */
+async function probeStream(res: ExtractedStreamResult, timeoutMs = 6000): Promise<StreamProbeResult> {
+  const t0 = Date.now();
+  const cands: Array<{ url: string; extra?: Record<string, any> }> = [];
+  const seen = new Set<string>();
+  const add = (url?: string, extra?: Record<string, any>) => {
+    if (!url || !/^https?:/i.test(url) || seen.has(url)) return;
+    seen.add(url);
+    cands.push({ url, extra });
+  };
+  (res?.streamUrls || []).forEach((u) => add(u));
+  (res?.languages || []).forEach((l) => add(l.url, l.headers));
+  if (cands.length === 0) return { ok: false, reason: 'no stream URLs', ms: 0 };
+
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), Math.max(1000, timeoutMs));
+  try {
+    return await new Promise<StreamProbeResult>((resolve) => {
+      let pending = Math.min(cands.length, 3);
+      let firstReason = '';
+      let settled = false;
+      cands.slice(0, 3).forEach((c) => {
+        probeOne(c.url, c.extra, ctl.signal).then(
+          (r) => {
+            if (settled) return;
+            if (r.ok) { settled = true; resolve({ ...r, ms: Date.now() - t0 }); try { ctl.abort(); } catch {} return; }
+            if (!firstReason) firstReason = r.reason || 'probe failed';
+            if (--pending === 0) { settled = true; resolve({ ok: false, reason: firstReason, ms: Date.now() - t0 }); }
+          },
+          (e: any) => {
+            if (settled) return;
+            if (!firstReason) firstReason = ctl.signal.aborted ? 'timeout' : (e?.code || e?.message || 'network error');
+            if (--pending === 0) { settled = true; resolve({ ok: false, reason: firstReason, ms: Date.now() - t0 }); }
+          },
+        );
+      });
+    });
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export function setupStreamExtractorIPC() {
   log.info('[StreamExtractor] Initializing Universal Stream Extractor IPC...');
 
-  // Ensure requests to streamdata, nextgencloudfabric, and streaming CDNs carry proper Referer & Origin
+  // Ensure requests to streamdata, nextgencloudfabric, and streaming CDNs carry proper Referer & Origin.
+  // The rules live in headersForUrl() so the stream probe sends EXACTLY what the player will send.
   session.defaultSession.webRequest.onBeforeSendHeaders((details, callback) => {
     try {
-      const urlObj = new URL(details.url);
-      const host = urlObj.host;
-      const pathname = urlObj.pathname;
-
-      // 1. VaPlayer and NextGenCloudFabric requests
-      if (
-        host.includes('vaplayer.ru') ||
-        host.includes('nextgencloudfabric.com') ||
-        host.includes('hiddenmountaintravelstories') ||
-        pathname.includes('/pl/') ||
-        pathname.includes('/content/')
-      ) {
-        const headers = { ...details.requestHeaders };
-        headers['Referer'] = 'https://nextgencloudfabric.com/';
-        headers['Origin'] = 'https://nextgencloudfabric.com';
-        headers['User-Agent'] = CHROME_UA;
-        callback({ requestHeaders: headers });
-        return;
-      }
-
-      // 2. VidRock CDNs (TikTok CDN, ngcorp, celestialdreamer, polaroidfever, crmseraph, lucidmechanism, ibyteimg, vidrock)
-      if (
-        host.includes('tiktokcdn.com') ||
-        host.includes('ibyteimg.com') ||
-        host.includes('ngcorp.dad') ||
-        host.includes('celestialdreamer') ||
-        host.includes('polaroidfever') ||
-        host.includes('crmseraph') ||
-        host.includes('lucidmechanism') ||
-        host.includes('streamembed.cc') ||
-        host.includes('vidrock.net')
-      ) {
-        const headers = { ...details.requestHeaders };
-        headers['Referer'] = 'https://vidrock.net/';
-        headers['Origin'] = 'https://vidrock.net';
-        headers['User-Agent'] = CHROME_UA;
-        callback({ requestHeaders: headers });
-        return;
-      }
-
-      // 2b. VidEasy CDNs and API
-      if (host.includes('videasy.to') || host.includes('speedracelight.com')) {
-        const headers = { ...details.requestHeaders };
-        headers['Referer'] = 'https://player.videasy.to/';
-        headers['Origin'] = 'https://player.videasy.to';
-        headers['User-Agent'] = CHROME_UA;
-        callback({ requestHeaders: headers });
-        return;
-      }
-
-      // 2c. Viduki CDNs and multi-language API
-      if (host.includes('multilang-api.viduki.net')) {
-        const headers = { ...details.requestHeaders };
-        headers['Referer'] = 'https://viduki.net/';
-        headers['Origin'] = 'https://viduki.net';
-        headers['User-Agent'] = CHROME_UA;
-        callback({ requestHeaders: headers });
-        return;
-      }
-
-      if (
-        host.includes('viduki.net') ||
-        host.includes('luxki440das') ||
-        host.includes('slast430did')
-      ) {
-        const headers = { ...details.requestHeaders };
-        headers['Referer'] = 'https://slast430did.com';
-        headers['Origin'] = 'https://viduki.net';
-        headers['User-Agent'] = CHROME_UA;
-        callback({ requestHeaders: headers });
-        return;
-      }
-
-      // 2d. FilmU CDNs and API
-      if (
-        host.includes('filmu.in') ||
-        host.includes('rousav.tech') ||
-        host.includes('animecurx.tech')
-      ) {
-        const headers = { ...details.requestHeaders };
-        headers['Referer'] = 'https://embed.filmu.in/';
-        headers['Origin'] = 'https://embed.filmu.in';
-        headers['User-Agent'] = CHROME_UA;
-        callback({ requestHeaders: headers });
-        return;
-      }
-
-      // 3. VidLink CDNs (hakunaymatata - MUST NOT send Referer, otherwise 429 is returned)
-      if (host.includes('hakunaymatata.com')) {
-        const headers = { ...details.requestHeaders };
-        delete headers['Referer'];
-        delete headers['referer'];
-        delete headers['Origin'];
-        delete headers['origin'];
-        headers['User-Agent'] = CHROME_UA;
-        callback({ requestHeaders: headers });
-        return;
-      }
-
-      if (host.includes('vidlink.pro')) {
-        const headers = { ...details.requestHeaders };
-        headers['Referer'] = 'https://vidlink.pro/';
-        headers['Origin'] = 'https://vidlink.pro';
-        headers['User-Agent'] = CHROME_UA;
-        callback({ requestHeaders: headers });
-        return;
-      }
-
-      // 4. CineSrc CDNs (bright67.online, cinesrc.st)
-      if (host.includes('cinesrc.st') || host.includes('bright67.online')) {
-        const headers = { ...details.requestHeaders };
-        headers['Referer'] = 'https://cinesrc.st/';
-        headers['Origin'] = 'https://cinesrc.st';
-        headers['User-Agent'] = CHROME_UA;
-        callback({ requestHeaders: headers });
-        return;
-      }
-
-      // 5. TouStream stream proxy and endpoints
-      if (host.includes('toustream.xyz')) {
-        const headers = { ...details.requestHeaders };
-        let referer = lastTouStreamReferer || hostReferers.get(host) || 'https://toustream.xyz/tou/movies/550';
-        if (!referer.includes('/tou/') && !referer.includes('/watch/')) {
-          referer = lastTouStreamReferer || 'https://toustream.xyz/tou/movies/550';
-        }
-        headers['Referer'] = referer;
-        headers['Origin'] = 'https://toustream.xyz';
-        headers['User-Agent'] = CHROME_UA;
-        callback({ requestHeaders: headers });
-        return;
-      }
-
-      // 6. Other registered streaming hosts
-      if (
-        activeStreamHosts.has(host) ||
-        pathname.includes('/playlist/') ||
-        pathname.includes('/hls/') ||
-        pathname.endsWith('.m3u8')
-      ) {
-        const headers = { ...details.requestHeaders };
-        const referer = hostReferers.get(host) || 'https://nextgencloudfabric.com/';
-        const origin = new URL(referer).origin;
-
-        headers['Referer'] = referer.endsWith('/') ? referer : `${referer}/`;
-        headers['Origin'] = origin;
-        headers['User-Agent'] = CHROME_UA;
-        callback({ requestHeaders: headers });
-        return;
-      }
-    } catch {}
-    callback({ requestHeaders: details.requestHeaders });
+      callback({ requestHeaders: headersForUrl(details.url, details.requestHeaders) as any });
+    } catch {
+      callback({ requestHeaders: details.requestHeaders });
+    }
   });
 
   // Ensure clean CORS headers and mime type on media responses
@@ -945,16 +1261,23 @@ export function setupStreamExtractorIPC() {
     callback({ responseHeaders: details.responseHeaders });
   });
 
-  const handleStreamExtraction = async (params: {
-    providerId?: string;
-    tmdbId?: number | string;
-    type: 'movie' | 'tv';
-    season?: number;
-    episode?: number;
-    embedUrl?: string;
-    imdbId?: string;
-  }): Promise<ExtractedStreamResult> => {
-    const { providerId = 'vaplayer', tmdbId, type, season = 1, episode = 1, embedUrl, imdbId } = params;
+  const extractWithJob = async (params: ExtractParams, job: Job): Promise<ExtractedStreamResult> => {
+    const { providerId = 'vaplayer', type, season = 1, episode = 1, embedUrl, imdbId } = params;
+    let tmdbIdResolved = params.tmdbId;
+    // Every HTTP call of this extraction is abortable via the job (stream:cancel-run).
+    const http = axios.create({ signal: job.controller.signal });
+    // A raced server must not "succeed" with VaPlayer's streams after failing: that made dead servers
+    // look like working ones (and VaPlayer win every race). Manual single-server picks keep the fallback.
+    const allowFallback = !params.runId && params.noFallback !== true;
+    // Safety net for callers that still send 0/none: resolve it from the IMDb id (cached).
+    if ((!tmdbIdResolved || Number(tmdbIdResolved) <= 0) && imdbId) {
+      const found = await getTmdbId(imdbId, type, http);
+      if (found > 0) {
+        tmdbIdResolved = found;
+        log.info(`[StreamExtractor] Resolved ${imdbId} -> TMDB ${found}`);
+      }
+    }
+    const tmdbId = tmdbIdResolved;
     log.info(`[StreamExtractor] Extracting stream for ${providerId} (${type} tmdbId=${tmdbId} imdbId=${imdbId || 'none'} s=${season} e=${episode})`);
 
     // Strategy A: If VaPlayer, use direct pure REST API (matches mobile fast extraction)
@@ -967,7 +1290,7 @@ export function setupStreamExtractorIPC() {
           type === 'tv' ? `&season=${season}&episode=${episode}` : ''
         }`;
 
-        const res = await axios.get(apiUrl, {
+        const res = await http.get(apiUrl, {
           headers: {
             Referer: 'https://nextgencloudfabric.com/',
             Origin: 'https://nextgencloudfabric.com',
@@ -996,6 +1319,7 @@ export function setupStreamExtractorIPC() {
           let extractedSubs: Array<{ label: string; lang: string; url: string }> = [];
           try {
             const subPromise = fetchSubtitlesForTitle({
+              http,
               tmdbId,
               imdbId: resolvedImdb,
               type,
@@ -1056,7 +1380,7 @@ export function setupStreamExtractorIPC() {
         let resolvedImdb = imdbId;
         if (!resolvedImdb) {
           try {
-            resolvedImdb = await getImdbId(tmdbId, type);
+            resolvedImdb = await getImdbId(tmdbId, type, http);
           } catch {}
         }
         const res = await extractVidukiStreamElectron({
@@ -1094,6 +1418,7 @@ export function setupStreamExtractorIPC() {
           let extractedSubs: Array<{ label: string; lang: string; url: string }> = [];
           try {
             extractedSubs = await fetchSubtitlesForTitle({
+              http,
               tmdbId,
               imdbId,
               type,
@@ -1126,7 +1451,7 @@ export function setupStreamExtractorIPC() {
         let resolvedImdb = imdbId;
         if (!resolvedImdb) {
           try {
-            resolvedImdb = await getImdbId(tmdbId, type);
+            resolvedImdb = await getImdbId(tmdbId, type, http);
           } catch {}
         }
         const res = await extractFilmuStreamElectron({
@@ -1164,6 +1489,7 @@ export function setupStreamExtractorIPC() {
           let extractedSubs: Array<{ label: string; lang: string; url: string }> = [];
           try {
             extractedSubs = await fetchSubtitlesForTitle({
+              http,
               tmdbId,
               imdbId,
               type,
@@ -1198,14 +1524,14 @@ export function setupStreamExtractorIPC() {
     if (providerId === 'vidlink') {
       try {
         log.info(`[StreamExtractor] Extracting VidLink for tmdbId=${tmdbId} type=${type}`);
-        const encRes = await axios.get(`https://enc-dec.app/api/enc-vidlink?text=${tmdbId}`, { timeout: 4000 });
+        const encRes = await http.get(`https://enc-dec.app/api/enc-vidlink?text=${tmdbId}`, { timeout: 4000 });
         const encId = encRes.data?.result;
         if (encId) {
           const vlApiUrl = type === 'tv'
             ? `https://vidlink.pro/api/b/tv/${encId}/${season}/${episode}`
             : `https://vidlink.pro/api/b/movie/${encId}`;
 
-          const vlRes = await axios.get(vlApiUrl, {
+          const vlRes = await http.get(vlApiUrl, {
             headers: {
               Origin: 'https://vidlink.pro',
               Referer: 'https://vidlink.pro/',
@@ -1257,6 +1583,7 @@ export function setupStreamExtractorIPC() {
             }
 
             const fallbackSubs = await fetchSubtitlesForTitle({
+              http,
               tmdbId,
               type,
               season,
@@ -1287,7 +1614,7 @@ export function setupStreamExtractorIPC() {
             ? `https://vidrock.net/api/tv/${tmdbId}/${season}/${episode}`
             : `https://vidrock.net/api/movie/${tmdbId}`;
 
-        const vrRes = await axios.get(vrApiUrl, {
+        const vrRes = await http.get(vrApiUrl, {
           headers: {
             'User-Agent': CHROME_UA,
             Referer: `https://vidrock.net/${type === 'tv' ? `tv/${tmdbId}/${season}/${episode}` : `movie/${tmdbId}`}`,
@@ -1327,7 +1654,7 @@ export function setupStreamExtractorIPC() {
             await Promise.all(
               decryptedUrls.map(async (u) => {
                 try {
-                  const checkRes = await axios.get(u, {
+                  const checkRes = await http.get(u, {
                     headers: {
                       'User-Agent': CHROME_UA,
                       Referer: 'https://vidrock.net/',
@@ -1339,14 +1666,14 @@ export function setupStreamExtractorIPC() {
                     if (lines.length > 0) {
                       const firstTarget = new URL(lines[0], u).href;
                       if (firstTarget.includes('.m3u8')) {
-                        const subRes = await axios.get(firstTarget, {
+                        const subRes = await http.get(firstTarget, {
                           headers: { 'User-Agent': CHROME_UA, Referer: 'https://vidrock.net/' },
                           timeout: 2500,
                         });
                         const segLines = subRes.data.split('\n').filter((l: string) => l.trim() && !l.startsWith('#'));
                         if (segLines.length > 0) {
                           const segUrl = new URL(segLines[0], firstTarget).href;
-                          const segCheck = await axios.get(segUrl, {
+                          const segCheck = await http.get(segUrl, {
                             headers: { 'User-Agent': CHROME_UA, Referer: 'https://vidrock.net/' },
                             timeout: 2500,
                             responseType: 'arraybuffer',
@@ -1358,7 +1685,7 @@ export function setupStreamExtractorIPC() {
                           workingUrls.push(u);
                         }
                       } else {
-                        const segCheck = await axios.get(firstTarget, {
+                        const segCheck = await http.get(firstTarget, {
                           headers: { 'User-Agent': CHROME_UA, Referer: 'https://vidrock.net/' },
                           timeout: 2500,
                           responseType: 'arraybuffer',
@@ -1395,6 +1722,7 @@ export function setupStreamExtractorIPC() {
               hostReferers.set('ibyteimg.com', 'https://vidrock.net/');
 
               const subs = await fetchSubtitlesForTitle({
+              http,
                 tmdbId,
                 type,
                 season,
@@ -1440,14 +1768,15 @@ export function setupStreamExtractorIPC() {
       }
     }
 
-    if (providerId === 'toustream' || targetEmbed.includes('toustream.xyz')) {
+    if ((providerId === 'toustream' || targetEmbed.includes('toustream.xyz')) && !job.cancelled) {
       lastTouStreamReferer = targetEmbed;
       hostReferers.set('streams.toustream.xyz', targetEmbed);
       hostReferers.set('toustream.xyz', targetEmbed);
     }
 
     try {
-      const sniffedResult = await sniffEmbedStream(targetEmbed);
+      const sniffedResult = await sniffEmbedStream(targetEmbed, job);
+      if (job.cancelled) return { success: false, providerId, error: 'cancelled' };
       if (sniffedResult && sniffedResult.streamUrls && sniffedResult.streamUrls.length > 0) {
         log.info(`[StreamExtractor] Sniffer captured ${sniffedResult.streamUrls.length} stream(s) for ${providerId}`);
 
@@ -1467,6 +1796,7 @@ export function setupStreamExtractorIPC() {
         }
 
         const extractedSubs = await fetchSubtitlesForTitle({
+              http,
           tmdbId,
           type,
           season,
@@ -1484,7 +1814,7 @@ export function setupStreamExtractorIPC() {
             log.info('[StreamExtractor] Viduki sniffer fallback: attempting fresh WASM extraction for language metadata...');
             let resolvedImdb = imdbId;
             if (!resolvedImdb) {
-              try { resolvedImdb = await getImdbId(tmdbId, type); } catch {}
+              try { resolvedImdb = await getImdbId(tmdbId, type, http); } catch {}
             }
             const freshRes = await extractVidukiStreamElectron({
               tmdbId,
@@ -1511,7 +1841,7 @@ export function setupStreamExtractorIPC() {
             log.info('[StreamExtractor] FilmU sniffer fallback: attempting fresh extraction for language metadata...');
             let resolvedImdb = imdbId;
             if (!resolvedImdb) {
-              try { resolvedImdb = await getImdbId(tmdbId, type); } catch {}
+              try { resolvedImdb = await getImdbId(tmdbId, type, http); } catch {}
             }
             const freshRes = await extractFilmuStreamElectron({
               tmdbId,
@@ -1548,9 +1878,9 @@ export function setupStreamExtractorIPC() {
     }
 
     // If sniffer on vidrush, vidrock, videasy, vidlink, or filmu found no streams, seamlessly fallback to VaPlayer so custom player plays
-    if (providerId === 'vidrush' || providerId === 'vidrock' || providerId === 'videasy' || providerId === 'vidlink' || providerId === 'filmu') {
+    if (allowFallback && (providerId === 'vidrush' || providerId === 'vidrock' || providerId === 'videasy' || providerId === 'vidlink' || providerId === 'filmu')) {
       log.info(`[StreamExtractor] Provider ${providerId} did not return working direct streams, seamlessly falling back to VaPlayer`);
-      return handleStreamExtraction({ ...params, providerId: 'vaplayer' });
+      return extractWithJob({ ...params, providerId: 'vaplayer' }, job);
     }
 
     return {
@@ -1560,9 +1890,66 @@ export function setupStreamExtractorIPC() {
     };
   };
 
+  /** Public entry: registers the job under its runId so `stream:cancel-run` can abort it. */
+  const handleStreamExtraction = async (params: ExtractParams): Promise<ExtractedStreamResult> => {
+    const job = createJob(params.runId, params.priority);   // synchronous: registered before the first await
+    try {
+      return await raceCancel(job, extractWithJob(params, job), () => ({
+        success: false,
+        providerId: params.providerId || 'vaplayer',
+        error: 'cancelled',
+      }));
+    } finally {
+      finishJob(job);
+    }
+  };
+
   // Main universal stream IPC
   ipcMain.handle('stream:get', async (_event, params) => {
     return handleStreamExtraction(params);
+  });
+
+  // Abort every in-flight extraction of a parallel race (sniffer windows, HTTP, timers).
+  const handleCancelRun = (runId: unknown) => {
+    if (typeof runId === 'string' && runId) return cancelRun(runId);
+    return 0;
+  };
+  ipcMain.on('stream:cancel-run', (_event, runId: string) => { handleCancelRun(runId); });
+  ipcMain.handle('stream:cancel-run', async (_event, runId: string) => handleCancelRun(runId));
+
+  // Subtitles for a title, independent of which server won. Sniffer-based providers return none of
+  // their own, so the player asks for these whenever its result came without any.
+  ipcMain.handle('stream:subtitles', async (_event, params: {
+    tmdbId?: number | string; imdbId?: string; type: 'movie' | 'tv'; season?: number; episode?: number;
+  }) => {
+    try {
+      let tmdbId = params.tmdbId;
+      if ((!tmdbId || Number(tmdbId) <= 0) && params.imdbId) {
+        const found = await getTmdbId(params.imdbId, params.type);
+        if (found > 0) tmdbId = found;
+      }
+      const subs = await fetchSubtitlesForTitle({
+        tmdbId,
+        imdbId: params.imdbId,
+        type: params.type,
+        season: params.season ?? 1,
+        episode: params.episode ?? 1,
+      });
+      log.info(`[Subtitles] Standalone fetch returned ${subs.length} track(s)`);
+      return subs;
+    } catch (err: any) {
+      log.warn(`[Subtitles] Standalone fetch failed: ${err?.message || err}`);
+      return [];
+    }
+  });
+
+  // Is this extraction result really playable? (playlist + first segment, same headers as the player)
+  ipcMain.handle('stream:probe', async (_event, res: ExtractedStreamResult, timeoutMs?: number) => {
+    try {
+      return await probeStream(res, typeof timeoutMs === 'number' ? timeoutMs : 6000);
+    } catch (err: any) {
+      return { ok: false, reason: err?.message || 'probe error', ms: 0 } as StreamProbeResult;
+    }
   });
 
   // Legacy VaPlayer IPC alias

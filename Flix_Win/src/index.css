@@ -1313,6 +1313,7 @@ button {
 }
 
 .player-dropdown-item {
+  background: transparent;   /* a bare <button> otherwise paints the UA's light default */
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1334,5 +1335,211 @@ button {
 
 
 
+
+/* ═════════════════════════════════════════════════════════════════════════════
+   Player "Projector" UI (desktop). Scoped to .player-ui-projector so the TV build
+   keeps its current look until it is approved. Flat glyphs on a soft fade, no
+   backdrop blur (cheap to paint), one violet moment: the play ring.
+   ═════════════════════════════════════════════════════════════════════════════ */
+.player-ui-projector {
+  --pj-surface: #14101F;
+  --pj-line: rgba(243, 241, 250, 0.14);
+  --pj-text: #F3F1FA;
+  --pj-muted: #8D88A3;
+  --pj-accent: #8B5CF7;
+}
+
+/* Titles in Outfit, numbers tabular so the time never jitters */
+.player-ui-projector .player-title {
+  font-family: 'Outfit', var(--font-display, sans-serif);
+  font-size: 18px !important;
+  font-weight: 600 !important;
+  letter-spacing: -0.01em;
+  color: var(--pj-text) !important;
+}
+.player-ui-projector .player-time {
+  font-family: 'Inter', sans-serif;
+  font-variant-numeric: tabular-nums;
+  font-size: 13px !important;
+  color: var(--pj-muted) !important;
+}
+
+/* Flat glyph buttons */
+.player-ui-projector .player-glass-btn,
+.player-ui-projector .player-icon-btn {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  color: var(--pj-text);
+  border-radius: 999px;
+  transition: background 0.14s ease, color 0.14s ease, transform 0.14s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.player-ui-projector .player-glass-btn {
+  min-height: 38px;
+  padding: 8px 12px;
+  font-family: 'Outfit', sans-serif;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+.player-ui-projector .player-icon-btn { width: 40px; height: 40px; }
+.player-ui-projector .player-glass-btn:hover,
+.player-ui-projector .player-icon-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: transparent;
+  box-shadow: none;
+  transform: none;
+}
+.player-ui-projector .player-glass-btn:active,
+.player-ui-projector .player-icon-btn:active { transform: scale(0.94); }
+.player-ui-projector .player-glass-btn:focus-visible,
+.player-ui-projector .player-icon-btn:focus-visible,
+.player-ui-projector .player-play-btn:focus-visible,
+.player-ui-projector .player-next-btn:focus-visible {
+  outline: 2px solid var(--pj-accent);
+  outline-offset: 2px;
+}
+
+/* Fade: dense enough behind the top controls to stay legible on bright scenes */
+.player-ui-projector .player-controls {
+  background: linear-gradient(
+    to bottom,
+    rgba(7, 6, 12, 0.82) 0,
+    rgba(7, 6, 12, 0.5) 96px,
+    rgba(7, 6, 12, 0) 210px,
+    rgba(7, 6, 12, 0) 60%,
+    rgba(7, 6, 12, 0.88) 100%
+  ) !important;
+}
+
+/* Create Room: a quiet violet tint instead of a loud gradient pill */
+.player-ui-projector .player-room-btn {
+  background: rgba(139, 92, 246, 0.16) !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  color: #D7C8FF !important;
+}
+.player-ui-projector .player-room-btn:hover { background: rgba(139, 92, 246, 0.28) !important; }
+
+/* The one bold element: a violet ring around play/pause */
+.player-ui-projector .player-play-btn {
+  position: relative;
+  width: 56px;
+  height: 56px;
+  background: rgba(20, 16, 31, 0.55);
+  border: 1.5px solid var(--pj-accent);
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  transition: background 0.14s ease, transform 0.14s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.player-ui-projector .player-play-btn:hover {
+  background: rgba(139, 92, 246, 0.22);
+  box-shadow: none;
+  transform: scale(1.04);
+}
+.player-ui-projector .player-play-btn:active { transform: scale(0.95); }
+.player-ui-projector .player-play-ring {
+  position: absolute;
+  inset: -1.5px;
+  border-radius: 50%;
+  border: 1.5px solid var(--pj-accent);
+  opacity: 0;
+  pointer-events: none;
+}
+.player-ui-projector .player-play-icon {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+.player-ui-projector .player-play-btn[data-playing="true"]  .player-play-icon--play  { opacity: 0; }
+.player-ui-projector .player-play-btn[data-playing="false"] .player-play-icon--pause { opacity: 0; }
+
+.player-ui-projector .player-next-btn {
+  background: rgba(139, 92, 246, 0.14);
+  border: 1px solid rgba(139, 92, 246, 0.4);
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  font-family: 'Outfit', sans-serif;
+  font-weight: 600;
+}
+.player-ui-projector .player-next-btn:hover {
+  background: rgba(139, 92, 246, 0.26);
+  border-color: rgba(139, 92, 246, 0.6);
+  box-shadow: none;
+  transform: none;
+}
+
+/* Timeline: a hairline that grows under the pointer. Its hit area stays generous. */
+.player-ui-projector .player-timeline {
+  height: 3px !important;
+  background-color: rgba(255, 255, 255, 0.22) !important;
+  border-radius: 2px !important;
+  transition: height 0.16s ease !important;
+}
+.player-ui-projector .player-timeline::before { content: ''; position: absolute; inset: -12px 0; }
+.player-ui-projector .player-timeline:hover { height: 6px !important; }
+.player-ui-projector .player-timeline > div:not(.scrub-tip) { border-radius: 2px !important; }
+.player-ui-projector .player-knob {
+  width: 12px !important;
+  height: 12px !important;
+  transform: translate(-50%, -50%) scale(0) !important;
+  transition: transform 0.14s cubic-bezier(0.16, 1, 0.3, 1) !important;
+}
+.player-ui-projector .player-timeline:hover .player-knob { transform: translate(-50%, -50%) scale(1) !important; }
+
+/* Menus: solid surface, hairline edge, no blur */
+.player-ui-projector .player-dropdown-glass {
+  background: rgba(20, 20, 26, 0.72);
+  backdrop-filter: blur(28px) saturate(1.5);
+  -webkit-backdrop-filter: blur(28px) saturate(1.5);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 14px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  color: #fff;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+}
+.player-ui-projector .player-dropdown-item { padding: 9px 12px; border-radius: 8px; transition: background 0.12s ease; }
+
+/* Hover is a faint lift, never colour; the selected row keeps the same surface */
+.player-ui-projector .player-dropdown-item:hover,
+.player-ui-projector .player-dropdown-glass button:hover { background-color: rgba(243, 241, 250, 0.07); color: #F3F1FA; }
+
+/* Settings: neutral graphite list that drills into one setting at a time */
+.player-ui-projector .st-list { gap: 0 !important; }
+.player-ui-projector .st-block { border-radius: 8px !important; }
+.player-ui-projector .st-block + .st-block { border-top: 1px solid rgba(243, 241, 250, 0.08); }
+.player-ui-projector .st-block > button { padding: 12px 10px !important; }
+.player-ui-projector .st-block > button:hover { background: rgba(243, 241, 250, 0.06) !important; }
+.player-ui-projector .st-block > div { border-top: none !important; }
+
+@media (prefers-reduced-motion: reduce) {
+  .player-ui-projector .player-timeline,
+  .player-ui-projector .player-knob { transition: none !important; }
+}
+
 @keyframes call-spin { to { transform: rotate(360deg); } }
 .spin { animation: call-spin 0.9s linear infinite; }
+
+.player-ui-projector .player-dropdown-glass input::placeholder { color: rgba(255,255,255,0.6); }
+
+/* Skip intro / credits button (desktop Projector UI) */
+.skip-seg-btn {
+  display: flex; align-items: center; gap: 8px;
+  padding: 11px 18px; border-radius: 12px; cursor: pointer;
+  color: #fff; font-size: 14.5px; font-weight: 600; font-family: inherit;
+  background: rgba(20, 20, 26, 0.72);
+  backdrop-filter: blur(24px) saturate(1.4);
+  -webkit-backdrop-filter: blur(24px) saturate(1.4);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+  -webkit-app-region: no-drag;
+}
+.skip-seg-btn:hover { background: rgba(40, 40, 50, 0.8); border-color: rgba(255, 255, 255, 0.34); }
+.skip-seg-btn:active { transform: scale(0.97); }

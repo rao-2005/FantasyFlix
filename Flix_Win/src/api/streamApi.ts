@@ -11,6 +11,91 @@ export interface ExtractedStreamData {
   selectedLanguage?: string;
 }
 
+/** Result of natively verifying that an extracted stream can really be played. */
+export interface StreamProbeResult {
+  ok: boolean;
+  reason?: string;
+  ms: number;
+  /** Which mirror actually played (TV: index into streamUrls; desktop: its URL). */
+  index?: number;
+  url?: string;
+}
+
+/**
+ * Put the mirror that the probe proved playable first, so playback never starts on a dead
+ * mirror that was listed ahead of it. No-op when the probe gave no hint.
+ */
+export function applyProbeOrder(res: ExtractedStreamData, pr: StreamProbeResult): void {
+  const urls = res.streamUrls;
+  if (!pr.ok || !urls || urls.length < 2) return;
+  let i = -1;
+  if (typeof pr.index === 'number' && pr.index > 0 && pr.index < urls.length) i = pr.index;
+  else if (pr.url) i = urls.indexOf(pr.url);
+  if (i > 0) res.streamUrls = [urls[i], ...urls.slice(0, i), ...urls.slice(i + 1)];
+}
+
+/**
+ * Abort all in-flight extraction work (hidden windows / WebViews / requests) that was started
+ * with this `runId`. Fire-and-forget; a no-op when the native side has no cancel support.
+ */
+export function cancelStreamRun(runId: string | null | undefined): void {
+  if (!runId) return;
+  try {
+    const api = (window as any).electronAPI?.stream;
+    if (typeof api?.cancelRun === 'function') api.cancelRun(runId);
+  } catch (e) {
+    console.warn('[StreamApi] cancelRun failed:', e);
+  }
+}
+
+/**
+ * Ask the native layer whether an extracted result is actually playable (playlist + first
+ * segment / first bytes reachable with the player's Referer/Origin rules). Extraction success
+ * alone is not enough: a server can return URLs on dead hosts. When the native side has no
+ * probe support (or throws), the result is treated as OK so behaviour is unchanged.
+ */
+export async function probeStream(res: ExtractedStreamData, timeoutMs = 6000): Promise<StreamProbeResult> {
+  const t0 = Date.now();
+  try {
+    const api = (window as any).electronAPI?.stream;
+    if (typeof api?.probe !== 'function') return { ok: true, ms: 0 };
+    const out = await Promise.race([
+      api.probe(res, timeoutMs),
+      new Promise<StreamProbeResult>(r =>
+        setTimeout(() => r({ ok: false, reason: 'probe timeout', ms: Date.now() - t0 }), timeoutMs + 2000)
+      ),
+    ]);
+    if (out && typeof out.ok === 'boolean') return { ok: out.ok, reason: out.reason, ms: out.ms ?? (Date.now() - t0) };
+    return { ok: true, ms: Date.now() - t0 };
+  } catch (e: any) {
+    console.warn('[StreamApi] probe failed unexpectedly, treating as ok:', e);
+    return { ok: true, reason: e?.message, ms: Date.now() - t0 };
+  }
+}
+
+/**
+ * Subtitles for a title, asked for directly instead of taking whatever the winning server happened
+ * to include. Sniffer-based providers return none, which is why the captions list could come up
+ * empty on a title that has 20+ tracks available.
+ */
+export async function fetchSubtitlesForTitle(params: {
+  tmdbId?: number | string;
+  imdbId?: string;
+  type: 'movie' | 'tv';
+  season?: number;
+  episode?: number;
+}): Promise<Array<{ label: string; lang: string; url: string; fps?: number; release?: string }>> {
+  try {
+    const api = (window as any).electronAPI?.stream;
+    if (typeof api?.subtitles !== 'function') return [];
+    const out = await api.subtitles(params);
+    return Array.isArray(out) ? out : [];
+  } catch (e: any) {
+    console.warn('[StreamApi] subtitle fetch failed:', e?.message || e);
+    return [];
+  }
+}
+
 export async function fetchProviderStream(params: {
   providerId: string;
   tmdbId?: number | string;
@@ -19,6 +104,10 @@ export async function fetchProviderStream(params: {
   episode?: number;
   embedUrl: string;
   imdbId?: string;
+  /** Unique id of the race run; natives register in-flight work under it for cancelRun(). */
+  runId?: string;
+  /** 0-based priority within the run (0 = highest). Natives order their sniffer queue by it. */
+  priority?: number;
 }): Promise<ExtractedStreamData> {
   const electronAPI = (window as any).electronAPI;
 

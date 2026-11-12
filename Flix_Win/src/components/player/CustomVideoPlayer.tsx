@@ -1,35 +1,25 @@
-import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState, useCallback, useMemo } from 'react';
 import Hls from 'hls.js';
-import {
-  Play,
-  Pause,
-  Volume1,
-  Volume2,
-  VolumeX,
-  Maximize,
-  Minimize,
-  RotateCcw,
-  RotateCw,
-  Settings,
-  Layers,
-  Loader2,
-  AlertTriangle,
-  RefreshCw,
-  ArrowLeft,
-  Subtitles,
-  Check,
-  Type,
-  ChevronDown,
-  Gauge,
-  Timer,
-  Globe,
-} from 'lucide-react';
+import { Play, Pause, Volume1, Volume2, VolumeX, Maximize, Minimize, RotateCcw, RotateCw, Settings, Layers, Loader2, AlertTriangle, RefreshCw, ArrowLeft, Subtitles, Check, Type, MonitorPlay, MoveHorizontal, FastForward, Languages, Search, SkipForward, ChevronLeft, ChevronRight } from 'lucide-react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { fetchSubtitleContent } from '../../api/streamApi';
 import { usePlayerPreferencesStore } from '../../store/playerPreferencesStore';
+import {
+  PROJECTOR_UI,
+  motionOn,
+  EASE,
+  revealControls,
+  swapPlayPause,
+  pulseRing,
+  seekPop,
+  menuRefTopRight,
+  menuRefBottomRight,
+} from './playerMotion';
+import { gsap } from 'gsap';
+import type { Segments, Segment } from '../../api/segmentsApi';
+import { ScrubPreview } from './ScrubPreview';
+import { BufferingIndicator } from './BufferingIndicator';
 
-// Android TV shell: top-bar buttons show only their icon (the labels are too wide for a TV).
-const IS_TV = typeof window !== 'undefined' && !!(window as any).electronAPI?.isTV;
 
 export interface SubtitleCue {
   start: number;
@@ -110,7 +100,9 @@ export interface CustomVideoPlayerProps {
   initialTime?: number;
   initialMirror?: number;
   thumbnailsUrl?: string;
-  subtitles?: Array<{ label?: string; lang?: string; file?: string; url?: string }>;
+  /** intro / recap / credits markers (TheIntroDB), desktop only */
+  segments?: Segments;
+  subtitles?: Array<{ label?: string; lang?: string; file?: string; url?: string; fps?: number; release?: string }>;
   onBack?: () => void;
   headerRight?: React.ReactNode;
   onTimeUpdate?: (currentTime: number, duration: number) => void;
@@ -146,6 +138,59 @@ const SUBTITLE_SIZE_PRESETS = [
   { label: '200%', val: 200, name: 'Huge' },
 ];
 
+// ─── Audio-track language matching ────────────────────────────────────────────────
+// Providers label a stream "Hindi" while the manifest names its audio track "hin", "Hindi - Stereo"
+// or "audio_hi". Exact string matching missed those, so the track never switched and the default
+// (usually English) kept playing under the chosen label. Everything below compares canonical names.
+const LANG_ALIASES: Record<string, string> = {
+  en: 'english', eng: 'english', hi: 'hindi', hin: 'hindi', ta: 'tamil', tam: 'tamil',
+  te: 'telugu', tel: 'telugu', ml: 'malayalam', mal: 'malayalam', kn: 'kannada', kan: 'kannada',
+  bn: 'bengali', ben: 'bengali', mr: 'marathi', mar: 'marathi', pa: 'punjabi', pan: 'punjabi',
+  ur: 'urdu', urd: 'urdu', es: 'spanish', spa: 'spanish', esp: 'spanish', fr: 'french',
+  fra: 'french', fre: 'french', de: 'german', deu: 'german', ger: 'german', it: 'italian',
+  ita: 'italian', ja: 'japanese', jpn: 'japanese', ko: 'korean', kor: 'korean', ru: 'russian',
+  rus: 'russian', pt: 'portuguese', por: 'portuguese', ar: 'arabic', ara: 'arabic',
+  zh: 'chinese', zho: 'chinese', chi: 'chinese', mandarin: 'chinese', tr: 'turkish', tur: 'turkish',
+  id: 'indonesian', ind: 'indonesian', th: 'thai', tha: 'thai', vi: 'vietnamese', vie: 'vietnamese',
+  pl: 'polish', pol: 'polish', nl: 'dutch', nld: 'dutch', dut: 'dutch',
+};
+const KNOWN_LANGS = new Set(Object.values(LANG_ALIASES));
+/** "Hindi - Stereo" / "hin" / "audio_hi" -> "hindi". Unknown values fall back to cleaned text. */
+function canonLang(value?: string | null): string {
+  if (!value) return '';
+  const cleaned = String(value)
+    .toLowerCase()
+    .replace(/[_\-]+/g, ' ')
+    .replace(/\b(audio|sound|stereo|surround|track|dub|dubbed|original|orig|aac|ac3|eac3|dts|mp3|opus|2\.0|5\.1|7\.1)\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const tokens = [cleaned, ...cleaned.split(/[ ()\[\],/|]+/).filter(Boolean)];
+  for (const tok of tokens) {
+    if (KNOWN_LANGS.has(tok)) return tok;
+    if (LANG_ALIASES[tok]) return LANG_ALIASES[tok];
+  }
+  return cleaned;
+}
+/** Index of the audio track for `lang`, or -1. Exact canonical match first, then a loose contains. */
+function findAudioTrack(tracks: Array<{ name?: string; lang?: string }>, lang?: string): number {
+  const want = canonLang(lang);
+  if (!want || !tracks || tracks.length === 0) return -1;
+  const exact = tracks.findIndex((t) => canonLang(t.name) === want || canonLang(t.lang) === want);
+  if (exact !== -1) return exact;
+  return tracks.findIndex((t) => `${t.name || ''} ${t.lang || ''}`.toLowerCase().includes(want));
+}
+
+// Skip button slides in once when it mounts (stable identity: no replay on re-render).
+const skipBtnRef = (el: HTMLElement | null) => {
+  if (el && motionOn()) gsap.fromTo(el, { x: 18, autoAlpha: 0 }, { x: 0, autoAlpha: 1, duration: 0.24, ease: EASE.out, clearProps: 'transform,opacity,visibility' });
+};
+
+// Selected row in menus: Projector keeps rows neutral (brighter text + a violet tick), TV keeps the tint.
+const SEL_BG = PROJECTOR_UI ? 'transparent' : 'rgba(139,92,246,0.2)';
+const SEL_FG = PROJECTOR_UI ? '#F3F1FA' : 'var(--accent, #8b5cf6)';
+const UNSEL_FG = PROJECTOR_UI ? 'rgba(255,255,255,0.88)' : '#fff';
+const TICK = PROJECTOR_UI ? '#8B5CF7' : undefined;
+
 export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   streamUrls,
   languages,
@@ -165,6 +210,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   onPause,
   onEnded,
   onNextEpisode,
+  segments,
   hasNextEpisode,
   isFullscreen: propIsFullscreen,
   onToggleFullscreen,
@@ -198,11 +244,25 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   const [hlsAudioTracks, setHlsAudioTracks] = useState<Array<{ id: number; name: string; lang?: string }>>([]);
 
   // Multi-Language stream support (combines extracted server language list + HLS embedded audio tracks)
+  const swappedAudioProviders = usePlayerPreferencesStore((st) => st.swappedAudioProviders);
+  const toggleSwappedAudio = usePlayerPreferencesStore((st) => st.toggleSwappedAudio);
+
+  // The provider's labels, with the viewer's correction applied. Labels stay put and the URLs trade
+  // places, so "Hindi" keeps meaning Hindi and simply points at the other stream.
+  const audioSwapped = Boolean(providerId && swappedAudioProviders?.[providerId]);
+  const langEntries = useMemo(() => {
+    if (!languages || languages.length !== 2 || !audioSwapped) return languages;
+    return [
+      { ...languages[0], url: languages[1].url, headers: languages[1].headers },
+      { ...languages[1], url: languages[0].url, headers: languages[0].headers },
+    ];
+  }, [languages, audioSwapped]);
+
   const availableLanguages = useMemo(() => {
     const seen = new Set<string>();
     const list: string[] = [];
-    if (languages && languages.length > 0) {
-      for (const item of languages) {
+    if (langEntries && langEntries.length > 0) {
+      for (const item of langEntries) {
         if (item.language && !seen.has(item.language.toLowerCase())) {
           seen.add(item.language.toLowerCase());
           list.push(item.language);
@@ -218,11 +278,11 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       }
     }
     return list;
-  }, [languages, hlsAudioTracks]);
+  }, [langEntries, hlsAudioTracks]);
 
   const [currentLanguage, setCurrentLanguage] = useState<string>(() => {
     if (selectedLanguage) return selectedLanguage;
-    if (languages && languages.length > 0) return languages[0].language;
+    if (langEntries && langEntries.length > 0) return langEntries[0].language;
     return '';
   });
 
@@ -248,30 +308,28 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   // Keep Hls.js audioTrack in sync with currentLanguage
   useEffect(() => {
     if (!currentLanguage || !hlsRef.current || !hlsRef.current.audioTracks) return;
-    const curLower = (currentLanguage || '').toLowerCase();
     const tracks = hlsRef.current.audioTracks;
-    const trackIdx = tracks.findIndex(
-      (t) => (t.name || '').toLowerCase() === curLower ||
-             (t.lang || '').toLowerCase() === curLower
-    );
+    const trackIdx = findAudioTrack(tracks, currentLanguage);
     if (trackIdx !== -1 && hlsRef.current.audioTrack !== trackIdx) {
       hlsRef.current.audioTrack = trackIdx;
+    } else if (trackIdx === -1 && tracks.length > 1) {
+      console.warn(`[CustomVideoPlayer] No audio track matches "${currentLanguage}" (have: ${tracks.map(t => t.name || t.lang).join(', ')})`);
     }
   }, [currentLanguage, hlsAudioTracks]);
 
   const streamsForCurrentLang = useMemo(() => {
-    if (!languages || languages.length === 0) return streamUrls;
+    if (!langEntries || langEntries.length === 0) return streamUrls;
     const curLower = (currentLanguage || '').toLowerCase();
-    const matched = languages.filter(
+    const matched = langEntries.filter(
       (l) => l && l.language && l.language.toLowerCase() === curLower
     );
     if (matched.length > 0) {
       return matched.map((l) => l.url);
     }
     return streamUrls;
-  }, [languages, currentLanguage, streamUrls]);
+  }, [langEntries, currentLanguage, streamUrls]);
 
-  const effectiveStreamUrls = (languages && languages.length > 0) ? streamsForCurrentLang : streamUrls;
+  const effectiveStreamUrls = (langEntries && langEntries.length > 0) ? streamsForCurrentLang : streamUrls;
 
   // Stream mirror selection - initialized to initialMirror if provided
   const [currentStreamIndex, setCurrentStreamIndex] = useState(() => {
@@ -296,10 +354,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
 
     // Check if the current HLS stream has this audio track
     if (hlsRef.current && hlsRef.current.audioTracks && hlsRef.current.audioTracks.length > 0) {
-      const trackIdx = hlsRef.current.audioTracks.findIndex(
-        (t) => (t.name || '').toLowerCase() === lang.toLowerCase() ||
-               (t.lang || '').toLowerCase() === lang.toLowerCase()
-      );
+      const trackIdx = findAudioTrack(hlsRef.current.audioTracks, lang);
       if (trackIdx !== -1) {
         hlsRef.current.audioTrack = trackIdx;
         setCurrentLanguage(lang);
@@ -311,7 +366,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
 
     // Check if target language uses the same stream URL (embedded audio track waiting to load)
     const currentStream = effectiveStreamUrls[currentStreamIndex] || streamUrls[0];
-    const targetStream = languages?.find((l) => l.language.toLowerCase() === lang.toLowerCase())?.url;
+    const targetStream = langEntries?.find((l) => l.language.toLowerCase() === lang.toLowerCase())?.url;
     if (targetStream && currentStream && targetStream === currentStream) {
       setCurrentLanguage(lang);
       onLanguageChange?.(lang);
@@ -328,7 +383,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     setCurrentLanguage(lang);
     setCurrentStreamIndex(0);
     onLanguageChange?.(lang);
-  }, [currentLanguage, effectiveStreamUrls, currentStreamIndex, streamUrls, languages, onLanguageChange, clearMirrorStallTimer]);
+  }, [currentLanguage, effectiveStreamUrls, currentStreamIndex, streamUrls, langEntries, onLanguageChange, clearMirrorStallTimer]);
 
   const appliedInitialMirrorRef = useRef(false);
   useEffect(() => {
@@ -407,6 +462,8 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     setPlaybackSpeed,
     setPreferredQuality,
     setSubtitleSize,
+    skipMode = 'button',
+    setSkipMode,
   } = usePlayerPreferencesStore();
   const [activeHlsLevel, setActiveHlsLevel] = useState<number>(-1);
 
@@ -475,14 +532,34 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   const [showSettingsMenu, setShowSettingsMenu] = useState(false);
   const [showServerMenu, setShowServerMenu] = useState(false);
   const [showSubtitlesMenu, setShowSubtitlesMenu] = useState(false);
-  const [expandedSetting, setExpandedSetting] = useState<'quality' | 'subtitleSize' | 'subtitleTiming' | 'speed' | 'language' | null>(null);
+  const settingsListRef = useRef<HTMLDivElement>(null);
+  const [expandedSetting, setExpandedSetting] = useState<'quality' | 'subtitleSize' | 'subtitleTiming' | 'speed' | 'language' | 'skip' | null>(null);
   const [selectedSubtitle, setSelectedSubtitle] = useState<number>(-1);
   const [subtitleSearch, setSubtitleSearch] = useState('');
 
   // Track if any menu is open (subtitles, settings, server mirror, language, season, episode, etc.)
   const isInternalMenuOpen = showSettingsMenu || showSubtitlesMenu || showServerMenu || showLanguageMenu;
   const isAnyMenuOpen = isInternalMenuOpen || Boolean(isExternalMenuOpen);
+
+  // Settings drills in and out. The panel sizes itself to the new content straight away (a height
+  // tween exposed an empty, oversized box while the content was still hidden); only the content
+  // moves: the list slides in from the side you are heading toward and its rows follow quickly.
+  const prevExpandedRef = useRef<typeof expandedSetting>(null);
+  useLayoutEffect(() => {
+    const list = settingsListRef.current;
+    if (!showSettingsMenu || !list) { prevExpandedRef.current = null; return; }
+    const prev = prevExpandedRef.current;
+    prevExpandedRef.current = expandedSetting;
+    if (prev === expandedSetting || !motionOn()) return;
+    const dir = expandedSetting ? 1 : -1;
+    const rows = Array.from(list.querySelectorAll<HTMLElement>('.st-block button')).slice(0, 12);
+    gsap.killTweensOf([list, ...rows]);
+    const tl = gsap.timeline({ defaults: { ease: EASE.out } });
+    tl.fromTo(list, { x: 14 * dir, autoAlpha: 0 }, { x: 0, autoAlpha: 1, duration: 0.16, clearProps: 'transform,opacity,visibility' }, 0)
+      .fromTo(rows, { y: 4, autoAlpha: 0.2 }, { y: 0, autoAlpha: 1, duration: 0.16, stagger: 0.014, clearProps: 'transform,opacity,visibility' }, 0.02);
+  }, [expandedSetting, showSettingsMenu]);
   const isAnyMenuOpenRef = useRef(false);
+  const pointerOverBarsRef = useRef(false);   // pointer is resting on the top/bottom bars: keep them up
   isAnyMenuOpenRef.current = isAnyMenuOpen;
 
   // Subtitle cue parsing & active caption state
@@ -525,15 +602,25 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     [updateActiveCaption]
   );
 
-  // Auto-select first English subtitle when available
+  // Captions are picked to match the audio. Subtitles now arrive for every server (they used to be
+  // missing on sniffer-based ones), and defaulting to English put English captions over Hindi audio.
+  // When the audio language is known, only a matching track is turned on; otherwise English, as before.
+  // A manual choice from the menu — including Off — is never overridden.
+  const userChoseSubtitleRef = useRef(false);
   useEffect(() => {
-    if (subtitles && subtitles.length > 0 && selectedSubtitle === -1) {
-      const engIdx = subtitles.findIndex((s) => s.label?.toLowerCase().includes('english'));
-      if (engIdx >= 0) {
-        setSelectedSubtitle(engIdx);
-      }
+    if (userChoseSubtitleRef.current) return;
+    if (!subtitles || subtitles.length === 0 || selectedSubtitle !== -1) return;
+    const idxFor = (want: string) =>
+      subtitles.findIndex((sub) => canonLang(sub.label) === want || canonLang(sub.lang) === want);
+    const audio = canonLang(currentLanguage);
+    if (audio) {
+      const i = idxFor(audio);
+      if (i >= 0) setSelectedSubtitle(i);
+      return;                       // audio language known but unmatched: leave captions off
     }
-  }, [subtitles]);
+    const engIdx = idxFor('english');
+    if (engIdx >= 0) setSelectedSubtitle(engIdx);
+  }, [subtitles, currentLanguage]);
 
   // Load and parse subtitle tracks whenever selection changes
   useEffect(() => {
@@ -556,7 +643,14 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     fetchSubtitleContent(subUrl).then((rawText) => {
       if (isCancelled || !rawText) return;
 
-      const parsed = parseSubtitles(rawText);
+      let parsed = parseSubtitles(rawText);
+      // A track timed for a 25 fps (PAL) release runs ~4.3% fast against the 23.976 fps streams
+      // these servers carry: fine at the start, two minutes early by the end of an episode. Rescale it.
+      const trackFps = Number((sub as any).fps) || 0;
+      if (trackFps >= 24.9 && trackFps <= 25.1) {
+        const k = 25 / 23.976;
+        parsed = parsed.map((c) => ({ ...c, start: c.start * k, end: c.end * k }));
+      }
       setCues(parsed);
 
       try {
@@ -831,7 +925,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     }
 
     hideControlsTimer.current = setTimeout(() => {
-      if (videoRef.current && !videoRef.current.paused && !isAnyMenuOpenRef.current) {
+      if (videoRef.current && !videoRef.current.paused && !isAnyMenuOpenRef.current && !pointerOverBarsRef.current) {
         setShowControls(false);
       }
     }, 2800);
@@ -857,6 +951,41 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   }, [initialTime]);
 
   const networkRetryCountRef = useRef(0);
+
+  // Progress watchdog. A stream can stall AFTER it started (corrupt segment, dead CDN host) without
+  // raising a fatal error, and the one-shot start guard below treats "not paused + has data" as healthy,
+  // so playback sat on the spinner forever. If the position has not advanced for STALL_MS while the video
+  // is supposed to be playing, move to the next mirror; with none left, report failure so the page can
+  // fail over to another server.
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !activeStreamUrl) return;
+    const STALL_MS = 20000;
+    let lastPos = video.currentTime;
+    let since = Date.now();
+    const timer = setInterval(() => {
+      const v = videoRef.current;
+      if (!v) return;
+      if (v.paused || v.ended) { lastPos = v.currentTime; since = Date.now(); return; }
+      if (Math.abs(v.currentTime - lastPos) > 0.25 && v.readyState >= 2) {
+        lastPos = v.currentTime;
+        since = Date.now();
+        return;
+      }
+      if (Date.now() - since < STALL_MS) return;
+      since = Date.now();
+      console.warn(`[CustomVideoPlayer] Playback stalled at ${v.currentTime.toFixed(1)}s on mirror ${currentStreamIndex + 1}`);
+      if (effectiveStreamUrls.length > currentStreamIndex + 1) {
+        initialTimeRef.current = v.currentTime;      // keep the position across the mirror switch
+        setCurrentStreamIndex((prev) => prev + 1);
+      } else {
+        setIsLoading(false);
+        setErrorMessage('Playback stalled on this server.');
+        onAllMirrorsFailed?.();
+      }
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [activeStreamUrl, currentStreamIndex, effectiveStreamUrls.length, onAllMirrorsFailed]);
 
   // Initialize playback (HLS or Native MP4)
   useEffect(() => {
@@ -921,6 +1050,19 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       });
       hlsRef.current = hls;
 
+      // Diagnostic: does the URL being played actually belong to the selected language? `match`
+      // is the whole question: true = the server mislabels its own audio, false = we pick wrong.
+      {
+        const wanted = (langEntries || []).find(
+          (l) => l && l.language && l.language.toLowerCase() === (currentLanguage || '').toLowerCase(),
+        );
+        console.warn(                                // warn: main.ts only forwards level >= 2 to the log
+          `[CustomVideoPlayer] language="${currentLanguage || '-'}" match=${wanted ? String(wanted.url === activeStreamUrl).toUpperCase() : 'NO-ENTRY'} ` +
+          `mirror=${currentStreamIndex}/${effectiveStreamUrls.length} ` +
+          `playing=…${String(activeStreamUrl).slice(-46)} ` +
+          `wanted=…${wanted ? String(wanted.url).slice(-46) : '-'}`,
+        );
+      }
       hls.loadSource(activeStreamUrl);
       hls.attachMedia(video);
 
@@ -1014,10 +1156,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
             }))
           );
           if (currentLanguage) {
-            const trackIdx = hls.audioTracks.findIndex(
-              (t) => (t.name || '').toLowerCase() === currentLanguage.toLowerCase() ||
-                     (t.lang || '').toLowerCase() === currentLanguage.toLowerCase()
-            );
+            const trackIdx = findAudioTrack(hls.audioTracks, currentLanguage);
             if (trackIdx !== -1 && hls.audioTrack !== trackIdx) {
               hls.audioTrack = trackIdx;
             }
@@ -1035,10 +1174,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
             }))
           );
           if (currentLanguage) {
-            const trackIdx = data.audioTracks.findIndex(
-              (t) => (t.name || '').toLowerCase() === currentLanguage.toLowerCase() ||
-                     (t.lang || '').toLowerCase() === currentLanguage.toLowerCase()
-            );
+            const trackIdx = findAudioTrack(data.audioTracks, currentLanguage);
             if (trackIdx !== -1 && hls.audioTrack !== trackIdx) {
               hls.audioTrack = trackIdx;
             }
@@ -1049,7 +1185,9 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       hls.on(Hls.Events.AUDIO_TRACK_SWITCHED, (_event, data) => {
         if (hls.audioTracks && hls.audioTracks[data.id]) {
           const switched = hls.audioTracks[data.id];
-          if (switched.name && switched.name.toLowerCase() !== currentLanguage.toLowerCase()) {
+          // Only relabel when the track really is a different language. "hin" switching in for the
+          // chosen "Hindi" is the same language, and renaming the label there used to swap the UI.
+          if (switched.name && canonLang(switched.name) !== canonLang(currentLanguage)) {
             setCurrentLanguage(switched.name);
           }
         }
@@ -1462,6 +1600,14 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     if (!container) return;
 
     const onWheel = (e: WheelEvent) => {
+      // A menu/list is open (language, mirror, subtitles, season, episode, server...): the wheel
+      // scrolls that list. It must never change the volume underneath it.
+      if (isAnyMenuOpenRef.current) return;
+      // Pointer over any scrollable area inside the player: let it scroll instead.
+      for (let n = e.target as HTMLElement | null; n && n !== container; n = n.parentElement) {
+        const oy = getComputedStyle(n).overflowY;
+        if ((oy === 'auto' || oy === 'scroll') && n.scrollHeight > n.clientHeight + 1) return;
+      }
       e.preventDefault();
       const video = videoRef.current;
       if (!video) return;
@@ -1539,12 +1685,64 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     }
   };
 
+  // ── Projector UI motion (desktop). All tweens live in playerMotion.ts ──────────────────────
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const playIconRef = useRef<HTMLSpanElement>(null);
+  const pauseIconRef = useRef<HTMLSpanElement>(null);
+  const ringRef = useRef<HTMLSpanElement>(null);
+  const playStateSeenRef = useRef(false);
+
+  // Controls appear as one choreographed moment (top drops, bottom rises, buttons stagger).
+  useLayoutEffect(() => {
+    if (showControls) revealControls(overlayRef.current);
+  }, [showControls]);
+
+  // Play <-> pause glyph swap + a single ring pulse, whatever triggered it (click, Space, remote).
+  useEffect(() => {
+    if (!playStateSeenRef.current) { playStateSeenRef.current = true; return; }
+    swapPlayPause(playIconRef.current, pauseIconRef.current, isPlaying);
+    pulseRing(ringRef.current);
+  }, [isPlaying]);
+
   const progressPercent = duration > 0 ? (currentTime / duration) * 100 : 0;
+
+  // ── Skip intro / credits (TheIntroDB markers) ─────────────────────────────
+  const segs: Segments = PROJECTOR_UI && skipMode !== 'off' ? (segments || []) : [];
+  const segEnd = (g: Segment) => (g.end == null ? duration : Math.min(g.end, duration || g.end));
+  // The button shows from 3 s before a segment starts until it ends.
+  // With a next episode, the existing Next Episode card already covers credits: no second button.
+  const creditsHandledByCard = Boolean(hasNextEpisode && onNextEpisode);
+  const activeSeg: Segment | undefined = duration > 0
+    ? segs.find(g => !(creditsHandledByCard && (g.kind === 'credits' || g.kind === 'preview'))
+        && currentTime >= g.start - 3 && currentTime < segEnd(g) - 0.5)
+    : undefined;
+  const skipLabel = !activeSeg ? '' :
+    activeSeg.kind === 'intro' ? 'Skip intro' :
+    activeSeg.kind === 'recap' ? 'Skip recap' :
+    'Skip credits';
+  const doSkip = useCallback((g: Segment) => {
+    const v = videoRef.current;
+    if (!v) return;
+    const toEnd = g.end == null || (duration > 0 && g.end >= duration - 2);
+    if ((g.kind === 'credits' || g.kind === 'preview') && toEnd && hasNextEpisode && onNextEpisode) { onNextEpisode(); return; }
+    v.currentTime = toEnd ? Math.max(0, (duration || v.duration) - 0.5) : (g.end as number);
+  }, [duration, hasNextEpisode, onNextEpisode]);
+  // Auto-skip: once per segment, only when playback actually enters it.
+  const autoSkippedRef = useRef<Set<string>>(new Set());
+  useEffect(() => { autoSkippedRef.current = new Set(); }, [segments]);
+  useEffect(() => {
+    if (skipMode !== 'auto' || !activeSeg || currentTime < activeSeg.start) return;
+    const k = `${activeSeg.kind}:${activeSeg.start}`;
+    if (autoSkippedRef.current.has(k)) return;
+    autoSkippedRef.current.add(k);
+    doSkip(activeSeg);
+  }, [skipMode, activeSeg, currentTime, doSkip]);
   const bufferPercent = duration > 0 ? (buffered / duration) * 100 : 0;
 
   return (
     <div
       ref={containerRef}
+      className={PROJECTOR_UI ? 'player-ui-projector' : undefined}
       onMouseMove={triggerControls}
       onClick={handleVideoClick}
       style={{
@@ -1723,15 +1921,21 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
               alignItems: 'center',
               justifyContent: 'center',
               gap: 12,
-              background: 'rgba(0,0,0,0.4)',
+              background: PROJECTOR_UI ? 'rgba(7,6,12,0.55)' : 'rgba(0,0,0,0.4)',
               zIndex: 15,
               pointerEvents: 'none',
             }}
           >
-            <Loader2 className="animate-spin" size={48} color="var(--accent, #8b5cf6)" />
-            <span style={{ fontSize: 13, color: 'rgba(255,255,255,0.7)', fontWeight: 500 }}>
-              Buffering stream…
-            </span>
+            {PROJECTOR_UI ? (
+              <BufferingIndicator />
+            ) : (
+              <>
+                <Loader2 className="animate-spin" size={48} color="var(--accent, #8b5cf6)" />
+                <span style={{ fontSize: 13, color: 'rgba(255,255,255,0.7)', fontWeight: 500 }}>
+                  Buffering stream…
+                </span>
+              </>
+            )}
           </motion.div>
         )}
       </AnimatePresence>
@@ -1835,8 +2039,12 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
         {seekFeedback && (
           <motion.div
             key={seekFeedback.id}
-            initial={{ opacity: 0, scale: 0.65 }}
-            animate={{ opacity: 1, scale: 1 }}
+            ref={(el: HTMLDivElement | null) => {
+              // Pop once, when this badge mounts (React re-runs ref callbacks on re-render).
+              if (el && el.dataset.popped !== '1') { el.dataset.popped = '1'; seekPop(el, seekFeedback.side); }
+            }}
+            initial={PROJECTOR_UI ? false : { opacity: 0, scale: 0.65 }}
+            animate={PROJECTOR_UI ? undefined : { opacity: 1, scale: 1 }}
             exit={{ opacity: 0, scale: 0.8 }}
             transition={{ duration: 0.2 }}
             style={{
@@ -1854,7 +2062,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
               borderRadius: '50%',
               background: 'rgba(0, 0, 0, 0.72)',
               border: '1px solid rgba(255, 255, 255, 0.18)',
-              backdropFilter: 'blur(8px)',
+              backdropFilter: PROJECTOR_UI ? 'none' : 'blur(8px)',
               boxShadow: '0 8px 24px rgba(0, 0, 0, 0.6)',
               color: '#fff',
               zIndex: 20,
@@ -1934,7 +2142,19 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
         }}
       >
         <div
-          style={{
+          style={PROJECTOR_UI ? {
+            display: 'flex',
+            alignItems: 'center',
+            gap: 12,
+            padding: '12px 18px',
+            borderRadius: 999,
+            background: '#14101F',
+            border: '1px solid rgba(243,241,250,0.14)',
+            boxShadow: '0 10px 28px rgba(0,0,0,0.55)',
+            color: '#F3F1FA',
+            transform: volumeVisible ? 'translateY(0)' : 'translateY(6px)',
+            transition: 'transform 0.22s cubic-bezier(0.16,1,0.3,1)',
+          } : {
             display: 'flex',
             flexDirection: 'column',
             alignItems: 'center',
@@ -1955,19 +2175,19 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
         >
           {volumeFeedback && (
             volumeFeedback.muted || volumeFeedback.level === 0 ? (
-              <VolumeX size={30} />
+              <VolumeX size={PROJECTOR_UI ? 20 : 30} />
             ) : volumeFeedback.level < 0.5 ? (
-              <Volume1 size={30} />
+              <Volume1 size={PROJECTOR_UI ? 20 : 30} />
             ) : (
-              <Volume2 size={30} />
+              <Volume2 size={PROJECTOR_UI ? 20 : 30} />
             )
           )}
           {/* Volume bar — CSS transition slides it smoothly */}
           <div style={{
-            width: 56,
+            width: PROJECTOR_UI ? 120 : 56,
             height: 4,
             borderRadius: 2,
-            background: 'rgba(255, 255, 255, 0.2)',
+            background: 'rgba(243, 241, 250, 0.18)',
             overflow: 'hidden',
           }}>
             <div style={{
@@ -1976,17 +2196,31 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                 : '0%',
               height: '100%',
               borderRadius: 2,
-              background: 'linear-gradient(90deg, #a78bfa, #8b5cf6)',
+              background: PROJECTOR_UI ? '#F3F1FA' : 'linear-gradient(90deg, #a78bfa, #8b5cf6)',
               transition: 'width 0.12s ease',
             }} />
           </div>
-          <span style={{ fontSize: 12, fontWeight: 700, opacity: 0.85 }}>
+          <span style={{ fontSize: 13, fontWeight: 600, opacity: 0.9, fontVariantNumeric: 'tabular-nums', minWidth: PROJECTOR_UI ? 42 : undefined, textAlign: 'right' }}>
             {volumeFeedback
               ? (volumeFeedback.muted ? 'Muted' : `${Math.round(volumeFeedback.level * 100)}%`)
               : ''}
           </span>
         </div>
       </div>
+
+      {/* Skip intro / recap / credits */}
+      {activeSeg && (
+        <button
+          key={`${activeSeg.kind}-${activeSeg.start}`}
+          ref={skipBtnRef}
+          onClick={(e) => { e.stopPropagation(); doSkip(activeSeg); }}
+          className="skip-seg-btn"
+          style={{ position: 'absolute', right: 28, bottom: 112, zIndex: 28 }}
+        >
+          <SkipForward size={16} />
+          <span>{skipLabel}</span>
+        </button>
+      )}
 
       {/* ── OVERLAY CONTROLS ── */}
       <AnimatePresence>
@@ -1996,6 +2230,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.18 }}
+            ref={overlayRef}
             className="player-controls"
             onClick={handleVideoClick}
             style={{
@@ -2006,7 +2241,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
               justifyContent: 'space-between',
               background:
                 'linear-gradient(to bottom, rgba(0,0,0,0.7) 0%, rgba(0,0,0,0) 25%, rgba(0,0,0,0) 65%, rgba(0,0,0,0.85) 100%)',
-              padding: isFullscreen ? '24px 28px' : '52px 28px 24px 28px',
+              padding: isFullscreen ? '14px 28px 24px 28px' : '26px 28px 24px 28px',   // top kept just clear of the macOS window buttons
               zIndex: 10,
               pointerEvents: 'auto',
             }}
@@ -2014,13 +2249,16 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
             {/* Top Bar (Back Button, Title, Server Mirrors & Header Right Controls) */}
             <div
               className="player-interactive"
+              data-pm="top"
+              onMouseEnter={() => { pointerOverBarsRef.current = true; }}
+              onMouseLeave={() => { pointerOverBarsRef.current = false; triggerControls(); }}
               onClick={(e) => e.stopPropagation()}
               style={{
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',
                 width: '100%',
-                paddingTop: isFullscreen ? 4 : 8,
+                paddingTop: isFullscreen ? 2 : 4,
                 WebkitAppRegion: 'no-drag',
               } as any}
             >
@@ -2037,17 +2275,16 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                     className="player-glass-btn"
                   >
                     <ArrowLeft size={16} />
-                    {!IS_TV && <span>Back</span>}
                   </button>
                 )}
-                <div style={{ color: '#fff', fontSize: 16, fontWeight: 600, textShadow: '0 2px 4px rgba(0,0,0,0.7)' }}>
+                <div className="player-title" style={{ color: '#fff', fontSize: 16, fontWeight: 600, textShadow: '0 2px 4px rgba(0,0,0,0.7)' }}>
                   {title}
                 </div>
               </div>
 
               {/* Right: Mirror selector + Language selector + Header Right controls */}
               <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                {(effectiveStreamUrls.length > 1 || (languages && languages.length > 0)) && (
+                {(effectiveStreamUrls.length > 1 || (langEntries && langEntries.length > 0)) && (
                   <div style={{ position: 'relative' }}>
                     <button
                       onClick={() => {
@@ -2061,15 +2298,18 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                         background: showServerMenu ? 'rgba(139,92,246,0.25)' : undefined,
                         borderColor: showServerMenu ? 'rgba(139,92,246,0.45)' : undefined,
                       }}
+                      title={`Mirror ${currentStreamIndex + 1}`}
+                      aria-label={`Mirror ${currentStreamIndex + 1}`}
                     >
-                      <Layers size={14} />{!IS_TV && <> Mirror {currentStreamIndex + 1}</>}
+                      <Layers size={14} />
                     </button>
 
                     <AnimatePresence>
                       {showServerMenu && (
                         <motion.div
-                          initial={{ opacity: 0, y: -6, scale: 0.96 }}
-                          animate={{ opacity: 1, y: 0, scale: 1 }}
+                          ref={menuRefTopRight}
+                          initial={PROJECTOR_UI ? false : { opacity: 0, y: -6, scale: 0.96 }}
+                          animate={PROJECTOR_UI ? undefined : { opacity: 1, y: 0, scale: 1 }}
                           exit={{ opacity: 0, y: -6, scale: 0.96 }}
                           transition={{ duration: 0.15 }}
                           className="player-dropdown-glass"
@@ -2089,13 +2329,13 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                               }}
                               className="player-dropdown-item"
                               style={{
-                                background: currentStreamIndex === idx ? 'rgba(139,92,246,0.2)' : 'transparent',
-                                color: currentStreamIndex === idx ? 'var(--accent, #8b5cf6)' : '#fff',
+                                background: currentStreamIndex === idx ? SEL_BG : 'transparent',
+                                color: currentStreamIndex === idx ? SEL_FG : UNSEL_FG,
                                 fontWeight: currentStreamIndex === idx ? 600 : 400,
                               }}
                             >
                               <span>Mirror {idx + 1}</span>
-                              {currentStreamIndex === idx && <Check size={14} />}
+                              {currentStreamIndex === idx && <Check size={14} color={TICK} />}
                             </button>
                           ))}
                         </motion.div>
@@ -2119,15 +2359,18 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                         background: showLanguageMenu ? 'rgba(139,92,246,0.25)' : undefined,
                         borderColor: showLanguageMenu ? 'rgba(139,92,246,0.45)' : undefined,
                       }}
+                      title={`Language: ${currentLanguage || (availableLanguages[0] ?? 'English')}`}
+                      aria-label={`Language: ${currentLanguage || (availableLanguages[0] ?? 'English')}`}
                     >
-                      <Globe size={14} />{!IS_TV && <> {currentLanguage || (availableLanguages[0] ?? 'English')}</>}
+                      <Languages size={14} />
                     </button>
 
                     <AnimatePresence>
                       {showLanguageMenu && (
                         <motion.div
-                          initial={{ opacity: 0, y: -6, scale: 0.96 }}
-                          animate={{ opacity: 1, y: 0, scale: 1 }}
+                          ref={menuRefTopRight}
+                          initial={PROJECTOR_UI ? false : { opacity: 0, y: -6, scale: 0.96 }}
+                          animate={PROJECTOR_UI ? undefined : { opacity: 1, y: 0, scale: 1 }}
                           exit={{ opacity: 0, y: -6, scale: 0.96 }}
                           transition={{ duration: 0.15 }}
                           className="player-dropdown-glass"
@@ -2148,7 +2391,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                               padding: '6px 12px 4px',
                             }}
                           >
-                            SELECT LANGUAGE
+                            {PROJECTOR_UI ? 'Audio' : 'SELECT LANGUAGE'}
                           </div>
                           {availableLanguages.length > 0 ? (
                             availableLanguages.map((lang) => (
@@ -2160,13 +2403,13 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                                 }}
                                 className="player-dropdown-item"
                                 style={{
-                                  background: currentLanguage.toLowerCase() === lang.toLowerCase() ? 'rgba(139,92,246,0.2)' : 'transparent',
-                                  color: currentLanguage.toLowerCase() === lang.toLowerCase() ? 'var(--accent, #8b5cf6)' : '#fff',
+                                  background: currentLanguage.toLowerCase() === lang.toLowerCase() ? SEL_BG : 'transparent',
+                                  color: currentLanguage.toLowerCase() === lang.toLowerCase() ? SEL_FG : UNSEL_FG,
                                   fontWeight: currentLanguage.toLowerCase() === lang.toLowerCase() ? 600 : 400,
                                 }}
                               >
                                 <span>{lang}</span>
-                                {currentLanguage.toLowerCase() === lang.toLowerCase() && <Check size={14} />}
+                                {currentLanguage.toLowerCase() === lang.toLowerCase() && <Check size={14} color={TICK} />}
                               </button>
                             ))
                           ) : (
@@ -2184,6 +2427,35 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                               <Check size={14} color="var(--accent, #8b5cf6)" />
                             </div>
                           )}
+
+                          {/* Some sources pair their audio with the wrong label — and the stream's own
+                              language tag repeats the mistake, so nothing can detect it automatically.
+                              One tap corrects it, remembered for this server. */}
+                          {langEntries && langEntries.length === 2 && providerId && (
+                            <>
+                              <div style={{ height: 1, background: 'rgba(255,255,255,0.12)', margin: '6px 4px' }} />
+                              <button
+                                onClick={() => {
+                                  if (videoRef.current) initialTimeRef.current = videoRef.current.currentTime;
+                                  toggleSwappedAudio(providerId);
+                                  setShowLanguageMenu(false);
+                                }}
+                                className="player-dropdown-item"
+                                style={{
+                                  gap: 8,
+                                  background: 'transparent',
+                                  whiteSpace: 'nowrap',
+                                  color: audioSwapped ? '#F3F1FA' : 'rgba(255,255,255,0.72)',
+                                  fontSize: 12.5,
+                                  fontWeight: audioSwapped ? 600 : 400,
+                                }}
+                                title="Use when the audio you hear is not the language you picked"
+                              >
+                                <span>Wrong audio? Swap</span>
+                                {audioSwapped && <Check size={14} color={TICK} />}
+                              </button>
+                            </>
+                          )}
                         </motion.div>
                       )}
                     </AnimatePresence>
@@ -2197,12 +2469,16 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
             {/* Bottom Bar: Timeline + Controls */}
             <div
               className="player-interactive"
+              data-pm="bottom"
+              onMouseEnter={() => { pointerOverBarsRef.current = true; }}
+              onMouseLeave={() => { pointerOverBarsRef.current = false; triggerControls(); }}
               onClick={(e) => e.stopPropagation()}
               style={{ display: 'flex', flexDirection: 'column', gap: 10 }}
             >
               {/* Timeline Scrubber */}
               <div
                 ref={progressHoverRef}
+                className="player-timeline"
                 onClick={(e) => {
                   const rect = e.currentTarget.getBoundingClientRect();
                   const clickPercent = (e.clientX - rect.left) / rect.width;
@@ -2224,6 +2500,20 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                   e.currentTarget.style.height = '6px';
                 }}
               >
+                {/* Intro / recap / credits marks */}
+                {duration > 0 && segs.map((g) => (
+                  <div
+                    key={`${g.kind}-${g.start}`}
+                    title={g.kind}
+                    style={{
+                      position: 'absolute', top: 0, bottom: 0,
+                      left: `${(g.start / duration) * 100}%`,
+                      width: `${Math.max(0.3, ((segEnd(g) - g.start) / duration) * 100)}%`,
+                      background: 'rgba(243,241,250,0.34)', borderRadius: 2, pointerEvents: 'none',
+                    }}
+                  />
+                ))}
+
                 {/* Buffered Bar */}
                 <div
                   style={{
@@ -2250,6 +2540,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                 />
                 {/* Scrubber Knob */}
                 <div
+                  className="player-knob"
                   style={{
                     position: 'absolute',
                     top: '50%',
@@ -2262,6 +2553,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                     boxShadow: '0 1px 4px rgba(0,0,0,0.6)',
                   }}
                 />
+                {PROJECTOR_UI && <ScrubPreview src={activeStreamUrl} duration={duration} />}
               </div>
 
               {/* Control Buttons Row */}
@@ -2271,9 +2563,20 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                   <button
                     onClick={togglePlay}
                     className="player-play-btn"
+                    data-playing={isPlaying ? 'true' : 'false'}
                     title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
                   >
-                    {isPlaying ? <Pause size={22} fill="currentColor" /> : <Play size={22} fill="currentColor" style={{ marginLeft: 2 }} />}
+                    {PROJECTOR_UI ? (
+                      <>
+                        <span ref={ringRef} className="player-play-ring" aria-hidden="true" />
+                        <span ref={playIconRef} className="player-play-icon player-play-icon--play" aria-hidden="true">
+                          <Play size={22} fill="currentColor" style={{ marginLeft: 2 }} />
+                        </span>
+                        <span ref={pauseIconRef} className="player-play-icon player-play-icon--pause" aria-hidden="true">
+                          <Pause size={22} fill="currentColor" />
+                        </span>
+                      </>
+                    ) : isPlaying ? <Pause size={22} fill="currentColor" /> : <Play size={22} fill="currentColor" style={{ marginLeft: 2 }} />}
                   </button>
 
                   <button
@@ -2317,7 +2620,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                   </div>
 
                   {/* Time display */}
-                  <div style={{ color: '#fff', fontSize: 13, fontWeight: 500, paddingLeft: 4 }}>
+                  <div className="player-time" style={{ color: '#fff', fontSize: 13, fontWeight: 500, paddingLeft: 4 }}>
                     <span>{formatTime(currentTime)}</span>
                     <span style={{ margin: '0 4px', opacity: 0.5 }}>/</span>
                     <span style={{ opacity: 0.8 }}>{formatTime(duration)}</span>
@@ -2338,7 +2641,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                   )}
 
                   {/* Subtitles (CC) Button & Track Selection Menu (No size changing here) */}
-                  {subtitles && subtitles.length > 0 && (
+                  {(
                     <div style={{ position: 'relative' }}>
                       <button
                         onClick={() => {
@@ -2361,8 +2664,9 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                       <AnimatePresence>
                         {showSubtitlesMenu && (
                           <motion.div
-                            initial={{ opacity: 0, y: 8, scale: 0.96 }}
-                            animate={{ opacity: 1, y: 0, scale: 1 }}
+                            ref={menuRefBottomRight}
+                            initial={PROJECTOR_UI ? false : { opacity: 0, y: 8, scale: 0.96 }}
+                            animate={PROJECTOR_UI ? undefined : { opacity: 1, y: 0, scale: 1 }}
                             exit={{ opacity: 0, y: 8, scale: 0.96 }}
                             transition={{ duration: 0.15 }}
                             className="player-dropdown-glass"
@@ -2370,58 +2674,55 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                               bottom: 46,
                               right: 0,
                               padding: 12,
-                              minWidth: 230,
+                              minWidth: 270,
                             }}
                           >
-                            <div
-                              style={{
-                                fontSize: 11,
-                                fontWeight: 700,
-                                color: 'rgba(255,255,255,0.4)',
-                                marginBottom: 8,
-                                letterSpacing: '0.05em',
-                              }}
-                            >
-                              SUBTITLES ({subtitles.length})
+                            <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, padding: '2px 4px 10px' }}>
+                              <span style={{ fontSize: 15, fontWeight: 600, fontFamily: PROJECTOR_UI ? "'Outfit', sans-serif" : undefined }}>Subtitles</span>
+                              <span style={{ fontSize: 12.5, color: 'rgba(255,255,255,0.55)', fontVariantNumeric: 'tabular-nums' }}>{subtitles?.length ?? 0}</span>
                             </div>
 
-                            {/* Quick Search for 6+ languages */}
-                            {subtitles.length > 6 && (
-                              <input
-                                type="text"
-                                placeholder="Search language..."
-                                value={subtitleSearch}
-                                onChange={(e) => setSubtitleSearch(e.target.value)}
-                                onClick={(e) => e.stopPropagation()}
-                                style={{
-                                  width: '100%',
-                                  padding: '6px 10px',
-                                  fontSize: 12,
-                                  borderRadius: 6,
-                                  border: '1px solid rgba(255,255,255,0.15)',
-                                  background: 'rgba(255,255,255,0.06)',
-                                  color: '#fff',
-                                  marginBottom: 8,
-                                  outline: 'none',
-                                }}
-                              />
+                            {(!subtitles || subtitles.length === 0) && (
+                              <div style={{ padding: '6px 4px 8px', fontSize: 13.5, color: 'rgba(255,255,255,0.65)' }}>
+                                No subtitles available for this title yet.
+                              </div>
                             )}
 
-                            <div style={{ maxHeight: 240, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 2 }}>
+                            {/* Quick Search for 6+ languages */}
+                            {(subtitles?.length ?? 0) > 6 && (
+                              <div style={{ position: 'relative', marginBottom: 8 }}>
+                                <Search size={15} style={{ position: 'absolute', left: 11, top: '50%', transform: 'translateY(-50%)', opacity: 0.55, pointerEvents: 'none' }} />
+                                <input
+                                  type="text"
+                                  placeholder="Search language"
+                                  value={subtitleSearch}
+                                  onChange={(e) => setSubtitleSearch(e.target.value)}
+                                  onClick={(e) => e.stopPropagation()}
+                                  style={{
+                                    width: '100%', boxSizing: 'border-box', padding: '9px 12px 9px 34px', fontSize: 13.5, borderRadius: 10,
+                                    border: '1px solid rgba(255,255,255,0.14)', background: 'rgba(255,255,255,0.07)',
+                                    color: '#fff', outline: 'none',
+                                  }}
+                                />
+                              </div>
+                            )}
+
+                            <div style={{ maxHeight: 280, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 1 }}>
                               {/* Off option */}
                               <button
                                 onClick={() => {
+                                  userChoseSubtitleRef.current = true;
                                   setSelectedSubtitle(-1);
                                   setShowSubtitlesMenu(false);
                                 }}
                                 style={{
-                                  padding: '7px 10px',
-                                  fontSize: 12,
+                                  padding: '9px 12px',
+                                  fontSize: 13.5,
                                   textAlign: 'left',
-                                  borderRadius: 6,
+                                  borderRadius: 8,
                                   border: 'none',
-                                  background: selectedSubtitle === -1 ? 'rgba(139,92,246,0.2)' : 'transparent',
-                                  color: selectedSubtitle === -1 ? 'var(--accent, #8b5cf6)' : '#fff',
+                                  background: selectedSubtitle === -1 ? SEL_BG : 'transparent',
+                                  color: selectedSubtitle === -1 ? SEL_FG : UNSEL_FG,
                                   cursor: 'pointer',
                                   display: 'flex',
                                   alignItems: 'center',
@@ -2429,11 +2730,11 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                                 }}
                               >
                                 <span>Off</span>
-                                {selectedSubtitle === -1 && <Check size={14} />}
+                                {selectedSubtitle === -1 && <Check size={14} color={TICK} />}
                               </button>
 
                               {/* Track options */}
-                              {subtitles
+                              {(subtitles || [])
                                 .map((sub, idx) => ({ sub, idx }))
                                 .filter(
                                   ({ sub }) =>
@@ -2444,17 +2745,18 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                                   <button
                                     key={sub.url || idx}
                                     onClick={() => {
+                                      userChoseSubtitleRef.current = true;
                                       setSelectedSubtitle(idx);
                                       setShowSubtitlesMenu(false);
                                     }}
                                     style={{
-                                      padding: '7px 10px',
-                                      fontSize: 12,
+                                      padding: '9px 12px',
+                                      fontSize: 13.5,
                                       textAlign: 'left',
-                                      borderRadius: 6,
+                                      borderRadius: 8,
                                       border: 'none',
-                                      background: selectedSubtitle === idx ? 'rgba(139,92,246,0.2)' : 'transparent',
-                                      color: selectedSubtitle === idx ? 'var(--accent, #8b5cf6)' : '#fff',
+                                      background: selectedSubtitle === idx ? SEL_BG : 'transparent',
+                                      color: selectedSubtitle === idx ? SEL_FG : UNSEL_FG,
                                       cursor: 'pointer',
                                       display: 'flex',
                                       alignItems: 'center',
@@ -2464,7 +2766,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                                     <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 170 }}>
                                       {sub.label || `Track ${idx + 1}`}
                                     </span>
-                                    {selectedSubtitle === idx && <Check size={14} />}
+                                    {selectedSubtitle === idx && <Check size={14} color={TICK} />}
                                   </button>
                                 ))}
                             </div>
@@ -2503,8 +2805,9 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                     <AnimatePresence>
                       {showSettingsMenu && (
                         <motion.div
-                          initial={{ opacity: 0, y: 8, scale: 0.96 }}
-                          animate={{ opacity: 1, y: 0, scale: 1 }}
+                          ref={menuRefBottomRight}
+                          initial={PROJECTOR_UI ? false : { opacity: 0, y: 8, scale: 0.96 }}
+                          animate={PROJECTOR_UI ? undefined : { opacity: 1, y: 0, scale: 1 }}
                           exit={{ opacity: 0, y: 8, scale: 0.96 }}
                           transition={{ duration: 0.15 }}
                           className="player-dropdown-glass"
@@ -2520,7 +2823,8 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                         >
                           <div
                             style={{
-                              fontSize: 11,
+                              display: expandedSetting ? 'none' : undefined,
+                              fontSize: PROJECTOR_UI ? 13 : 11,
                               fontWeight: 700,
                               color: 'rgba(255,255,255,0.4)',
                               letterSpacing: '0.06em',
@@ -2528,22 +2832,13 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                               padding: '0 4px',
                             }}
                           >
-                            SETTINGS
+                            {PROJECTOR_UI ? 'Settings' : 'SETTINGS'}
                           </div>
 
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                          <div ref={settingsListRef} className="st-list" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                             {/* 1. Quality Setting */}
                             <div
-                              style={{
-                                borderRadius: 8,
-                                background: expandedSetting === 'quality' ? 'rgba(255,255,255,0.06)' : 'rgba(255,255,255,0.03)',
-                                border:
-                                  expandedSetting === 'quality'
-                                    ? '1px solid rgba(139,92,246,0.35)'
-                                    : '1px solid rgba(255,255,255,0.06)',
-                                overflow: 'hidden',
-                                transition: 'all 0.15s ease',
-                              }}
+                              className="st-block" style={{ display: expandedSetting && expandedSetting !== 'quality' ? 'none' : undefined, borderRadius: 8, overflow: 'hidden' }}
                             >
                               <button
                                 onClick={(e) => {
@@ -2563,9 +2858,10 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                                 }}
                               >
                                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                                  <Layers
+                                  {expandedSetting === 'quality' && <ChevronLeft size={16} color="#F3F1FA" />}
+<MonitorPlay
                                     size={16}
-                                    color={expandedSetting === 'quality' ? 'var(--accent, #8b5cf6)' : 'rgba(255,255,255,0.7)'}
+                                    color={expandedSetting === 'quality' ? '#F3F1FA' : 'rgba(255,255,255,0.7)'}
                                   />
                                   <span style={{ fontSize: 13, fontWeight: 600 }}>Quality</span>
                                 </div>
@@ -2573,21 +2869,16 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                                   <span style={{ fontSize: 12, color: 'rgba(255,255,255,0.6)', fontWeight: 500 }}>
                                     {qualityDisplayLabel}
                                   </span>
-                                  <motion.div
-                                    animate={{ rotate: expandedSetting === 'quality' ? 180 : 0 }}
-                                    transition={{ duration: 0.18 }}
-                                  >
-                                    <ChevronDown size={14} color="rgba(255,255,255,0.45)" />
-                                  </motion.div>
+                                  {expandedSetting === 'quality' ? null : <ChevronRight size={15} color="rgba(243,241,250,0.45)" />}
                                 </div>
                               </button>
 
                               <AnimatePresence initial={false}>
                                 {expandedSetting === 'quality' && (
                                   <motion.div
-                                    initial={{ height: 0, opacity: 0 }}
+                                    initial={PROJECTOR_UI ? false : { height: 0, opacity: 0 }}
                                     animate={{ height: 'auto', opacity: 1 }}
-                                    exit={{ height: 0, opacity: 0 }}
+                                    exit={PROJECTOR_UI ? undefined : { height: 0, opacity: 0 }}
                                     transition={{ duration: 0.2 }}
                                     style={{ overflow: 'hidden' }}
                                   >
@@ -2612,8 +2903,8 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                                           borderRadius: 6,
                                           border: 'none',
                                           background:
-                                            preferredQuality === 'auto' ? 'rgba(139,92,246,0.2)' : 'transparent',
-                                          color: preferredQuality === 'auto' ? 'var(--accent, #8b5cf6)' : '#fff',
+                                            preferredQuality === 'auto' ? SEL_BG : 'transparent',
+                                          color: preferredQuality === 'auto' ? SEL_FG : UNSEL_FG,
                                           cursor: 'pointer',
                                           display: 'flex',
                                           alignItems: 'center',
@@ -2621,7 +2912,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                                         }}
                                       >
                                         <span>Auto</span>
-                                        {preferredQuality === 'auto' && <Check size={14} />}
+                                        {preferredQuality === 'auto' && <Check size={14} color={TICK} />}
                                       </button>
                                       {qualities.map((q) => {
                                         const isSelected =
@@ -2648,16 +2939,16 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                                               textAlign: 'left',
                                               borderRadius: 6,
                                               border: 'none',
-                                              background: isSelected ? 'rgba(139,92,246,0.2)' : 'transparent',
-                                              color: isSelected ? 'var(--accent, #8b5cf6)' : '#fff',
+                                              background: isSelected ? SEL_BG : 'transparent',
+                                              color: isSelected ? SEL_FG : UNSEL_FG,
                                               cursor: 'pointer',
                                               display: 'flex',
                                               alignItems: 'center',
                                               justifyContent: 'space-between',
                                             }}
                                           >
-                                            <span>{q.height}p</span>
-                                            {isSelected && <Check size={14} />}
+                                            <span>{q.height ? `${q.height}p` : `Level ${q.level + 1}`}</span>
+                                            {isSelected && <Check size={14} color={TICK} />}
                                           </button>
                                         );
                                       })}
@@ -2670,16 +2961,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                             {/* Audio / Language Setting (when multi-language streams available) */}
                             {(isMultiLangProvider || availableLanguages.length > 0) && (
                               <div
-                                style={{
-                                  borderRadius: 8,
-                                  background: expandedSetting === 'language' ? 'rgba(255,255,255,0.06)' : 'rgba(255,255,255,0.03)',
-                                  border:
-                                    expandedSetting === 'language'
-                                      ? '1px solid rgba(139,92,246,0.35)'
-                                      : '1px solid rgba(255,255,255,0.06)',
-                                  overflow: 'hidden',
-                                  transition: 'all 0.15s ease',
-                                }}
+                                className="st-block" style={{ display: expandedSetting && expandedSetting !== 'language' ? 'none' : undefined, borderRadius: 8, overflow: 'hidden' }}
                               >
                                 <button
                                   onClick={(e) => {
@@ -2699,9 +2981,10 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                                   }}
                                 >
                                   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                                    <Globe
+                                    {expandedSetting === 'language' && <ChevronLeft size={16} color="#F3F1FA" />}
+<Languages
                                       size={16}
-                                      color={expandedSetting === 'language' ? 'var(--accent, #8b5cf6)' : 'rgba(255,255,255,0.7)'}
+                                      color={expandedSetting === 'language' ? '#F3F1FA' : 'rgba(255,255,255,0.7)'}
                                     />
                                     <span style={{ fontSize: 13, fontWeight: 600 }}>Audio / Language</span>
                                   </div>
@@ -2709,21 +2992,16 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                                     <span style={{ fontSize: 12, color: 'rgba(255,255,255,0.6)', fontWeight: 500 }}>
                                       {currentLanguage || (availableLanguages[0] ?? 'English')}
                                     </span>
-                                    <motion.div
-                                      animate={{ rotate: expandedSetting === 'language' ? 180 : 0 }}
-                                      transition={{ duration: 0.18 }}
-                                    >
-                                      <ChevronDown size={14} color="rgba(255,255,255,0.45)" />
-                                    </motion.div>
+                                    {expandedSetting === 'language' ? null : <ChevronRight size={15} color="rgba(243,241,250,0.45)" />}
                                   </div>
                                 </button>
 
                                 <AnimatePresence initial={false}>
                                   {expandedSetting === 'language' && (
                                     <motion.div
-                                      initial={{ height: 0, opacity: 0 }}
+                                      initial={PROJECTOR_UI ? false : { height: 0, opacity: 0 }}
                                       animate={{ height: 'auto', opacity: 1 }}
-                                      exit={{ height: 0, opacity: 0 }}
+                                      exit={PROJECTOR_UI ? undefined : { height: 0, opacity: 0 }}
                                       transition={{ duration: 0.2 }}
                                       style={{ overflow: 'hidden' }}
                                     >
@@ -2749,8 +3027,8 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                                                 padding: '7px 8px',
                                                 borderRadius: 6,
                                                 border: 'none',
-                                                background: currentLanguage.toLowerCase() === lang.toLowerCase() ? 'rgba(139,92,246,0.2)' : 'transparent',
-                                                color: currentLanguage.toLowerCase() === lang.toLowerCase() ? 'var(--accent, #8b5cf6)' : '#fff',
+                                                background: currentLanguage.toLowerCase() === lang.toLowerCase() ? SEL_BG : 'transparent',
+                                                color: currentLanguage.toLowerCase() === lang.toLowerCase() ? SEL_FG : UNSEL_FG,
                                                 cursor: 'pointer',
                                                 display: 'flex',
                                                 alignItems: 'center',
@@ -2775,7 +3053,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                                             }}
                                           >
                                             <span>English (Default)</span>
-                                            <Check size={13} color="var(--accent, #8b5cf6)" />
+                                            <Check size={13} color={TICK} />
                                           </div>
                                         )}
                                       </div>
@@ -2789,16 +3067,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
 
                             {/* 2. Subtitle Size Setting */}
                             <div
-                              style={{
-                                borderRadius: 8,
-                                background: expandedSetting === 'subtitleSize' ? 'rgba(255,255,255,0.06)' : 'rgba(255,255,255,0.03)',
-                                border:
-                                  expandedSetting === 'subtitleSize'
-                                    ? '1px solid rgba(139,92,246,0.35)'
-                                    : '1px solid rgba(255,255,255,0.06)',
-                                overflow: 'hidden',
-                                transition: 'all 0.15s ease',
-                              }}
+                              className="st-block" style={{ display: expandedSetting && expandedSetting !== 'subtitleSize' ? 'none' : undefined, borderRadius: 8, overflow: 'hidden' }}
                             >
                               <button
                                 onClick={(e) => {
@@ -2818,9 +3087,10 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                                 }}
                               >
                                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                                  <Type
+                                  {expandedSetting === 'subtitleSize' && <ChevronLeft size={16} color="#F3F1FA" />}
+<Type
                                     size={16}
-                                    color={expandedSetting === 'subtitleSize' ? 'var(--accent, #8b5cf6)' : 'rgba(255,255,255,0.7)'}
+                                    color={expandedSetting === 'subtitleSize' ? '#F3F1FA' : 'rgba(255,255,255,0.7)'}
                                   />
                                   <span style={{ fontSize: 13, fontWeight: 600 }}>Subtitle Size</span>
                                 </div>
@@ -2828,21 +3098,16 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                                   <span style={{ fontSize: 12, color: 'rgba(255,255,255,0.6)', fontWeight: 500 }}>
                                     {subtitleSize}%
                                   </span>
-                                  <motion.div
-                                    animate={{ rotate: expandedSetting === 'subtitleSize' ? 180 : 0 }}
-                                    transition={{ duration: 0.18 }}
-                                  >
-                                    <ChevronDown size={14} color="rgba(255,255,255,0.45)" />
-                                  </motion.div>
+                                  {expandedSetting === 'subtitleSize' ? null : <ChevronRight size={15} color="rgba(243,241,250,0.45)" />}
                                 </div>
                               </button>
 
                               <AnimatePresence initial={false}>
                                 {expandedSetting === 'subtitleSize' && (
                                   <motion.div
-                                    initial={{ height: 0, opacity: 0 }}
+                                    initial={PROJECTOR_UI ? false : { height: 0, opacity: 0 }}
                                     animate={{ height: 'auto', opacity: 1 }}
-                                    exit={{ height: 0, opacity: 0 }}
+                                    exit={PROJECTOR_UI ? undefined : { height: 0, opacity: 0 }}
                                     transition={{ duration: 0.2 }}
                                     style={{ overflow: 'hidden' }}
                                   >
@@ -2999,16 +3264,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
 
                             {/* 3. Subtitle Timing Setting */}
                             <div
-                              style={{
-                                borderRadius: 8,
-                                background: expandedSetting === 'subtitleTiming' ? 'rgba(255,255,255,0.06)' : 'rgba(255,255,255,0.03)',
-                                border:
-                                  expandedSetting === 'subtitleTiming'
-                                    ? '1px solid rgba(139,92,246,0.35)'
-                                    : '1px solid rgba(255,255,255,0.06)',
-                                overflow: 'hidden',
-                                transition: 'all 0.15s ease',
-                              }}
+                              className="st-block" style={{ display: expandedSetting && expandedSetting !== 'subtitleTiming' ? 'none' : undefined, borderRadius: 8, overflow: 'hidden' }}
                             >
                               <button
                                 onClick={(e) => {
@@ -3028,9 +3284,10 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                                 }}
                               >
                                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                                  <Timer
+                                  {expandedSetting === 'subtitleTiming' && <ChevronLeft size={16} color="#F3F1FA" />}
+<MoveHorizontal
                                     size={16}
-                                    color={expandedSetting === 'subtitleTiming' ? 'var(--accent, #8b5cf6)' : 'rgba(255,255,255,0.7)'}
+                                    color={expandedSetting === 'subtitleTiming' ? '#F3F1FA' : 'rgba(255,255,255,0.7)'}
                                   />
                                   <span style={{ fontSize: 13, fontWeight: 600 }}>Subtitle Timing</span>
                                 </div>
@@ -3044,21 +3301,16 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                                   >
                                     {subtitleOffset === 0 ? '0.0s' : subtitleOffset > 0 ? `+${subtitleOffset.toFixed(1)}s` : `${subtitleOffset.toFixed(1)}s`}
                                   </span>
-                                  <motion.div
-                                    animate={{ rotate: expandedSetting === 'subtitleTiming' ? 180 : 0 }}
-                                    transition={{ duration: 0.18 }}
-                                  >
-                                    <ChevronDown size={14} color="rgba(255,255,255,0.45)" />
-                                  </motion.div>
+                                  {expandedSetting === 'subtitleTiming' ? null : <ChevronRight size={15} color="rgba(243,241,250,0.45)" />}
                                 </div>
                               </button>
 
                               <AnimatePresence initial={false}>
                                 {expandedSetting === 'subtitleTiming' && (
                                   <motion.div
-                                    initial={{ height: 0, opacity: 0 }}
+                                    initial={PROJECTOR_UI ? false : { height: 0, opacity: 0 }}
                                     animate={{ height: 'auto', opacity: 1 }}
-                                    exit={{ height: 0, opacity: 0 }}
+                                    exit={PROJECTOR_UI ? undefined : { height: 0, opacity: 0 }}
                                     transition={{ duration: 0.2 }}
                                     style={{ overflow: 'hidden' }}
                                   >
@@ -3270,18 +3522,48 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                               </AnimatePresence>
                             </div>
 
+                            {/* 5. Skip intro & credits */}
+                            <div
+                              className="st-block" style={{ display: expandedSetting && expandedSetting !== 'skip' ? 'none' : undefined, borderRadius: 8, overflow: 'hidden' }}
+                            >
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setExpandedSetting((curr) => (curr === 'skip' ? null : 'skip'));
+                                }}
+                                style={{ width: '100%', padding: '9px 10px', background: 'transparent', border: 'none', color: '#fff', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}
+                              >
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                                  {expandedSetting === 'skip' && <ChevronLeft size={16} color="#F3F1FA" />}
+                                  <SkipForward size={16} color={expandedSetting === 'skip' ? '#F3F1FA' : 'rgba(255,255,255,0.7)'} />
+                                  <span style={{ fontSize: 13, fontWeight: 600 }}>Skip intro &amp; credits</span>
+                                </div>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                  <span style={{ fontSize: 12, color: 'rgba(255,255,255,0.6)', fontWeight: 500 }}>
+                                    {skipMode === 'off' ? 'Off' : skipMode === 'auto' ? 'Auto' : 'Button'}
+                                  </span>
+                                  {expandedSetting === 'skip' ? null : <ChevronRight size={15} color="rgba(243,241,250,0.45)" />}
+                                </div>
+                              </button>
+                              {expandedSetting === 'skip' && (
+                                <div style={{ padding: '4px 8px 8px 8px', borderTop: '1px solid rgba(255,255,255,0.06)', display: 'flex', flexDirection: 'column', gap: 2 }}>
+                                  {([['button', 'Show skip button'], ['auto', 'Skip automatically'], ['off', 'Off']] as const).map(([m, label]) => (
+                                    <button
+                                      key={m}
+                                      onClick={() => setSkipMode(m)}
+                                      style={{ padding: '9px 12px', fontSize: 13.5, textAlign: 'left', borderRadius: 8, border: 'none', background: skipMode === m ? SEL_BG : 'transparent', color: skipMode === m ? SEL_FG : UNSEL_FG, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}
+                                    >
+                                      <span>{label}</span>
+                                      {skipMode === m && <Check size={14} color={TICK} />}
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+
                             {/* 4. Speed Setting */}
                             <div
-                              style={{
-                                borderRadius: 8,
-                                background: expandedSetting === 'speed' ? 'rgba(255,255,255,0.06)' : 'rgba(255,255,255,0.03)',
-                                border:
-                                  expandedSetting === 'speed'
-                                    ? '1px solid rgba(139,92,246,0.35)'
-                                    : '1px solid rgba(255,255,255,0.06)',
-                                overflow: 'hidden',
-                                transition: 'all 0.15s ease',
-                              }}
+                              className="st-block" style={{ display: expandedSetting && expandedSetting !== 'speed' ? 'none' : undefined, borderRadius: 8, overflow: 'hidden' }}
                             >
                               <button
                                 onClick={(e) => {
@@ -3301,9 +3583,10 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                                 }}
                               >
                                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                                  <Gauge
+                                  {expandedSetting === 'speed' && <ChevronLeft size={16} color="#F3F1FA" />}
+<FastForward
                                     size={16}
-                                    color={expandedSetting === 'speed' ? 'var(--accent, #8b5cf6)' : 'rgba(255,255,255,0.7)'}
+                                    color={expandedSetting === 'speed' ? '#F3F1FA' : 'rgba(255,255,255,0.7)'}
                                   />
                                   <span style={{ fontSize: 13, fontWeight: 600 }}>Speed</span>
                                 </div>
@@ -3311,21 +3594,16 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                                   <span style={{ fontSize: 12, color: 'rgba(255,255,255,0.6)', fontWeight: 500 }}>
                                     {playbackSpeed === 1 ? 'Normal' : `${playbackSpeed}x`}
                                   </span>
-                                  <motion.div
-                                    animate={{ rotate: expandedSetting === 'speed' ? 180 : 0 }}
-                                    transition={{ duration: 0.18 }}
-                                  >
-                                    <ChevronDown size={14} color="rgba(255,255,255,0.45)" />
-                                  </motion.div>
+                                  {expandedSetting === 'speed' ? null : <ChevronRight size={15} color="rgba(243,241,250,0.45)" />}
                                 </div>
                               </button>
 
                               <AnimatePresence initial={false}>
                                 {expandedSetting === 'speed' && (
                                   <motion.div
-                                    initial={{ height: 0, opacity: 0 }}
+                                    initial={PROJECTOR_UI ? false : { height: 0, opacity: 0 }}
                                     animate={{ height: 'auto', opacity: 1 }}
-                                    exit={{ height: 0, opacity: 0 }}
+                                    exit={PROJECTOR_UI ? undefined : { height: 0, opacity: 0 }}
                                     transition={{ duration: 0.2 }}
                                     style={{ overflow: 'hidden' }}
                                   >
@@ -3355,8 +3633,8 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                                               textAlign: 'left',
                                               borderRadius: 6,
                                               border: 'none',
-                                              background: isSelected ? 'rgba(139,92,246,0.2)' : 'transparent',
-                                              color: isSelected ? 'var(--accent, #8b5cf6)' : '#fff',
+                                              background: isSelected ? SEL_BG : 'transparent',
+                                              color: isSelected ? SEL_FG : UNSEL_FG,
                                               cursor: 'pointer',
                                               display: 'flex',
                                               alignItems: 'center',
@@ -3364,7 +3642,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                                             }}
                                           >
                                             <span>{spd === 1 ? 'Normal (1x)' : `${spd}x`}</span>
-                                            {isSelected && <Check size={14} />}
+                                            {isSelected && <Check size={14} color={TICK} />}
                                           </button>
                                         );
                                       })}

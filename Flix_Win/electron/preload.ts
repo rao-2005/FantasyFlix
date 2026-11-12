@@ -51,9 +51,30 @@ const streamAPI = {
     episode?: number;
     embedUrl?: string;
     imdbId?: string;
+    /** Groups the extractions of one parallel server race so they can be cancelled together. */
+    runId?: string;
+    /** Do not substitute VaPlayer's streams if this server fails (implied when runId is set). */
+    noFallback?: boolean;
+    /** 0-based server priority (lower = more important); orders the hidden-window queue. */
+    priority?: number;
   }) => ipcRenderer.invoke('stream:get', params),
   fetchSubtitle: (url: string) =>
     ipcRenderer.invoke('stream:fetch-subtitle', url),
+  /**
+   * Abort every in-flight extraction of a run: hidden sniffer windows are destroyed, HTTP requests
+   * aborted, pending extractStream() calls resolve with {success:false,error:'cancelled'}.
+   * Idempotent; unknown ids are ignored. Call it as soon as a race winner is chosen.
+   */
+  cancelRun: (runId: string) => ipcRenderer.send('stream:cancel-run', runId),
+  /**
+   * Check that an extraction result is really playable (playlist loads + first segment returns
+   * bytes) with the same Referer/Origin rules the player uses. Resolves {ok, reason?, ms, url?}.
+   */
+  probe: (res: any, timeoutMs?: number): Promise<{ ok: boolean; reason?: string; ms: number; url?: string }> =>
+    ipcRenderer.invoke('stream:probe', res, timeoutMs),
+  /** Subtitles for a title, independent of the server that produced the stream. */
+  subtitles: (params: { tmdbId?: number | string; imdbId?: string; type: 'movie' | 'tv'; season?: number; episode?: number }):
+    Promise<Array<{ label: string; lang: string; url: string }>> => ipcRenderer.invoke('stream:subtitles', params),
 }
 
 const downloadAPI = {

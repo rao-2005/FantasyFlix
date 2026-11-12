@@ -1,61 +1,91 @@
 import { AnimatePresence, motion } from 'framer-motion';
-import { ArrowLeft, ListVideo, ChevronDown, HardDrive, MonitorSmartphone, Server, SkipForward, Tv2, Users, LogOut, Loader2, AlertTriangle, RefreshCw, Check, X as XIcon, Minus } from 'lucide-react';
+import { ArrowLeft, ChevronDown, HardDrive, MonitorSmartphone, Server, SkipForward, Users, LogOut, Loader2, AlertTriangle, RefreshCw, Check, X as XIcon, Minus } from 'lucide-react';
 import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import { useNavigate, useParams, useSearchParams, useLocation } from 'react-router-dom';
-import { fetchMovieDetails } from '../api/tmdb';
+import { fetchMovieDetails, findTmdbByImdbId } from '../api/tmdb';
 import { buildEmbedUrl } from '../constants/providers';
 import { useProviderStore } from '../store/providerStore';
 import { useContinuityStore } from '../store/continuityStore';
 import { useWatchPartyStore } from '../store/watchPartyStore';
 import { useHistoryStore } from '../store/historyStore';
 import { useDownloadStore } from '../store/downloadStore';
-import { fetchProviderStream } from '../api/streamApi';
+import { fetchProviderStream, cancelStreamRun, probeStream, applyProbeOrder, fetchSubtitlesForTitle } from '../api/streamApi';
+import { PROJECTOR_UI, menuRefTopRight } from '../components/player/playerMotion';
+import { ServerSearchScreen } from '../components/player/ServerSearchScreen';
 import { CustomVideoPlayer } from '../components/player/CustomVideoPlayer';
+import { fetchSegments, type Segments } from '../api/segmentsApi';
+import { RoomChip } from '../components/player/RoomChip';
 import { CallPanel } from '../components/call/CallPanel';
 import { usePlayerPreferencesStore } from '../store/playerPreferencesStore';
 
-// Android TV shell: top-bar buttons show only their icon (the labels are too wide for a TV).
-const IS_TV = typeof window !== 'undefined' && !!(window as any).electronAPI?.isTV;
 
-const PILL: React.CSSProperties = {
-  display: 'flex', alignItems: 'center', gap: 8,
-  background: 'rgba(20,20,28,0.65)',
-  padding: '8px 16px', borderRadius: 20,
-  border: '1px solid rgba(255,255,255,0.14)',
-  color: 'white', cursor: 'pointer', fontSize: 13.5, fontWeight: 500,
-  whiteSpace: 'nowrap',
-  backdropFilter: 'blur(16px)',
-  WebkitBackdropFilter: 'blur(16px)',
-  boxShadow: '0 2px 10px rgba(0,0,0,0.3)',
-  transition: 'all 0.15s cubic-bezier(0.16, 1, 0.3, 1)',
-};
+// Projector (desktop): colour, border, blur and shadow come from the stylesheet so hover/press states
+// work (inline values would always win). Only layout stays inline.
+const PILL: React.CSSProperties = PROJECTOR_UI
+  ? { display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', whiteSpace: 'nowrap' }
+  : {
+      display: 'flex', alignItems: 'center', gap: 8,
+      background: 'rgba(20,20,28,0.65)',
+      padding: '8px 16px', borderRadius: 20,
+      border: '1px solid rgba(255,255,255,0.14)',
+      color: 'white', cursor: 'pointer', fontSize: 13.5, fontWeight: 500,
+      whiteSpace: 'nowrap',
+      backdropFilter: 'blur(16px)',
+      WebkitBackdropFilter: 'blur(16px)',
+      boxShadow: '0 2px 10px rgba(0,0,0,0.3)',
+      transition: 'all 0.15s cubic-bezier(0.16, 1, 0.3, 1)',
+    };
 
 const DROPDOWN: React.CSSProperties = {
   position: 'absolute', top: 48, right: 0,
-  background: 'rgba(14,14,20,0.96)',
-  backdropFilter: 'blur(24px)',
-  WebkitBackdropFilter: 'blur(24px)',
-  borderRadius: 14, padding: 6,
-  border: '1px solid rgba(255,255,255,0.12)',
+  background: PROJECTOR_UI ? 'rgba(20,20,26,0.72)' : 'rgba(14,14,20,0.96)',
+  backdropFilter: PROJECTOR_UI ? 'blur(28px) saturate(1.5)' : 'blur(24px)',
+  WebkitBackdropFilter: PROJECTOR_UI ? 'blur(28px) saturate(1.5)' : 'blur(24px)',
+  ...(PROJECTOR_UI ? { textShadow: '0 1px 2px rgba(0,0,0,0.4)' } : {}),
+  borderRadius: PROJECTOR_UI ? 12 : 14, padding: 6,
+  border: '1px solid rgba(255,255,255,0.14)',
   minWidth: 175, maxHeight: 380, overflowY: 'auto',
   zIndex: 100,
-  boxShadow: '0 16px 36px rgba(0,0,0,0.7), 0 0 0 1px rgba(255,255,255,0.05)',
+  boxShadow: PROJECTOR_UI ? '0 12px 28px rgba(0,0,0,0.55)' : '0 16px 36px rgba(0,0,0,0.7), 0 0 0 1px rgba(255,255,255,0.05)',
 };
 
-const ITEM = (active: boolean): React.CSSProperties => ({
-  display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-  width: '100%', padding: '9px 14px',
-  textAlign: 'left', borderRadius: 8, border: 'none', cursor: 'pointer',
-  fontSize: 13.5, fontWeight: active ? 600 : 400,
-  background: active ? 'rgba(139,92,246,0.22)' : 'transparent',
-  color: active ? 'var(--accent, #a78bfa)' : '#ffffff',
-  transition: 'all 0.12s ease',
-});
+const TICK_SVG = "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%238B5CF7' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E\")";
+
+const ITEM = (active: boolean): React.CSSProperties => PROJECTOR_UI
+  ? {
+      display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+      width: '100%', padding: '9px 38px 9px 14px',
+      textAlign: 'left', borderRadius: 8, border: 'none', cursor: 'pointer',
+      fontSize: 13.5, fontWeight: active ? 600 : 400,
+      background: 'transparent',
+      backgroundImage: active ? TICK_SVG : 'none',
+      backgroundRepeat: 'no-repeat', backgroundPosition: 'right 14px center',
+      color: active ? '#fff' : 'rgba(255,255,255,0.88)',
+      transition: 'background-color 0.12s ease, color 0.12s ease',
+    }
+  : {
+      display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+      width: '100%', padding: '9px 14px',
+      textAlign: 'left', borderRadius: 8, border: 'none', cursor: 'pointer',
+      fontSize: 13.5, fontWeight: active ? 600 : 400,
+      background: active ? 'rgba(139,92,246,0.22)' : 'transparent',
+      color: active ? 'var(--accent, #a78bfa)' : '#ffffff',
+      transition: 'all 0.12s ease',
+    };
 
 /** Live state of a server during (parallel) stream search. */
 type ServerStatus = 'queued' | 'trying' | 'ok' | 'failed';
 /** Max servers extracted at once (sniffer providers spawn hidden windows/WebViews). */
-const PARALLEL_SERVER_LIMIT = 4;
+// All enabled servers start at once, in priority order. The natives already cap heavy hidden
+// sniffers (2 at a time) and queue the rest by `priority`, so a high limit here cannot swamp
+// the device, while quick direct-API servers no longer wait behind slow-to-fail ones.
+const PARALLEL_SERVER_LIMIT = 12;
+/** Resume: how long the saved server gets to itself before the others join the search. */
+const RESUME_SOLO_MS = 15000;
+// A working server that is NOT the highest-priority one (saved/selected first, then list order)
+// only wins after this long without a better server passing; hard cap from race start.
+const RACE_GRACE_MS = 3500;
+const RACE_MAX_WAIT_MS = 12000;
 
 /** Spinner = trying, green check = stream found, red cross = failed, dim dash = queued. */
 function ServerStatusIcon({ status }: { status?: ServerStatus }) {
@@ -196,6 +226,32 @@ export function Player() {
     providers[0];
 
   const [showProviders, setShowProviders] = useState(false);
+  const [showRoom, setShowRoom] = useState(false);
+  const [segments, setSegments] = useState<Segments>([]);
+
+  // Providers are addressed by TMDB id. A title opened by IMDb id used to send tmdbId=0, and every
+  // TMDB-based server then answered with nothing (VidRock returned empty urls, Viduki 500), so the
+  // race rejected servers that do have the title. Resolve the real id once and use it everywhere.
+  const [resolvedTmdbId, setResolvedTmdbId] = useState(0);
+  const tmdbIdPromiseRef = useRef<Promise<number>>(Promise.resolve(0));
+  useEffect(() => {
+    const isImdbId = typeof id === 'string' && id.startsWith('tt');
+    if (!isImdbId) {
+      const n = Number(id) || 0;
+      setResolvedTmdbId(n);
+      tmdbIdPromiseRef.current = Promise.resolve(n);
+      return;
+    }
+    setResolvedTmdbId(0);
+    tmdbIdPromiseRef.current = findTmdbByImdbId(id as string)
+      .then(r => {
+        const n = r?.tmdbId || 0;
+        setResolvedTmdbId(n);
+        if (n) console.warn(`[Player] Resolved ${id} -> TMDB ${n}`);
+        return n;
+      })
+      .catch(() => 0);
+  }, [id]);
   const [showSeasons, setShowSeasons] = useState(false);
   const [showEpisodes, setShowEpisodes] = useState(false);
 
@@ -284,6 +340,16 @@ export function Player() {
   // ─── Resume on the primary device's server (Bug B) / Watch History ─────────────────────
   // Arriving via a continuity takeover or watch history: preselect the provider
   // the user was using — match by ID or name, fall back to the provider index.
+  // The server saved for this title/episode (history / URL). It wins over the globally "selected" server
+  // (which is just whatever was used last time for anything) when the search starts.
+  const resumeMatch = useMemo(() => {
+    if (!reqLower) return null;
+    return providers.find(
+      p => p.id !== 'vidking' && ((p.id && p.id.toLowerCase() === reqLower) || (p.name && p.name.toLowerCase() === reqLower))
+    ) || null;
+  }, [providers, reqLower]);
+  const resumeMatchRef = useRef(resumeMatch);
+  resumeMatchRef.current = resumeMatch;
   const hasRestoredProvider = useRef(false);
   const userManuallySelectedRef = useRef(false);
   useEffect(() => {
@@ -335,7 +401,7 @@ export function Player() {
   const [languages, setLanguages] = useState<Array<{ language: string; url: string; headers?: Record<string, string> }>>([]);
   const [selectedLanguage, setSelectedLanguage] = useState<string>(() => resumeLanguage || '');
   const selectedLanguageRef = useRef<string>(resumeLanguage || '');
-  const [subtitles, setSubtitles] = useState<Array<{ label?: string; lang?: string; file?: string; url?: string }>>([]);
+  const [subtitles, setSubtitles] = useState<Array<{ label?: string; lang?: string; file?: string; url?: string; fps?: number; release?: string }>>([]);
   const [isExtracting, setIsExtracting] = useState(true);
   const [extractError, setExtractError] = useState<string | null>(null);
   const [fallbackToIframe, setFallbackToIframe] = useState(false);
@@ -377,6 +443,7 @@ export function Player() {
   // Parallel server search: per-server status + progress, and run/caching bookkeeping.
   const [serverStatus, setServerStatus] = useState<Record<string, ServerStatus>>({});
   const [raceProgress, setRaceProgress] = useState<{ done: number; total: number } | null>(null);
+  const stickyUsedRef = useRef(false);            // saved-server-first applies to the first race per title/episode only
   const raceIdRef = useRef(0);                    // bumps to invalidate stale/cancelled races
   const raceRunningRef = useRef(false);
   const resultCacheRef = useRef<Map<string, any>>(new Map());   // providerId -> extracted result
@@ -396,12 +463,33 @@ export function Player() {
   const playbackFailedRef = useRef<Set<string>>(new Set());
   const waitingFailoverRef = useRef(false);
   const advanceFailoverRef = useRef<() => void>(() => {});
+  // Id of the native extraction run currently in flight (race or failover). Everything started
+  // under it is aborted together; closures compare against it to know they were superseded.
+  const nativeRunRef = useRef<string | null>(null);
+  const newNativeRunId = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  // Stops losers/in-flight extraction (hidden windows, WebViews, requests). Servers that were
+  // still 'trying' go back to 'queued' (not 'failed') so a later failover can start them.
+  const abortInFlight = useCallback((resetStatuses = true) => {
+    const run = nativeRunRef.current;
+    if (!run) return;
+    nativeRunRef.current = null;
+    cancelStreamRun(run);
+    if (resetStatuses) {
+      const st = serverStatusRef.current;
+      if (Object.values(st).some(v => v === 'trying')) {
+        const next: Record<string, ServerStatus> = {};
+        Object.keys(st).forEach(k => { next[k] = st[k] === 'trying' ? 'queued' : st[k]; });
+        writeStatuses(next);
+      }
+    }
+  }, [writeStatuses]);
   const cancelRace = useCallback(() => {
     raceIdRef.current++;
     raceRunningRef.current = false;
+    abortInFlight();
     setRaceProgress(null);
-  }, []);
-  useEffect(() => () => { raceIdRef.current++; }, []);
+  }, [abortInFlight]);
+  useEffect(() => () => { raceIdRef.current++; abortInFlight(false); }, [abortInFlight]);
 
   // Reset iframe fallback on title, episode, or provider changes
   useEffect(() => {
@@ -411,11 +499,13 @@ export function Player() {
   // Reset auto-failover tracking when media changes
   useEffect(() => {
     triedProvidersRef.current.clear();
+    stickyUsedRef.current = false;     // new title/episode: saved server goes first again
     setAllServersFailed(false);
     isAutoFailoverRef.current = true;
     // New title/episode: drop any in-flight race, cached results and server statuses
     raceIdRef.current++;
     raceRunningRef.current = false;
+    abortInFlight(false);
     resultCacheRef.current.clear();
     appliedProviderRef.current = null;
     playbackFailedRef.current.clear();
@@ -453,6 +543,7 @@ export function Player() {
 
   const handleRetryAllServers = useCallback(() => {
     triedProvidersRef.current.clear();
+    stickyUsedRef.current = true;      // retry-all means a full search, not the saved server alone
     cancelRace();
     resultCacheRef.current.clear();
     appliedProviderRef.current = null;
@@ -514,10 +605,10 @@ export function Player() {
   applyResultRef.current = applyStreamResult;
 
   // Builds the extraction request for one provider (same params the single-server path uses).
-  const extractFor = (p: any) => {
+  const extractFor = async (p: any, runId?: string, priority?: number) => {
     const template = mediaType === 'tv' ? (p.tvUrl || p.movieUrl) : p.movieUrl;
     const isImdb = typeof id === 'string' && id.startsWith('tt');
-    const effectiveTmdbId = isImdb ? 0 : (Number(id) || 0);
+    const effectiveTmdbId = isImdb ? (await tmdbIdPromiseRef.current) : (Number(id) || 0);
     const passedImdbId = locationState?.imdbId || searchParams.get('imdbId') || (isImdb ? id : undefined);
     const embedUrl = buildEmbedUrl(template, { tmdbId: effectiveTmdbId, imdbId: passedImdbId, season, episode });
     return fetchProviderStream({
@@ -528,6 +619,8 @@ export function Player() {
       episode,
       embedUrl,
       imdbId: passedImdbId,
+      runId,
+      priority,        // 0 = highest (preferred/resume first, then list order); natives queue by it
     });
   };
   const extractForRef = useRef(extractFor);
@@ -536,13 +629,15 @@ export function Player() {
   selectedIdRef.current = provider?.id;
 
   /**
-   * Parallel server search: extract from up to PARALLEL_SERVER_LIMIT servers at once (queue
-   * kept in provider priority order; a free slot immediately starts the next server) and play
-   * the FIRST one that returns a stream. Slow/dead servers no longer hold up working ones.
-   * `preferredId` (the selected / resume server) goes first, with a short head start when the
-   * user explicitly asked for it so its normal behaviour is preserved.
+   * Parallel server search. Up to PARALLEL_SERVER_LIMIT servers are extracted at once (queue in
+   * priority order: the saved/selected server first, then list order) and every extraction is
+   * PROBED natively - a stream only counts once it is really playable, so servers that return
+   * URLs on dead hosts can no longer win. The winner is the highest-priority server that passed:
+   * a lower-priority one that passes first waits up to RACE_GRACE_MS (RACE_MAX_WAIT_MS overall)
+   * for better servers, so the server that used to play for a title is not overtaken by a
+   * faster but worse one. On a win, in-flight losers are cancelled natively.
    */
-  const startServerRace = useCallback((preferredId?: string) => {
+  const startServerRace = useCallback((preferredId?: string, stickyResume = false) => {
     if (raceRunningRef.current) return;
     const list = providers.filter(p => p.enabled && p.id !== 'vidking');
     if (list.length === 0) {
@@ -551,12 +646,15 @@ export function Player() {
       return;
     }
     const runId = ++raceIdRef.current;
+    const nativeRunId = newNativeRunId('race');
+    abortInFlight(false);                          // never leave an older run behind
+    nativeRunRef.current = nativeRunId;
     const ordered = preferredId
       ? [...list.filter(p => p.id === preferredId), ...list.filter(p => p.id !== preferredId)]
       : list;
     const total = ordered.length;
-    const stale = () => raceIdRef.current !== runId;
-    const headStart = !!(resumeProviderId || resumeProvider) && ordered[0]?.id === preferredId;
+    const stale = () => raceIdRef.current !== runId || nativeRunRef.current !== nativeRunId;
+    const t0 = Date.now();
 
     raceRunningRef.current = true;
     setStreamUrls([]);
@@ -569,73 +667,124 @@ export function Player() {
     writeStatuses(init);
     setRaceProgress({ done: 0, total });
 
-    let done = 0;
-    let won = false;
-    let next = 0;
-    let resolvePreferred: () => void = () => {};
-    const preferredSettled = new Promise<void>(r => { resolvePreferred = r; });
-    const headGate = headStart
-      ? Promise.race([preferredSettled, new Promise<void>(r => setTimeout(r, 2500))])
+    // Resume: the server that played this title/episode last time is tried ON ITS OWN first; the other
+    // servers only start if it fails (or takes more than RESUME_SOLO_MS). No re-checking all servers.
+    let resolveFirst: () => void = () => {};
+    const firstSettled: Promise<void> = stickyResume && total > 1
+      ? Promise.race([new Promise<void>(r => { resolveFirst = r; }), new Promise<void>(r => setTimeout(r, RESUME_SOLO_MS))])
       : Promise.resolve();
 
-    const runOne = async (p: any, isFirst: boolean) => {
+    let checked = 0;                               // servers fully resolved (extracted + probed)
+    let chosen = false;
+    let next = 0;
+    let firstPassAt: number | null = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const passed = new Map<string, any>();         // probe-passed results by provider id
+    // The probe runs in the main process with plain HTTP, so it cannot always reach what the player
+    // can (token/session-bound CDNs). A server that extracted real streams but failed the probe is
+    // kept here and used when nothing passes, instead of declaring every server dead.
+    const unproven = new Map<string, any>();
+    const unresolved = (pid: string) => {
+      const st = serverStatusRef.current[pid];
+      return st === 'queued' || st === 'trying';
+    };
+
+    const choose = (idx: number, why: string) => {
+      if (chosen || stale()) return;
+      chosen = true;
+      if (timer) { clearTimeout(timer); timer = null; }
+      const p = ordered[idx];
+      const res = passed.get(p.id);
+      raceRunningRef.current = false;
+      setRaceProgress(null);
+      console.warn(`[ParallelSearch] chose ${p.name} (priority ${idx + 1}/${total}) after ${Date.now() - t0}ms: ${why}`);
+      passed.forEach((r, pid) => resultCacheRef.current.set(pid, r));
+      abortInFlight();                             // stop losers; their 'trying' -> 'queued'
+      if (selectedIdRef.current === p.id) {
+        applyResultRef.current(res, p.id);
+      } else {
+        selectProvider(p.id);                      // loadStream consumes the cached result
+      }
+    };
+
+    // Pick the best probe-passed server now, or wait (bounded) for higher-priority ones.
+    const evaluate = () => {
+      if (chosen || stale() || passed.size === 0) return;
+      let best = -1;
+      ordered.forEach((p, i) => { if (best < 0 && passed.has(p.id)) best = i; });
+      const betterPending = ordered.slice(0, best).some(p => unresolved(p.id));
+      if (!betterPending) { choose(best, 'highest-priority server that works'); return; }
+      const now = Date.now();
+      const deadline = Math.min((firstPassAt ?? now) + RACE_GRACE_MS, t0 + RACE_MAX_WAIT_MS);
+      if (now >= deadline) { choose(best, `grace expired waiting for higher-priority servers`); return; }
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => { timer = null; evaluate(); }, deadline - now);
+    };
+
+    const runOne = async (p: any, idx: number) => {
       setStatus(p.id, 'trying');
+      const tExtract = Date.now();
       let res: any;
       try {
-        res = await extractForRef.current(p);
+        res = await extractForRef.current(p, nativeRunId, idx);
       } catch (e: any) {
         res = { success: false, error: e?.message || 'Stream extraction error' };
       }
-      if (isFirst) resolvePreferred();
-      if (stale()) return;
-      done++;
-      const found = !!(res && res.success && res.streamUrls && res.streamUrls.length > 0);
-      setStatus(p.id, found ? 'ok' : 'failed');
-      if (found && won) resultCacheRef.current.set(p.id, res);
-      if (won) advanceFailoverRef.current();   // wakes a playback failover waiting on this server
-      if (found && !won) {
-        won = true;
+      if (chosen || stale()) return;
+      const extractMs = Date.now() - tExtract;
+      let ok = !!(res && res.success && res.streamUrls && res.streamUrls.length > 0);
+      let probeMs = 0;
+      let why = ok ? '' : (res?.error || 'no stream');
+      if (ok) {
+        const pr = await probeStream(res);
+        probeMs = pr.ms;
+        if (!pr.ok) { ok = false; why = `probe failed: ${pr.reason || 'unreachable'}`; unproven.set(p.id, res); }
+        else applyProbeOrder(res, pr);
+      }
+      if (chosen || stale()) return;
+      checked++;
+      setRaceProgress({ done: checked, total });
+      setStatus(p.id, ok ? 'ok' : 'failed');
+      console.info(`[ParallelSearch] ${p.name} (#${idx + 1}) extract ${extractMs}ms probe ${probeMs}ms -> ${ok ? 'PLAYABLE' : 'rejected (' + why + ')'}`);
+      if (ok) {
+        passed.set(p.id, res);
+        if (firstPassAt === null) firstPassAt = Date.now();
+        evaluate();
+        return;
+      }
+      if (passed.size > 0) { evaluate(); return; }   // a rejected higher-priority server may unblock the best one
+      if (checked >= total) {
+        // Nothing passed the probe. Rather than give up, hand the player the highest-priority server
+        // that did return streams and let its own mirror failover decide (pre-parallel behaviour).
+        const fallbackIdx = ordered.findIndex(q => unproven.has(q.id));
+        if (fallbackIdx >= 0) {
+          const q = ordered[fallbackIdx];
+          passed.set(q.id, unproven.get(q.id));
+          setStatus(q.id, 'ok');
+          choose(fallbackIdx, 'no server passed the probe; using the best extracted stream');
+          return;
+        }
         raceRunningRef.current = false;
         setRaceProgress(null);
-        resultCacheRef.current.set(p.id, res);
-        console.info(`[ParallelSearch] ${p.name} responded first (${done}/${total})`);
-        if (selectedIdRef.current === p.id) {
-          applyResultRef.current(res, p.id);
-        } else {
-          // loadStream consumes the cached result for the newly selected server.
-          selectProvider(p.id);
-        }
-        return;
-      }
-      if (found) {
-        resultCacheRef.current.set(p.id, res); // also works: instant switch later
-        return;
-      }
-      console.warn(`[ParallelSearch] ${p.name} failed:`, res?.error);
-      if (!won) {
-        setRaceProgress({ done, total });
-        if (done >= total) {
-          raceRunningRef.current = false;
-          setRaceProgress(null);
-          console.warn('[ParallelSearch] All servers exhausted');
-          setAllServersFailed(true);
-          setIsExtracting(false);
-          setExtractError(null);
-        }
+        console.warn('[ParallelSearch] All servers exhausted');
+        setAllServersFailed(true);
+        setIsExtracting(false);
+        setExtractError(null);
       }
     };
 
     const worker = async () => {
-      while (!won && !stale()) {
+      while (!chosen && !stale()) {
         const idx = next++;
         if (idx >= total) return;
-        if (idx > 0) await headGate;
-        if (won || stale()) return;
-        await runOne(ordered[idx], idx === 0);
+        if (idx > 0) await firstSettled;           // sticky resume: wait for the saved server
+        if (chosen || stale()) return;
+        await runOne(ordered[idx], idx);
+        if (idx === 0) resolveFirst();
       }
     };
     Array.from({ length: Math.min(PARALLEL_SERVER_LIMIT, total) }, () => worker());
-  }, [providers, resumeProviderId, resumeProvider, selectProvider, setStatus, writeStatuses]);
+  }, [providers, selectProvider, setStatus, writeStatuses, abortInFlight]);
 
   const loadStream = useCallback(async () => {
     if (!id || !provider) return;
@@ -653,7 +802,13 @@ export function Player() {
         }
         return;
       }
-      if (!raceRunningRef.current) startServerRace(provider.id === 'vidking' ? undefined : provider.id);
+      if (!raceRunningRef.current) {
+        const saved = !userManuallySelectedRef.current ? resumeMatchRef.current : null;
+        const sticky = !!saved && !stickyUsedRef.current;
+        stickyUsedRef.current = true;
+        const preferredId = saved ? saved.id : (provider.id === 'vidking' ? undefined : provider.id);
+        startServerRace(preferredId, sticky);
+      }
       return;
     }
 
@@ -679,7 +834,7 @@ export function Player() {
 
       const template = mediaType === 'tv' ? (provider.tvUrl || provider.movieUrl) : provider.movieUrl;
       const isImdb = typeof id === 'string' && id.startsWith('tt');
-      const effectiveTmdbId = isImdb ? 0 : (Number(id) || 0);
+      const effectiveTmdbId = isImdb ? (await tmdbIdPromiseRef.current) : (Number(id) || 0);
       const passedImdbId = locationState?.imdbId || searchParams.get('imdbId') || (isImdb ? id : undefined);
       const embedUrl = buildEmbedUrl(template, { tmdbId: effectiveTmdbId, imdbId: passedImdbId, season, episode });
 
@@ -849,10 +1004,49 @@ export function Player() {
     handleLanguageChange,
   ]);
 
+  // IMDb ids ('tt…') must stay strings: Number('tt0903747') is NaN and made the lookup fail,
+  // which left the season list at "Season 1" for shows opened via IMDb.
+  // Captions, independent of the winning server. Sniffer-based providers return no subtitle tracks
+  // of their own, so a title with 20+ available tracks could end up with an empty captions list.
+  // When a stream is playing and nothing came with it, ask the native layer directly.
+  const subsAskedRef = useRef('');
+  useEffect(() => {
+    if (isOfflineMode || subtitles.length > 0 || streamUrls.length === 0) return;
+    const key = `${id}:${mediaType}:${season}:${episode}`;
+    if (subsAskedRef.current === key) return;
+    subsAskedRef.current = key;
+    let live = true;
+    (async () => {
+      const isImdbId = typeof id === 'string' && id.startsWith('tt');
+      const subs = await fetchSubtitlesForTitle({
+        tmdbId: isImdbId ? await tmdbIdPromiseRef.current : (Number(id) || 0),
+        imdbId: locationState?.imdbId || searchParams.get('imdbId') || (isImdbId ? (id as string) : undefined),
+        type: mediaType === 'tv' ? 'tv' : 'movie',
+        season,
+        episode,
+      });
+      if (!live || subs.length === 0) return;
+      console.warn(`[Player] Loaded ${subs.length} subtitle track(s) independently of the server`);
+      setSubtitles(prev => (prev.length > 0 ? prev : subs));
+    })();
+    return () => { live = false; };
+  }, [id, mediaType, season, episode, subtitles.length, streamUrls.length, isOfflineMode]);
+
+  // Intro / credits markers (desktop only). Missing data is normal: no markers, no buttons.
+  useEffect(() => {
+    if (!PROJECTOR_UI || isOfflineMode) { setSegments([]); return; }
+    let live = true;
+    setSegments([]);
+    fetchSegments({ id: partyMediaId, mediaType: mediaType === 'tv' ? 'tv' : 'movie', season, episode }).then(r => { if (live) setSegments(r); });
+    return () => { live = false; };
+  }, [partyMediaId, mediaType, season, episode, isOfflineMode]);
+
+  const detailsId: number | string = typeof id === 'string' && id.startsWith('tt') ? id : Number(id);
+
   // Fetch show metadata to know how many seasons/episodes exist
   useEffect(() => {
     if (mediaType !== 'tv' || !id) return;
-    fetchMovieDetails(Number(id), 'tv').then(data => {
+    fetchMovieDetails(detailsId, 'tv').then(data => {
       if (!data) return;
       setTotalSeasons(data.number_of_seasons ?? 1);
       const seasonData = data.seasons?.find((s: any) => s.season_number === season);
@@ -864,7 +1058,7 @@ export function Player() {
   // Fetch metadata and broadcast playback state to linked devices.
   useEffect(() => {
     if (!id) return;
-    fetchMovieDetails(Number(id), mediaType).then(data => {
+    fetchMovieDetails(detailsId, mediaType).then(data => {
       if (!data) return;
       setMovieTitle(data.title || data.name || '');
       setPosterPath(data.poster_path || data.backdrop_path || '');
@@ -1094,7 +1288,7 @@ export function Player() {
 
   const template = mediaType === 'tv' ? (provider.tvUrl || provider.movieUrl) : provider.movieUrl;
   const isImdb = typeof id === 'string' && id.startsWith('tt');
-  const effectiveTmdbId = isImdb ? 0 : (Number(id) || 0);
+  const effectiveTmdbId = isImdb ? resolvedTmdbId : (Number(id) || 0);
   const passedImdbId = locationState?.imdbId || searchParams.get('imdbId') || (isImdb ? id : undefined);
   let url = buildEmbedUrl(template, { tmdbId: effectiveTmdbId, imdbId: passedImdbId, season, episode });
   // Resume from a continuity transfer — append all common resume aliases
@@ -1155,7 +1349,8 @@ export function Player() {
     const cand = order.find(p => usable(p.id) && resultCacheRef.current.has(p.id));
     if (cand) {
       waitingFailoverRef.current = false;
-      console.info(`[PlaybackFailover] Switching to ${cand.name} (cached result)`);
+      abortInFlight();                 // stop any extraction still running for the failover
+      console.info(`[PlaybackFailover] Switching to ${cand.name} (cached, probed result)`);
       setIsExtracting(false);
       selectProvider(cand.id);       // loadStream applies the cached result — no new extraction
       return;
@@ -1180,24 +1375,38 @@ export function Player() {
   // Starts extraction for servers still 'queued' (the first race stops launching once it has a
   // winner), up to the same concurrency cap; each completion wakes advanceFailover().
   const startQueuedServers = () => {
-    const runId = raceIdRef.current;
-    const stale = () => raceIdRef.current !== runId;
+    if (!nativeRunRef.current) nativeRunRef.current = newNativeRunId('failover');
+    const myRun = nativeRunRef.current;
+    const rid = raceIdRef.current;
+    const stale = () => raceIdRef.current !== rid || nativeRunRef.current !== myRun;
     const pump = () => {
       if (stale()) return;
       const order = providers.filter(p => p.enabled && p.id !== 'vidking');
       let trying = order.filter(p => serverStatusRef.current[p.id] === 'trying').length;
-      for (const p of order) {
+      for (let oi = 0; oi < order.length; oi++) {
+        const p = order[oi];
         if (trying >= PARALLEL_SERVER_LIMIT) break;
         if (serverStatusRef.current[p.id] !== 'queued') continue;
+        if (playbackFailedRef.current.has(p.id)) continue;
         trying++;
         setStatus(p.id, 'trying');
         (async () => {
+          const tExtract = Date.now();
           let res: any;
-          try { res = await extractForRef.current(p); } catch (e: any) { res = { success: false, error: e?.message }; }
+          try { res = await extractForRef.current(p, myRun, oi); } catch (e: any) { res = { success: false, error: e?.message }; }
           if (stale()) return;
-          const found = !!(res && res.success && res.streamUrls && res.streamUrls.length > 0);
-          setStatus(p.id, found ? 'ok' : 'failed');
-          if (found) resultCacheRef.current.set(p.id, res);
+          let ok = !!(res && res.success && res.streamUrls && res.streamUrls.length > 0);
+          let probeMs = 0;
+          if (ok) {
+            const pr = await probeStream(res);
+            probeMs = pr.ms;
+            if (!pr.ok) ok = false;
+            else applyProbeOrder(res, pr);
+          }
+          if (stale()) return;
+          console.info(`[PlaybackFailover] ${p.name} extract ${Date.now() - tExtract - probeMs}ms probe ${probeMs}ms -> ${ok ? 'PLAYABLE' : 'rejected'}`);
+          setStatus(p.id, ok ? 'ok' : 'failed');
+          if (ok) resultCacheRef.current.set(p.id, res);
           advanceFailoverRef.current();
           pump();
         })();
@@ -1256,14 +1465,15 @@ export function Player() {
       {/* Season picker (TV only) */}
       {mediaType === 'tv' && (
         <div style={{ position: 'relative' }}>
-          <button className="player-glass-btn" style={PILL} onClick={() => { setShowSeasons(v => !v); setShowEpisodes(false); setShowProviders(false); }}>
-            <Tv2 size={16} />{!IS_TV && <> Season {season} <ChevronDown size={14} /></>}
+          <button className="player-glass-btn" style={PILL} title={`Season ${season}`} aria-label={`Season ${season}`} onClick={() => { setShowSeasons(v => !v); setShowEpisodes(false); setShowProviders(false); }}>
+            S{season} <ChevronDown size={12} />
           </button>
           <AnimatePresence>
             {showSeasons && (
               <motion.div
-                initial={{ opacity: 0, y: -8, scale: 0.97 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
+                ref={menuRefTopRight}
+                initial={PROJECTOR_UI ? false : { opacity: 0, y: -8, scale: 0.97 }}
+                animate={PROJECTOR_UI ? undefined : { opacity: 1, y: 0, scale: 1 }}
                 exit={{ opacity: 0, y: -8, scale: 0.97 }}
                 transition={{ duration: 0.15 }}
                 style={DROPDOWN}
@@ -1300,14 +1510,15 @@ export function Player() {
       {/* Episode picker (TV only) */}
       {mediaType === 'tv' && (
         <div style={{ position: 'relative' }}>
-          <button className="player-glass-btn" style={PILL} onClick={() => { setShowEpisodes(v => !v); setShowSeasons(false); setShowProviders(false); }}>
-            {IS_TV ? <ListVideo size={16} /> : <>Episode {episode} <ChevronDown size={14} /></>}
+          <button className="player-glass-btn" style={PILL} title={`Episode ${episode}`} aria-label={`Episode ${episode}`} onClick={() => { setShowEpisodes(v => !v); setShowSeasons(false); setShowProviders(false); }}>
+            E{episode} <ChevronDown size={12} />
           </button>
           <AnimatePresence>
             {showEpisodes && (
               <motion.div
-                initial={{ opacity: 0, y: -8, scale: 0.97 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
+                ref={menuRefTopRight}
+                initial={PROJECTOR_UI ? false : { opacity: 0, y: -8, scale: 0.97 }}
+                animate={PROJECTOR_UI ? undefined : { opacity: 1, y: 0, scale: 1 }}
                 exit={{ opacity: 0, y: -8, scale: 0.97 }}
                 transition={{ duration: 0.15 }}
                 style={DROPDOWN}
@@ -1339,6 +1550,19 @@ export function Player() {
       )}
 
       {/* Watch Party Button */}
+      {PROJECTOR_UI ? (
+        <RoomChip
+          open={showRoom}
+          onToggle={() => { setShowRoom(v => !v); setShowSeasons(false); setShowEpisodes(false); setShowProviders(false); }}
+          onClose={() => setShowRoom(false)}
+          onCreate={async () => {
+            const id = await wpStore.createRoom({
+              tmdbId: partyMediaId, mediaType, season, episode, server: selectedProviderId, timestamp: progressRef.current
+            });
+            if (id) setShowRoom(true);
+          }}
+        />
+      ) : (
       <div style={{ position: 'relative' }}>
         {isWPActive ? (
           <button 
@@ -1350,7 +1574,7 @@ export function Player() {
           </button>
         ) : (
           <button 
-            className="player-glass-btn"
+            className="player-glass-btn player-room-btn"
             style={{
               ...PILL,
               background: 'linear-gradient(135deg, #8b5cf6 0%, #7c3aed 100%)',
@@ -1365,22 +1589,24 @@ export function Player() {
               });
             }}
           >
-            <Users size={16} />{!IS_TV && ' Create Room'}
+            <Users size={16} />
           </button>
         )}
       </div>
+      )}
 
       {/* Server switcher — hidden in offline mode */}
       {!isOfflineMode && (
         <div style={{ position: 'relative' }}>
-          <button className="player-glass-btn" style={PILL} onClick={() => { setShowProviders(v => !v); setShowSeasons(false); setShowEpisodes(false); }}>
-            <Server size={16} />{!IS_TV && <> Server: {safeProvider.name}</>}
+          <button className="player-glass-btn" style={PILL} title={`Server: ${safeProvider.name}`} aria-label={`Server: ${safeProvider.name}`} onClick={() => { setShowProviders(v => !v); setShowSeasons(false); setShowEpisodes(false); }}>
+            <Server size={16} />
           </button>
           <AnimatePresence>
             {showProviders && (
               <motion.div
-                initial={{ opacity: 0, y: -8, scale: 0.97 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
+                ref={menuRefTopRight}
+                initial={PROJECTOR_UI ? false : { opacity: 0, y: -8, scale: 0.97 }}
+                animate={PROJECTOR_UI ? undefined : { opacity: 1, y: 0, scale: 1 }}
                 exit={{ opacity: 0, y: -8, scale: 0.97 }}
                 transition={{ duration: 0.15 }}
                 style={DROPDOWN}
@@ -1456,23 +1682,29 @@ export function Player() {
       {/* ── Top bar (rendered for iFrames or during extraction) ── */}
       {!isCustomPlayerActive && (
         <div
+          className={PROJECTOR_UI ? 'player-ui-projector' : undefined}
           style={{
-            position: 'absolute', top: 40, left: 0, right: 0,
-            padding: '16px 24px', zIndex: 20,
-            background: 'linear-gradient(to bottom, rgba(0,0,0,0.85), transparent)',
+            position: 'absolute', top: PROJECTOR_UI ? 18 : 40, left: 0, right: 0,
+            padding: PROJECTOR_UI ? '12px 28px' : '16px 24px', zIndex: 20,
+            background: PROJECTOR_UI ? 'none' : 'linear-gradient(to bottom, rgba(0,0,0,0.85), transparent)',
             display: 'flex', alignItems: 'center', justifyContent: 'space-between',
           }}
           onClick={e => e.stopPropagation()}
         >
           {/* Left: back + current info */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: PROJECTOR_UI ? 14 : 16 }}>
             <button
               onClick={handleBack}
-              style={{ background: 'transparent', border: 'none', color: 'white', cursor: 'pointer', WebkitAppRegion: 'no-drag' } as any}
+              title="Back"
+              aria-label="Back"
+              className={PROJECTOR_UI ? 'player-icon-btn' : undefined}
+              style={PROJECTOR_UI
+                ? ({ WebkitAppRegion: 'no-drag' } as any)
+                : ({ background: 'transparent', border: 'none', color: 'white', cursor: 'pointer', WebkitAppRegion: 'no-drag' } as any)}
             >
-              <ArrowLeft size={32} />
+              <ArrowLeft size={PROJECTOR_UI ? 16 : 32} />
             </button>
-            <span style={{ fontSize: 17, fontWeight: 500 }}>
+            <span className={PROJECTOR_UI ? 'player-title' : undefined} style={{ fontSize: 17, fontWeight: 500 }}>
               {mediaType === 'tv' ? `S${season}:E${episode}` : ''} — {isOfflineMode ? movieTitle : safeProvider.name}
             </span>
             {isOfflineMode && (
@@ -1612,6 +1844,15 @@ export function Player() {
                   ))}
               </div>
             </div>
+          ) : PROJECTOR_UI && streamUrls.length === 0 && !extractError && (raceProgress || Object.values(serverStatus).includes('ok')) ? (
+            // Desktop: the parallel server search as a live list (the TV keeps the plain overlay below).
+            <ServerSearchScreen
+              servers={providers.filter(p => p.enabled && p.id !== 'vidking').map(p => ({ id: p.id, name: p.name }))}
+              status={serverStatus}
+              progress={raceProgress}
+              preferredId={resumeMatch?.id ?? null}
+              winnerId={!raceProgress && serverStatus[provider.id] === 'ok' ? provider.id : null}
+            />
           ) : isExtracting || (streamUrls.length === 0 && !extractError) ? (
             <div
               style={{
@@ -1650,13 +1891,15 @@ export function Player() {
               episode={episode}
               posterUrl={posterPath ? (posterPath.startsWith('http') ? posterPath : `https://image.tmdb.org/t/p/w500${posterPath}`) : undefined}
               subtitles={subtitles}
+              segments={segments}
               onBack={handleBack}
               headerRight={headerRightContent}
-              isExternalMenuOpen={showSeasons || showEpisodes || showProviders}
+              isExternalMenuOpen={showSeasons || showEpisodes || showProviders || showRoom}
               onCloseExternalMenus={() => {
                 setShowSeasons(false);
                 setShowEpisodes(false);
                 setShowProviders(false);
+                setShowRoom(false);
               }}
               initialTime={(isWPActive && !wpStore.isHost && wpStore.timestamp > 0) ? wpStore.timestamp : (resumeProgress > 0 ? resumeProgress : 0)}
               initialMirror={resumeMirror >= 0 ? resumeMirror : 0}
@@ -1674,6 +1917,7 @@ export function Player() {
               onTimeUpdate={(cur, dur) => {
                 if (cur > 0) {
                   isAutoFailoverRef.current = false;
+                  if (nativeRunRef.current) abortInFlight();   // playing: stop any leftover searching
                 }
                 progressRef.current = Math.floor(cur);
                 durationRef.current = Math.floor(dur);
@@ -1705,6 +1949,7 @@ export function Player() {
               }}
               onPlay={() => {
                 isAutoFailoverRef.current = false;
+                if (nativeRunRef.current) abortInFlight();
                 if (continuityLinked) {
                   updateBroadcast({
                     progress: progressRef.current,

@@ -3,6 +3,7 @@ import { Mic, MicOff, Video, VideoOff, Phone, Loader2, ChevronDown, ChevronUp } 
 import { useCallStore } from '../../store/callStore';
 import { useWatchPartyStore } from '../../store/watchPartyStore';
 import { MAX_PARTICIPANTS } from '../../utils/callManager';
+import { PROJECTOR_UI } from '../player/playerMotion';
 
 function MediaTile({ stream, muted, label, camOn, micOn }: {
   stream: MediaStream | null; muted?: boolean; label: string; camOn: boolean; micOn: boolean;
@@ -89,7 +90,7 @@ export function CallPanel() {
         </div>
       )}
 
-      <div style={{
+      {!PROJECTOR_UI && <div style={{
         display: 'flex', alignItems: 'center', gap: 8, padding: 6, borderRadius: 24, width: 'fit-content',
         background: 'rgba(20,20,28,0.75)', border: '1px solid rgba(255,255,255,0.14)', backdropFilter: 'blur(16px)',
       }}>
@@ -133,9 +134,9 @@ export function CallPanel() {
             </span>
           </>
         )}
-      </div>
+      </div>}
 
-      {call.error && (
+      {call.error && !PROJECTOR_UI && (
         <div
           onClick={call.clearError}
           style={{ fontSize: 12, color: '#fca5a5', background: 'rgba(0,0,0,0.7)', padding: '6px 10px', borderRadius: 10, width: 'fit-content', cursor: 'pointer' }}

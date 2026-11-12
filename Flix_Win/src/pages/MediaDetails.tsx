@@ -881,7 +881,11 @@ export function MediaDetails() {
                     borderRadius: 10,
                   }}
                 >
-                  Episode {episode}
+                  {(() => {
+                    const cur = (episodes || []).find((e: any) => e.number === episode);
+                    const generic = !cur?.name || /^episode\s*\d+$/i.test(cur.name.trim());
+                    return (<><span style={{ opacity: 0.6 }}>E{episode}</span>{!generic && <span style={{ maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{cur.name}</span>}</>);
+                  })()}
                   <ChevronDown size={14} style={{ opacity: 0.7 }} />
                 </button>
 
