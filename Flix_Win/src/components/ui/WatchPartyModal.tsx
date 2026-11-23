@@ -5,6 +5,7 @@ import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Users, LogOut, Radio, Crown, UserCheck, Loader2, X } from 'lucide-react';
 import { buttonPressProps } from '../../utils/animations';
+import { useEscapeClose } from '../../utils/useEscapeClose';
 
 export function WatchPartyModal() {
   const activeModal = useModalStore((s) => s.activeModal);
@@ -18,17 +19,8 @@ export function WatchPartyModal() {
   const [error, setError] = useState('');
   const navigate = useNavigate();
 
-  // Escape key listener to close pop-up
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        closeModal();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, closeModal]);
+  // Escape closes the pop-up (topmost layer first)
+  useEscapeClose(isOpen, closeModal);
 
   // Guest sync transition into player — once per room. (This effect re-runs on every host
   // timestamp tick; navigating each time stacked dozens of /play entries in history, which is

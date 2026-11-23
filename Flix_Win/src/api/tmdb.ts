@@ -2,7 +2,7 @@
 import axios from 'axios';
 import { Config } from '../constants/config';
 import { debugLog } from '../utils/debugLog';
-import { fetchImdbDetails, searchImdb, COASTALWOOD_TULU_HITS } from './imdb';
+import { fetchImdbDetails, searchImdb } from './imdb';
 
 export interface Movie {
   id: number | string;
@@ -257,6 +257,51 @@ export const fetchTrendingMovies = async (page = 1, signal?: AbortSignal): Promi
 };
 
 
+/**
+ * What is popular in a given country right now, for the home banner.
+ *
+ * Movies and series are fetched separately (TMDB filters them on different date fields),
+ * restricted to titles that ORIGINATE in that country, recent, and rated enough that the
+ * ranking is not noise. The two lists are interleaved so the banner is not all one kind.
+ * Returns an empty list when nothing usable comes back; the caller then shows the standard
+ * worldwide picks, so this can only improve the banner, never empty it.
+ */
+export const fetchRegionalHero = async (countryCode: string, signal?: AbortSignal): Promise<Movie[]> => {
+  const daysAgo = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString().slice(0, 10);
+  const common = {
+    with_origin_country: countryCode,
+    sort_by: 'popularity.desc',
+    include_adult: false,
+    'vote_count.gte': 20,
+  };
+
+  const get = async (path: string, params: Record<string, any>, type: 'movie' | 'tv'): Promise<Movie[]> => {
+    try {
+      const res = await fetchWithTimeout(buildUrl(path, params), { signal, retries: 1 });
+      if (!res.ok) return [];
+      const data = await res.json();
+      return (data.results || [])
+        .filter((m: any) => m.backdrop_path && m.overview && m.overview.length > 30)
+        .map((m: any) => ({ ...m, media_type: type }));
+    } catch (error: any) {
+      if (error?.name === 'AbortError') throw error;
+      return [];
+    }
+  };
+
+  const [movies, shows] = await Promise.all([
+    get('/discover/movie', { ...common, region: countryCode, 'primary_release_date.gte': daysAgo(300), 'primary_release_date.lte': daysAgo(-14) }, 'movie'),
+    get('/discover/tv', { ...common, 'first_air_date.gte': daysAgo(400) }, 'tv'),
+  ]);
+
+  const out: Movie[] = [];
+  for (let i = 0; i < Math.max(movies.length, shows.length); i++) {
+    if (movies[i]) out.push(movies[i]);
+    if (shows[i]) out.push(shows[i]);
+  }
+  return out;
+};
+
 /** Resolves an IMDb ID (tt-prefixed) to a TMDB numeric ID via the /find endpoint.
  *  Returns { tmdbId, type } or null if not found. */
 export const findTmdbByImdbId = async (
@@ -374,13 +419,7 @@ export const fetchSimilar = async (
       if (error?.name === 'AbortError') throw error;
     }
 
-    // 3. Last resort: return other Coastalwood hits (only for actual Tulu titles)
-    const coastalMatch = COASTALWOOD_TULU_HITS.find(m => m.id === id || m.imdb_id === id);
-    if (coastalMatch) {
-      return COASTALWOOD_TULU_HITS.filter(m => m.id !== id).slice(0, 10);
-    }
-
-    // 4. Absolute fallback: trending content so section is never empty
+    // 3. Absolute fallback: trending content so section is never empty
     try {
       const trendType = type === 'tv' ? 'tv' : 'movie';
       const res = await fetchWithTimeout(buildUrl(`/trending/${trendType}/week`, { page: 1 }), { signal, retries: 1 });
@@ -468,8 +507,8 @@ export const fetchMovieDetails = async (
   // For TV shows, append_to_response includes seasons so we get episode counts per season
   try {
     const appendFields = type === 'tv'
-      ? 'credits,videos,external_ids,seasons'
-      : 'credits,videos,external_ids';
+      ? 'credits,external_ids,seasons'
+      : 'credits,external_ids';
     const response = await fetchWithTimeout(
       buildUrl(`/${type}/${id}`, { append_to_response: appendFields }),
       { timeoutMs: 20_000, signal, retries: 3 }

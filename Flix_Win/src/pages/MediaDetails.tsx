@@ -11,7 +11,6 @@ import {
   Calendar,
   Star,
   Film,
-  X,
   ChevronLeft,
   ChevronRight,
   User,
@@ -26,6 +25,9 @@ import { FavoriteToggleButton } from '../components/ui/FavoriteToggleButton';
 import { FavoriteHeartBadge } from '../components/ui/FavoriteHeartBadge';
 import { DownloadModal, DownloadTarget } from '../components/ui/DownloadModal';
 import { EASE_OUT_EXPO, popoverVariants, buttonPressProps } from '../utils/animations';
+import { useEscapeClose } from '../utils/useEscapeClose';
+import { useOfflineFirst } from '../components/downloads/helpers';
+import { normalizeServer } from '../constants/providers';
 
 function CastCard({ person }: { person: any }) {
   const [imgError, setImgError] = useState(false);
@@ -310,12 +312,14 @@ export function MediaDetails() {
   const [episode, setEpisode] = useState(1);
   const [showSeasonPicker, setShowSeasonPicker] = useState(false);
   const [showEpisodePicker, setShowEpisodePicker] = useState(false);
+  useEscapeClose(showSeasonPicker, () => setShowSeasonPicker(false));
+  useEscapeClose(showEpisodePicker, () => setShowEpisodePicker(false));
   const [isExpanded, setIsExpanded] = useState(false);
-  const [showTrailerModal, setShowTrailerModal] = useState(false);
-  const [selectedTrailerKey, setSelectedTrailerKey] = useState<string | null>(null);
   const castScrollRef = useRef<HTMLDivElement>(null);
 
   const wpStore = useWatchPartyStore();
+  // Hook: must stay up here with the others, above the early return for a missing title.
+  const playOfflineIfAvailable = useOfflineFirst();
   const selectedProviderId = useProviderStore(s => s.selectedProviderId);
   const isFavorite = useFavoritesStore(s => s.isFavorite(movie?.id));
 
@@ -357,31 +361,6 @@ export function MediaDetails() {
   const [showDownloadModal, setShowDownloadModal] = useState(false);
   const [downloadTargets, setDownloadTargets] = useState<DownloadTarget[]>([]);
 
-  // Extract YouTube trailers & clips
-  const trailers = useMemo(() => {
-    if (!movie?.videos?.results) return [];
-    return (movie.videos.results as any[]).filter(
-      (v: any) => v.site === 'YouTube' && (v.type === 'Trailer' || v.type === 'Teaser' || v.type === 'Clip')
-    );
-  }, [movie]);
-
-  const defaultTrailer = useMemo(() => {
-    if (!trailers.length) return null;
-    return (
-      trailers.find((v: any) => v.type === 'Trailer' && v.official) ||
-      trailers.find((v: any) => v.type === 'Trailer') ||
-      trailers.find((v: any) => v.type === 'Teaser') ||
-      trailers[0]
-    );
-  }, [trailers]);
-
-  const activeTrailer = useMemo(() => {
-    if (selectedTrailerKey) {
-      return trailers.find((t: any) => t.key === selectedTrailerKey) || defaultTrailer;
-    }
-    return defaultTrailer;
-  }, [selectedTrailerKey, defaultTrailer, trailers]);
-
   // Cast list
   const castList = useMemo(() => {
     return (movie?.credits?.cast as any[]) || [];
@@ -397,23 +376,12 @@ export function MediaDetails() {
     }
   };
 
-  // Close trailer on Escape
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && showTrailerModal) {
-        setShowTrailerModal(false);
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [showTrailerModal]);
-
   const handleWatchParty = async () => {
     const resolvedImdb =
       (movie as any)?.imdb_id ||
       (movie as any)?.external_ids?.imdb_id ||
       (typeof movie?.id === 'string' && movie?.id.startsWith('tt') ? movie.id : undefined);
-    const targetServer = selectedProviderId || 'vaplayer';
+    const targetServer = normalizeServer(selectedProviderId);
     const targetId = movie?.id || id;
 
     const createdRoom = await wpStore.createRoom({
@@ -515,7 +483,7 @@ export function MediaDetails() {
     ? (mediaType === 'tv' ? `Continue S${season}:E${episode} · ${fmtResume(savedNow!.progress)}` : `Continue from ${fmtResume(savedNow!.progress)}`)
     : (mediaType === 'tv' ? `Play S${season}:E${episode}` : (finishedNow ? 'Watch Again' : 'Play Now'));
 
-  const handlePlay = () => {
+  const handlePlay = async () => {
     const resolvedImdb =
       (movie as any)?.imdb_id ||
       (movie as any)?.external_ids?.imdb_id ||
@@ -524,10 +492,22 @@ export function MediaDetails() {
     const saved = getSavedProgress(season, episode);
 
     const isMatch = hist && (mediaType === 'movie' || !!saved);
-    const targetServer = (isMatch && hist.selectedProviderId) || selectedProviderId || 'vaplayer';
+    const targetServer = normalizeServer((isMatch && hist.selectedProviderId) || selectedProviderId);
     const targetMirror = isMatch && hist.selectedMirror !== undefined ? hist.selectedMirror : 0;
     const targetLang = hist?.selectedLanguage;
     const targetProgress = saved && saved.progress > 5 && !(saved.duration > 0 && saved.progress / saved.duration >= 0.95) ? Math.floor(saved.progress) : 0;
+
+    // A downloaded copy always wins over streaming; with none (or its file gone) fall through.
+    if (await playOfflineIfAvailable(
+      {
+        ids: [movie.id, id, resolvedImdb, (movie as any)?.external_ids?.imdb_id],
+        title: movie.title || movie.name || '',
+        type: mediaType === 'tv' ? 'tv' : 'movie',
+        season: mediaType === 'tv' ? season : undefined,
+        episode: mediaType === 'tv' ? episode : undefined,
+      },
+      targetProgress,
+    )) return;
 
     const navState = {
       title: movie.title || movie.name || '',
@@ -907,7 +887,8 @@ export function MediaDetails() {
                         zIndex: 60,
                         maxHeight: 280,
                         overflowY: 'auto',
-                        minWidth: 200,
+                        minWidth: 320,
+                        maxWidth: 400,
                         boxShadow: '0 12px 32px rgba(0,0,0,0.8), 0 0 16px var(--accent-glow)',
                       }}
                     >
@@ -919,7 +900,11 @@ export function MediaDetails() {
                             setShowEpisodePicker(false);
                           }}
                           style={{
-                            display: 'block',
+                            // Three fixed columns (number, title, progress) so a long title
+                            // truncates instead of pushing the progress label onto a second line.
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 10,
                             width: '100%',
                             padding: '8px 12px',
                             textAlign: 'left',
@@ -932,15 +917,20 @@ export function MediaDetails() {
                             fontWeight: ep.number === episode ? 600 : 400,
                           }}
                         >
-                          <span style={{ opacity: 0.6, marginRight: 6 }}>E{ep.number}</span>
-                          {ep.name}
+                          <span style={{ opacity: 0.6, flexShrink: 0, minWidth: 26 }}>E{ep.number}</span>
+                          <span
+                            title={ep.name}
+                            style={{ flex: 1, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
+                          >
+                            {ep.name}
+                          </span>
                           {(() => {
                             const r = getSavedProgress(season, ep.number);
                             if (!r) return null;
                             const done = r.duration > 0 && r.progress / r.duration >= 0.95;
                             const last = histItem?.seasonNumber === season && histItem?.episodeNumber === ep.number;
                             return (
-                              <span style={{ marginLeft: 8, fontSize: 11, color: 'var(--accent)', opacity: 0.9 }}>
+                              <span style={{ flexShrink: 0, whiteSpace: 'nowrap', fontSize: 11, color: 'var(--accent)', opacity: 0.9, fontVariantNumeric: 'tabular-nums' }}>
                                 {done ? '✓ Watched' : last ? `Continue · ${fmtResume(r.progress)}` : `${fmtResume(r.progress)} in`}
                               </span>
                             );
@@ -954,7 +944,7 @@ export function MediaDetails() {
             </div>
           )}
 
-          {/* Action Row: Play is solid purple, Watch Party & Trailer are quiet ghost/secondary */}
+          {/* Action Row: Play is solid purple, Watch Party is quiet ghost/secondary */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginBottom: 28, flexWrap: 'wrap' }}>
             <motion.button
               {...buttonPressProps}
@@ -969,29 +959,6 @@ export function MediaDetails() {
               <Play size={18} fill="currentColor" />
               {playLabel}
             </motion.button>
-
-            {defaultTrailer && (
-              <motion.button
-                {...buttonPressProps}
-                className="btn-secondary"
-                onClick={() => {
-                  setSelectedTrailerKey(defaultTrailer.key);
-                  setShowTrailerModal(true);
-                }}
-                style={{
-                  padding: '13px 22px',
-                  fontSize: 15,
-                  borderRadius: 14,
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 8,
-                  borderColor: 'rgba(139, 92, 247, 0.35)',
-                }}
-                title="Watch Trailer"
-              >
-                <Film size={18} style={{ color: 'var(--accent)' }} /> Watch Trailer
-              </motion.button>
-            )}
 
             <motion.button
               {...buttonPressProps}
@@ -1227,191 +1194,6 @@ export function MediaDetails() {
         id={movie?.id && !isNaN(Number(movie.id)) ? movie.id : id!}
         mediaType={mediaType}
       />
-
-      {/* ── Cinematic Trailer Modal Overlay ── */}
-      <AnimatePresence>
-        {showTrailerModal && activeTrailer && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.22 }}
-            onClick={() => setShowTrailerModal(false)}
-            style={{
-              position: 'fixed',
-              inset: 0,
-              zIndex: 9999,
-              background: 'rgba(7, 6, 12, 0.88)',
-              backdropFilter: 'blur(20px)',
-              WebkitBackdropFilter: 'blur(20px)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              padding: '24px',
-            }}
-          >
-            <motion.div
-              initial={{ opacity: 0, scale: 0.94, y: 16 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.94, y: 16 }}
-              transition={{ duration: 0.28, ease: EASE_OUT_EXPO }}
-              onClick={(e) => e.stopPropagation()}
-              style={{
-                width: '100%',
-                maxWidth: 960,
-                background: 'var(--surface)',
-                border: '1px solid var(--line-strong)',
-                borderRadius: 20,
-                overflow: 'hidden',
-                boxShadow: '0 32px 80px rgba(0, 0, 0, 0.92), 0 0 40px var(--accent-glow)',
-                display: 'flex',
-                flexDirection: 'column',
-              }}
-            >
-              {/* Header */}
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  padding: '16px 24px',
-                  borderBottom: '1px solid var(--line)',
-                  background: 'rgba(21, 18, 31, 0.7)',
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
-                  <div
-                    style={{
-                      width: 32,
-                      height: 32,
-                      borderRadius: 10,
-                      background: 'var(--accent-soft)',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      color: 'var(--accent)',
-                      flexShrink: 0,
-                    }}
-                  >
-                    <Film size={18} />
-                  </div>
-                  <h3
-                    style={{
-                      fontSize: '1.05rem',
-                      fontWeight: 600,
-                      margin: 0,
-                      whiteSpace: 'nowrap',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      color: 'var(--text)',
-                    }}
-                  >
-                    {movie.title || movie.name} &bull; {activeTrailer.name || 'Trailer'}
-                  </h3>
-                </div>
-                <button
-                  onClick={() => setShowTrailerModal(false)}
-                  aria-label="Close trailer"
-                  style={{
-                    background: 'rgba(255, 255, 255, 0.08)',
-                    border: '1px solid var(--line)',
-                    borderRadius: '50%',
-                    width: 36,
-                    height: 36,
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    color: 'var(--text)',
-                    cursor: 'pointer',
-                    transition: 'all 0.2s',
-                  }}
-                  onMouseEnter={(e) => {
-                    e.currentTarget.style.background = 'rgba(255, 255, 255, 0.16)';
-                    e.currentTarget.style.transform = 'scale(1.05)';
-                  }}
-                  onMouseLeave={(e) => {
-                    e.currentTarget.style.background = 'rgba(255, 255, 255, 0.08)';
-                    e.currentTarget.style.transform = 'scale(1)';
-                  }}
-                >
-                  <X size={18} />
-                </button>
-              </div>
-
-              {/* Video Player (16:9) */}
-              <div style={{ position: 'relative', width: '100%', paddingTop: '56.25%', background: '#000' }}>
-                <iframe
-                  key={activeTrailer.key}
-                  src={`https://www.youtube.com/embed/${activeTrailer.key}?autoplay=1&rel=0&modestbranding=1&enablejsapi=1&origin=https://www.youtube.com&widget_referrer=https://www.youtube.com`}
-                  title={activeTrailer.name || 'Trailer'}
-                  style={{
-                    position: 'absolute',
-                    top: 0,
-                    left: 0,
-                    width: '100%',
-                    height: '100%',
-                    border: 'none',
-                  }}
-                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                  referrerPolicy="origin"
-                  allowFullScreen
-                />
-              </div>
-
-              {/* Multi-trailer selector footer if more than 1 trailer exists */}
-              {trailers.length > 1 && (
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 10,
-                    padding: '12px 24px',
-                    borderTop: '1px solid var(--line)',
-                    background: 'rgba(14, 12, 22, 0.95)',
-                    overflowX: 'auto',
-                  }}
-                >
-                  <span
-                    style={{
-                      fontSize: '0.78rem',
-                      color: 'var(--muted)',
-                      textTransform: 'uppercase',
-                      letterSpacing: '0.06em',
-                      fontWeight: 600,
-                      flexShrink: 0,
-                    }}
-                  >
-                    Clips & Trailers:
-                  </span>
-                  {trailers.map((t: any) => {
-                    const isSelected = t.key === activeTrailer.key;
-                    return (
-                      <button
-                        key={t.id || t.key}
-                        onClick={() => setSelectedTrailerKey(t.key)}
-                        style={{
-                          background: isSelected ? 'var(--accent)' : 'rgba(255, 255, 255, 0.06)',
-                          color: isSelected ? '#fff' : 'var(--muted)',
-                          border: '1px solid ' + (isSelected ? 'transparent' : 'var(--line)'),
-                          borderRadius: 14,
-                          padding: '5px 14px',
-                          fontSize: '0.8rem',
-                          cursor: 'pointer',
-                          whiteSpace: 'nowrap',
-                          fontWeight: isSelected ? 600 : 400,
-                          transition: 'all 0.18s ease',
-                        }}
-                      >
-                        {t.name}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
 
       {/* Download Modal */}
       <AnimatePresence>

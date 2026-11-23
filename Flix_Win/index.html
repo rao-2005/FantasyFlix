@@ -16,6 +16,8 @@
         Loading FantasyFlix...
       </div>
     </div>
+    <!-- All toasts render here, so a download and an update can never sit on top of each other -->
+    <div id="toast-dock"></div>
     <script>
       // Catch any uncaught renderer errors and display them visually
       window.onerror = function(msg, src, line, col, err) {

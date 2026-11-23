@@ -77,6 +77,17 @@ const streamAPI = {
     Promise<Array<{ label: string; lang: string; url: string }>> => ipcRenderer.invoke('stream:subtitles', params),
 }
 
+const permissionsAPI = {
+  /** Current state of each permission the Settings panel shows */
+  status: () => ipcRenderer.invoke('permissions:status'),
+  /** Trigger the system prompt, where the OS allows an app to */
+  request: (kind: 'microphone' | 'camera' | 'localNetwork') => ipcRenderer.invoke('permissions:request', kind),
+  /** Reset the app's choice (macOS microphone / camera) so it asks again */
+  revoke: (kind: 'microphone' | 'camera' | 'localNetwork') => ipcRenderer.invoke('permissions:revoke', kind),
+  /** Open the system settings page for it */
+  openSettings: (kind: 'microphone' | 'camera' | 'localNetwork') => ipcRenderer.invoke('permissions:openSettings', kind),
+}
+
 const downloadAPI = {
   /** Start a download - returns {success, localPath?, error?} */
   start: (params: {
@@ -84,6 +95,8 @@ const downloadAPI = {
     title: string;
     streamUrl: string;
     subtitleUrl?: string;
+    subtitles?: Array<{ url: string; label?: string; lang?: string }>;
+    replaces?: { localPath?: string; subtitlePaths?: string[] };
     referer?: string;
     filename?: string;
   }) => ipcRenderer.invoke('download:start', params),
@@ -117,6 +130,7 @@ const downloadAPI = {
   vaplayer: vaplayerAPI,
   stream: streamAPI,
   download: downloadAPI,
+  permissions: permissionsAPI,
 }
 ;(window as any).updaterBridge = updatesAPI
 

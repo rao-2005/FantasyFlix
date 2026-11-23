@@ -10,6 +10,7 @@ import { Player } from './pages/Player';
 import { HistoryPage } from './pages/HistoryPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { DownloadsPage } from './pages/DownloadsPage';
+import { DownloadedSeriesPage } from './pages/DownloadedSeriesPage';
 import { NoNetworkPage } from './pages/NoNetworkPage';
 import { ContinuityBanner } from './components/ContinuityBanner';
 import { UpdatePrompt } from './components/ui/UpdatePrompt';
@@ -23,6 +24,7 @@ import { useUpdateStore } from './store/updateStore';
 import { useModalStore } from './store/modalStore';
 import { useDownloadStore } from './store/downloadStore';
 import appLogo from './assets/app-logo.png';
+import { useSwipeBack } from './utils/useSwipeBack';
 
 const NAV_ITEMS: Array<{
   label: string;
@@ -207,6 +209,7 @@ function NetworkStatusGuard({ children }: { children: React.ReactNode }) {
 
 function Layout() {
   const location = useLocation();
+  useSwipeBack();
   const isPlayer = location.pathname.startsWith('/play');
   const prefersReduced = useReducedMotion();
 
@@ -245,6 +248,7 @@ function Layout() {
                   <Route path="/link-devices" element={<LinkDevicesRedirect />} />
                   <Route path="/history" element={<HistoryPage />} />
                   <Route path="/downloads" element={<DownloadsPage />} />
+                  <Route path="/downloads/series/:id" element={<DownloadedSeriesPage />} />
                   <Route path="/settings" element={<SettingsPage />} />
                 </Routes>
               </NetworkStatusGuard>

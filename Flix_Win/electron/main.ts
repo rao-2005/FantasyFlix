@@ -18,6 +18,7 @@ import { existsSync } from 'fs'
 import { setupUpdaterIPC, handleBeforeQuit, teardownUpdater } from './ipc/updater'
 import { setupStreamExtractorIPC } from './ipc/streamExtractor'
 import { setupDownloadManagerIPC } from './ipc/downloadManager'
+import { installPermissionLockdown, configurePermissionPolicy, setupPermissionsIPC } from './ipc/permissions'
 
 // ─── GPU / Video Performance (critical for smooth playback on Windows) ───────
 // These must be set before app 'ready' fires.
@@ -68,6 +69,11 @@ let win: BrowserWindow | null
 
 const preload = join(__dirname, 'preload.js')
 const devUrl = process.env.VITE_DEV_SERVER_URL
+
+// No web page we load may ever prompt the user for a permission. Installed at module load, so it
+// is in place before the first window or extraction session is created. See ipc/permissions.ts.
+configurePermissionPolicy({ mainWindow: () => win, devUrl })
+installPermissionLockdown()
 const indexHtml = join(process.env.DIST, 'index.html')
 
 // ─── Single instance ─────────────────────────────────────────────────────────
@@ -438,9 +444,10 @@ app.whenReady().then(() => {
   setupStreamExtractorIPC()
   setupDownloadManagerIPC()
 
-  // Watch-party voice/video chat: keep Electron's default (allow) for mic/camera.
-  // macOS shows its own system prompt using the NSMicrophone/NSCamera usage strings.
-  session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(true))
+  // Permissions: the policy (installed above) refuses every request from web content and lets
+  // only the app's own window use the microphone/camera for watch-party calls. This registers
+  // the Settings panel's status / request / revoke / open-settings handlers.
+  setupPermissionsIPC()
 
   createWindow()
 

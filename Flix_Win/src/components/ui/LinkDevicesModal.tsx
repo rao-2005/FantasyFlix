@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Link2,
@@ -15,6 +15,7 @@ import {
 import { useContinuityStore } from '../../store/continuityStore';
 import { useModalStore } from '../../store/modalStore';
 import { buttonPressProps } from '../../utils/animations';
+import { useEscapeClose } from '../../utils/useEscapeClose';
 
 export function LinkDevicesModal() {
   const activeModal = useModalStore((s) => s.activeModal);
@@ -37,27 +38,20 @@ export function LinkDevicesModal() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
-  // Escape key handler
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        if (mode === 'create') {
-          cancelPairing();
-          setMode('menu');
-          setPairingCode('');
-        } else if (mode === 'join') {
-          setMode('menu');
-          setJoinCode('');
-          setError('');
-        } else {
-          closeModal();
-        }
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, mode, closeModal, cancelPairing]);
+  // Escape steps back one level: create/join -> menu -> closed
+  useEscapeClose(isOpen, () => {
+    if (mode === 'create') {
+      cancelPairing();
+      setMode('menu');
+      setPairingCode('');
+    } else if (mode === 'join') {
+      setMode('menu');
+      setJoinCode('');
+      setError('');
+    } else {
+      closeModal();
+    }
+  });
 
   const handleCreate = useCallback(async () => {
     setLoading(true);

@@ -16,170 +16,11 @@ export interface ImdbSuggestionItem {
 }
 
 /**
- * Curated Coastalwood (Tulu Cinema) Hits
- * Complete metadata, IMDb IDs, and verified Amazon IMDb posters
- */
-export const COASTALWOOD_TULU_HITS: Movie[] = [
-  {
-    id: 'tt11053238',
-    imdb_id: 'tt11053238',
-    title: 'Girgit',
-    name: 'Girgit',
-    overview: 'The film is a laughter and roller coaster ride, where a young man falls in love with the girl of his dreams and has to navigate hilarious situations to win her over.',
-    poster_path: 'https://m.media-amazon.com/images/M/MV5BMDZlNDU2MGUtZjQxMi00NTljLWE3YjUtN2YwZmQzNGYzNDVmXkEyXkFqcGc@._V1_.jpg',
-    backdrop_path: 'https://m.media-amazon.com/images/M/MV5BMDZlNDU2MGUtZjQxMi00NTljLWE3YjUtN2YwZmQzNGYzNDVmXkEyXkFqcGc@._V1_.jpg',
-    vote_average: 8.3,
-    release_date: '2019-08-23',
-    genre_ids: [35, 10749],
-    media_type: 'movie',
-  },
-  {
-    id: 'tt4511480',
-    imdb_id: 'tt4511480',
-    title: 'Chaali Polilu',
-    name: 'Chaali Polilu',
-    overview: 'Three good-for-nothing friends named Pandu, Damu, and Manju try various get-rich-quick schemes, ending up in a hilarious web of troubles.',
-    poster_path: 'https://m.media-amazon.com/images/M/MV5BNzk2NDdiNzctNzBjNS00MjlmLWFiZWUtYTFlODMwODBjMTgxXkEyXkFqcGc@._V1_.jpg',
-    backdrop_path: 'https://m.media-amazon.com/images/M/MV5BNzk2NDdiNzctNzBjNS00MjlmLWFiZWUtYTFlODMwODBjMTgxXkEyXkFqcGc@._V1_.jpg',
-    vote_average: 8.1,
-    release_date: '2014-10-31',
-    genre_ids: [35, 18],
-    media_type: 'movie',
-  },
-  {
-    id: 'tt3164130',
-    imdb_id: 'tt3164130',
-    title: 'Oriyardori Asal',
-    name: 'Oriyardori Asal',
-    overview: 'A milestone comedy blockbuster in Tulu cinema depicting the humorous rivalry, love story, and everyday misunderstandings of tenants in a traditional compound.',
-    poster_path: 'https://m.media-amazon.com/images/M/MV5BYjM0YjU0MWItOTA5NS00MDc2LWIxMmYtNjc0NzkwNjRlNThjXkEyXkFqcGc@._V1_.jpg',
-    backdrop_path: 'https://m.media-amazon.com/images/M/MV5BYjM0YjU0MWItOTA5NS00MDc2LWIxMmYtNjc0NzkwNjRlNThjXkEyXkFqcGc@._V1_.jpg',
-    vote_average: 8.4,
-    release_date: '2011-05-27',
-    genre_ids: [35],
-    media_type: 'movie',
-  },
-  {
-    id: 'tt8431140',
-    imdb_id: 'tt8431140',
-    title: 'Appe Teacher',
-    name: 'Appe Teacher',
-    overview: 'A light-hearted family comedy drama revolving around an eccentric village teacher and the comical characters of the neighborhood.',
-    poster_path: 'https://m.media-amazon.com/images/M/MV5BYThlOWUyN2EtZjJjNy00ZjdjLWFlOGItZWFkYmYwNDFjOTQwXkEyXkFqcGc@._V1_.jpg',
-    backdrop_path: 'https://m.media-amazon.com/images/M/MV5BYThlOWUyN2EtZjJjNy00ZjdjLWFlOGItZWFkYmYwNDFjOTQwXkEyXkFqcGc@._V1_.jpg',
-    vote_average: 7.6,
-    release_date: '2018-03-23',
-    genre_ids: [35, 18],
-    media_type: 'movie',
-  },
-  {
-    id: 'tt17545220',
-    imdb_id: 'tt17545220',
-    title: 'Raj Sounds and Lights',
-    name: 'Raj Sounds and Lights',
-    overview: 'Rishi, the son of a well-known event manager, struggles to prove his capabilities to his father while managing a grand chaotic wedding event.',
-    poster_path: 'https://m.media-amazon.com/images/M/MV5BNDc2NGUyYTgtNThlNS00ZWIzLWJmOGUtOWY3ZjdkNGYwMmU1XkEyXkFqcGc@._V1_.jpg',
-    backdrop_path: 'https://m.media-amazon.com/images/M/MV5BNDc2NGUyYTgtNThlNS00ZWIzLWJmOGUtOWY3ZjdkNGYwMmU1XkEyXkFqcGc@._V1_.jpg',
-    vote_average: 7.3,
-    release_date: '2022-05-20',
-    genre_ids: [35, 18],
-    media_type: 'movie',
-  },
-  {
-    id: 'tt38737395',
-    imdb_id: 'tt38737395',
-    title: 'Pilibail Yamunakka',
-    name: 'Pilibail Yamunakka',
-    overview: 'Yamunakka is a powerful and respected matriarch in Pilibail. A romantic comedy intertwined with family pride and witty punchlines.',
-    poster_path: 'https://m.media-amazon.com/images/M/MV5BMjk5Y2ZhNWUtNDhiOC00MjBkLThjNzMtMWM1Zjk1YTBjMmFmXkEyXkFqcGc@._V1_.jpg',
-    backdrop_path: 'https://m.media-amazon.com/images/M/MV5BMjk5Y2ZhNWUtNDhiOC00MjBkLThjNzMtMWM1Zjk1YTBjMmFmXkEyXkFqcGc@._V1_.jpg',
-    vote_average: 7.8,
-    release_date: '2016-12-09',
-    genre_ids: [35, 10749],
-    media_type: 'movie',
-  },
-  {
-    id: 'tt21113488',
-    imdb_id: 'tt21113488',
-    title: 'Kantara (Tulu Version)',
-    name: 'Kantara (Tulu Version)',
-    overview: 'When greed paves the way for betrayal and murder, a young tribal man reluctantly dons the traditions of his ancestors to seek justice in the holy Bhoota Kola tradition.',
-    poster_path: 'https://m.media-amazon.com/images/M/MV5BMmUzMDYwOTYtZjEwYS00Mzg3LWE4M2QtYTc0MDYzOTZkN2JkXkEyXkFqcGc@._V1_.jpg',
-    backdrop_path: 'https://m.media-amazon.com/images/M/MV5BZWNmMTQ3MzItZGE1MC00MDk0LTg0N2UtYTYyMzdiNmFmOGQyXkEyXkFqcGc@._V1_.jpg',
-    vote_average: 8.2,
-    release_date: '2022-12-02',
-    genre_ids: [28, 18, 53],
-    media_type: 'movie',
-  },
-  {
-    id: 'tt8438136',
-    imdb_id: 'tt8438136',
-    title: 'Paddayi',
-    name: 'Paddayi',
-    overview: 'Based on Shakespeare\'s Macbeth, Paddayi is the tale of newlyweds Madhava and Sugandhi from the Mogaveera fishing community in coastal Karnataka.',
-    poster_path: 'https://m.media-amazon.com/images/M/MV5BZTU5NTFmZjEtZWM1Yy00MTU3LWE4MzMtOTI2MjU1NWJjMGUxXkEyXkFqcGc@._V1_.jpg',
-    backdrop_path: 'https://m.media-amazon.com/images/M/MV5BZTU5NTFmZjEtZWM1Yy00MTU3LWE4MzMtOTI2MjU1NWJjMGUxXkEyXkFqcGc@._V1_.jpg',
-    vote_average: 7.5,
-    release_date: '2018-07-13',
-    genre_ids: [18, 80],
-    media_type: 'movie',
-  },
-  {
-    id: 'tt2782780',
-    imdb_id: 'tt2782780',
-    title: 'Telikeda Bolli',
-    name: 'Telikeda Bolli',
-    overview: 'Directed by P. H. Vishwanath and written by Devadas Kapikad, this romantic drama comedy showcases the vibrancy of Coastalwood.',
-    poster_path: 'https://m.media-amazon.com/images/M/MV5BZmUyMmE3YzktMDk0Zi00ZjI1LTk1YmYtNjA2ZjFkMGUzY2Y2XkEyXkFqcGc@._V1_.jpg',
-    backdrop_path: 'https://m.media-amazon.com/images/M/MV5BZmUyMmE3YzktMDk0Zi00ZjI1LTk1YmYtNjA2ZjFkMGUzY2Y2XkEyXkFqcGc@._V1_.jpg',
-    vote_average: 7.2,
-    release_date: '2012-12-06',
-    genre_ids: [35, 10749],
-    media_type: 'movie',
-  },
-  {
-    id: 'tt4711688',
-    imdb_id: 'tt4711688',
-    title: 'Dhand',
-    name: 'Dhand',
-    overview: 'A fierce action drama highlighting youth fighting injustice and drug cartels in Mangalore, directed by Pravin Licardo.',
-    poster_path: 'https://m.media-amazon.com/images/M/MV5BN2U5MmM2OWYtNDlmZi00MjQ4LWI1ZmItY2E4MzMwN2JkODhjXkEyXkFqcGc@._V1_.jpg',
-    backdrop_path: 'https://m.media-amazon.com/images/M/MV5BN2U5MmM2OWYtNDlmZi00MjQ4LWI1ZmItY2E4MzMwN2JkODhjXkEyXkFqcGc@._V1_.jpg',
-    vote_average: 7.4,
-    release_date: '2015-05-29',
-    genre_ids: [28, 18],
-    media_type: 'movie',
-  },
-  {
-    id: 'tt22896262',
-    imdb_id: 'tt22896262',
-    title: 'Circus',
-    name: 'Circus',
-    overview: 'Directed by Roopesh Shetty, Circus takes you through a whirlwind of situational comedy, family bonding, and high energy laughter.',
-    poster_path: 'https://m.media-amazon.com/images/M/MV5BYzA0MTIzYjYtYWI5NC00ZGEzLThhM2UtYWM3MDQ2OWE2NzQ2XkEyXkFqcGc@._V1_.jpg',
-    backdrop_path: 'https://m.media-amazon.com/images/M/MV5BYzA0MTIzYjYtYWI5NC00ZGEzLThhM2UtYWM3MDQ2OWE2NzQ2XkEyXkFqcGc@._V1_.jpg',
-    vote_average: 7.9,
-    release_date: '2023-06-23',
-    genre_ids: [35],
-    media_type: 'movie',
-  },
-];
-
-/**
  * Searches IMDb's instant suggestions for movies and TV series
  */
 export async function searchImdb(query: string): Promise<Movie[]> {
   const trimmed = query.trim();
   if (!trimmed) return [];
-
-  // 1. Check curated Tulu titles first
-  const queryLower = trimmed.toLowerCase();
-  const matchedCurated = COASTALWOOD_TULU_HITS.filter(
-    (m) =>
-      (m.title && m.title.toLowerCase().includes(queryLower)) ||
-      (m.name && m.name.toLowerCase().includes(queryLower)) ||
-      (m.overview && m.overview.toLowerCase().includes(queryLower))
-  );
 
   try {
     const firstChar = trimmed[0].toLowerCase();
@@ -222,11 +63,11 @@ export async function searchImdb(query: string): Promise<Movie[]> {
         };
       });
 
-    // Merge curated hits with live IMDb search (avoiding duplicates)
+    // Dedupe results
     const seen = new Set<string>();
     const combined: Movie[] = [];
 
-    for (const item of [...matchedCurated, ...parsed]) {
+    for (const item of parsed) {
       const idStr = String(item.id);
       if (!seen.has(idStr)) {
         seen.add(idStr);
@@ -236,8 +77,8 @@ export async function searchImdb(query: string): Promise<Movie[]> {
 
     return combined;
   } catch (err) {
-    console.warn('[IMDb] Search failed, falling back to curated:', err);
-    return matchedCurated;
+    console.warn('[IMDb] Search failed:', err);
+    return [];
   }
 }
 
@@ -249,10 +90,7 @@ export async function searchImdb(query: string): Promise<Movie[]> {
 export async function fetchImdbDetails(imdbId: string, type: 'movie' | 'tv' = 'movie'): Promise<any> {
   const cleanId = imdbId.startsWith('tt') ? imdbId : `tt${imdbId}`;
 
-  // 1. Check if this is one of our curated Coastalwood titles
-  const curated = COASTALWOOD_TULU_HITS.find((m) => m.id === cleanId || m.imdb_id === cleanId);
-
-  // 2. Fetch Cinemeta metadata
+  // 1. Fetch Cinemeta metadata
   let cinemetaData: any = null;
   try {
     const cinemetaType = type === 'tv' ? 'series' : 'movie';
@@ -265,8 +103,8 @@ export async function fetchImdbDetails(imdbId: string, type: 'movie' | 'tv' = 'm
   }
 
   // 3. Fallback for poster image: query IMDb suggestions if Cinemeta has no poster
-  let posterUrl = cinemetaData?.poster || curated?.poster_path || '';
-  let backdropUrl = cinemetaData?.background || curated?.backdrop_path || posterUrl;
+  let posterUrl = cinemetaData?.poster || '';
+  let backdropUrl = cinemetaData?.background || posterUrl;
 
   if (!posterUrl) {
     try {
@@ -341,17 +179,16 @@ export async function fetchImdbDetails(imdbId: string, type: 'movie' | 'tv' = 'm
   }
 
   // 5. Assemble standard MediaDetails payload
-  const title = cinemetaData?.name || curated?.title || curated?.name || cleanId;
+  const title = cinemetaData?.name || cleanId;
   const overview =
     cinemetaData?.description ||
-    curated?.overview ||
     'An acclaimed regional cinematic presentation.';
 
-  const year = cinemetaData?.year || cinemetaData?.releaseInfo || (curated?.release_date ? curated.release_date.slice(0, 4) : '');
-  const releaseDate = year ? `${year}-01-01` : (curated?.release_date || '');
+  const year = cinemetaData?.year || cinemetaData?.releaseInfo || '';
+  const releaseDate = year ? `${year}-01-01` : '';
 
   const ratingStr = cinemetaData?.imdbRating;
-  const voteAverage = ratingStr ? parseFloat(ratingStr) : (curated?.vote_average || 7.5);
+  const voteAverage = ratingStr ? parseFloat(ratingStr) : 7.5;
 
   const genres = (cinemetaData?.genres || []).map((g: string, idx: number) => ({
     id: idx + 1,
@@ -365,13 +202,6 @@ export async function fetchImdbDetails(imdbId: string, type: 'movie' | 'tv' = 'm
   }));
 
   const runtimeMinutes = parseInt(String(cinemetaData?.runtime || '135'), 10) || 135;
-
-  const trailers = (cinemetaData?.trailers || []).map((t: any) => ({
-    key: t.source || t.id,
-    site: 'YouTube',
-    type: 'Trailer',
-    official: true,
-  }));
 
   return {
     id: cleanId,
@@ -399,9 +229,6 @@ export async function fetchImdbDetails(imdbId: string, type: 'movie' | 'tv' = 'm
         name: d,
         job: 'Director',
       })),
-    },
-    videos: {
-      results: trailers,
     },
   };
 }

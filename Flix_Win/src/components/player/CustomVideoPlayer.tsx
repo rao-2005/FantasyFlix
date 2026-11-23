@@ -12,6 +12,8 @@ import {
   swapPlayPause,
   pulseRing,
   seekPop,
+  runSeekArrows,
+  hudPop,
   menuRefTopRight,
   menuRefBottomRight,
 } from './playerMotion';
@@ -125,6 +127,13 @@ export interface CustomVideoPlayerProps {
   onSeek?: (time: number) => void;
   autoPlay?: boolean;
   isExternalMenuOpen?: boolean;
+  /**
+   * A fixed quality name from the source (a downloaded file's label, e.g. "Best Quality"). When set
+   * the Quality row shows exactly that and offers no picker: a file has one quality, and it is
+   * whatever the server called it, not something to be re-derived from the video or from a
+   * stale preference left over from an earlier stream.
+   */
+  fixedQualityLabel?: string | null;
   onCloseExternalMenus?: () => void;
 }
 
@@ -226,6 +235,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   onSeek,
   autoPlay = true,
   isExternalMenuOpen = false,
+  fixedQualityLabel = null,
   onCloseExternalMenus,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -452,6 +462,12 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     () => !!document.fullscreenElement || !!propIsFullscreen
   );
   const [isLoading, setIsLoading] = useState(true);
+  // Delays the buffering overlay so momentary stalls never flash it (see onWaiting).
+  const waitingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearWaitingTimer = () => {
+    if (waitingTimerRef.current) { clearTimeout(waitingTimerRef.current); waitingTimerRef.current = null; }
+  };
+  useEffect(() => clearWaitingTimer, []);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   // Persistent user preferences (retained across episodes, seasons, servers)
@@ -515,6 +531,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   }, [qualities, preferredQuality, activeHlsLevel]);
 
   const qualityDisplayLabel = useMemo(() => {
+    if (fixedQualityLabel) return fixedQualityLabel;
     if (preferredQuality === 'auto') {
       return currentQualityHeight ? `Auto (${currentQualityHeight}p)` : 'Auto';
     }
@@ -522,7 +539,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       return `${currentQualityHeight}p`;
     }
     return typeof preferredQuality === 'number' ? `${preferredQuality}p` : 'Auto';
-  }, [preferredQuality, currentQualityHeight]);
+  }, [preferredQuality, currentQualityHeight, fixedQualityLabel]);
 
   // Controls overlay visibility
   const [showControls, setShowControls] = useState(true);
@@ -540,6 +557,47 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   // Track if any menu is open (subtitles, settings, server mirror, language, season, episode, etc.)
   const isInternalMenuOpen = showSettingsMenu || showSubtitlesMenu || showServerMenu || showLanguageMenu;
   const isAnyMenuOpen = isInternalMenuOpen || Boolean(isExternalMenuOpen);
+
+  // One top-level menu at a time. Whichever menu was opened last wins and the previous one
+  // collapses; this is done from the state itself rather than in each button's onClick, so
+  // no entry point (button, shortcut, programmatic open) can leave two open. Sub-menus inside
+  // Settings (expandedSetting) are not top-level menus and are left alone.
+  const prevMenusRef = useRef({ settings: false, subs: false, server: false, language: false });
+  useEffect(() => {
+    const prev = prevMenusRef.current;
+    const now = { settings: showSettingsMenu, subs: showSubtitlesMenu, server: showServerMenu, language: showLanguageMenu };
+    prevMenusRef.current = now;
+
+    const opened = (Object.keys(now) as Array<keyof typeof now>).filter(k => now[k] && !prev[k]);
+    if (opened.length === 0) return;
+    const keep = opened[opened.length - 1];
+
+    if (keep !== 'settings' && now.settings) { setShowSettingsMenu(false); setExpandedSetting(null); }
+    if (keep !== 'subs' && now.subs) setShowSubtitlesMenu(false);
+    if (keep !== 'server' && now.server) setShowServerMenu(false);
+    if (keep !== 'language' && now.language) setShowLanguageMenu(false);
+  }, [showSettingsMenu, showSubtitlesMenu, showServerMenu, showLanguageMenu]);
+
+  // An internal menu opening also collapses the header menus the page owns (season, episode,
+  // server, watch-party room), and a header menu opening collapses every internal one.
+  const wasInternalOpenRef = useRef(false);
+  const wasExternalOpenRef = useRef(false);
+  useEffect(() => {
+    const internalJustOpened = isInternalMenuOpen && !wasInternalOpenRef.current;
+    const externalJustOpened = Boolean(isExternalMenuOpen) && !wasExternalOpenRef.current;
+    wasInternalOpenRef.current = isInternalMenuOpen;
+    wasExternalOpenRef.current = Boolean(isExternalMenuOpen);
+
+    if (externalJustOpened && isInternalMenuOpen) {
+      setShowSettingsMenu(false);
+      setShowSubtitlesMenu(false);
+      setShowServerMenu(false);
+      setShowLanguageMenu(false);
+      setExpandedSetting(null);
+    } else if (internalJustOpened && isExternalMenuOpen) {
+      onCloseExternalMenus?.();
+    }
+  }, [isInternalMenuOpen, isExternalMenuOpen, onCloseExternalMenus]);
 
   // Settings drills in and out. The panel sizes itself to the new content straight away (a height
   // tween exposed an empty, oversized box while the content was still hidden); only the content
@@ -683,16 +741,52 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     }
   }, [trackBlobUrl, selectedSubtitle]);
 
+  // `timeupdate` only fires about 4 times a second, so a caption could land up to 250 ms late and
+  // linger just as long. While playing, read the clock every frame instead.
+  useEffect(() => {
+    if (!isPlaying || cues.length === 0) return;
+    let raf = 0;
+    const tick = () => {
+      const v = videoRef.current;
+      if (v) {
+        const t = v.currentTime - subtitleOffsetRef.current;
+        const list = cuesRef.current;
+        let text: string | null = null;
+        for (let i = 0; i < list.length; i++) {
+          if (t >= list[i].start && t <= list[i].end) { text = list[i].text; break; }
+        }
+        setActiveCaption((prev) => (prev === text ? prev : text));
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [isPlaying, cues]);
+
   // Double-tap and keyboard seek visual indicators with automatic fade-out
-  const [seekFeedback, setSeekFeedback] = useState<{ side: 'left' | 'right'; id: number } | null>(null);
+  const [seekFeedback, setSeekFeedback] = useState<{ side: 'left' | 'right'; id: number; total: number } | null>(null);
   const seekTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // Each extra press in a streak replays the chevron run (the first one is played by seekPop on mount).
+  useEffect(() => {
+    if (!seekFeedback || seekFeedback.total <= 10) return;
+    runSeekArrows(containerRef.current?.querySelector<HTMLElement>('.pj-seek') ?? null, seekFeedback.side);
+  }, [seekFeedback?.total]);
+
+  // Presses that land inside the window add up: five +10s read "+50", not five "+10" badges.
+  const seekStreakRef = useRef<{ side: 'left' | 'right'; total: number; id: number } | null>(null);
   const triggerSeekFeedback = useCallback((side: 'left' | 'right') => {
     if (seekTimerRef.current) clearTimeout(seekTimerRef.current);
-    setSeekFeedback({ side, id: Date.now() });
+    const prev = seekStreakRef.current;
+    const streak = prev && prev.side === side
+      ? { side, total: prev.total + 10, id: prev.id }
+      : { side, total: 10, id: Date.now() };
+    seekStreakRef.current = streak;
+    setSeekFeedback(streak);
     seekTimerRef.current = setTimeout(() => {
+      seekStreakRef.current = null;
       setSeekFeedback(null);
-    }, 650);
+    }, 900);
   }, []);
 
   // Central play/pause visual ripple feedback when clicking empty space or pressing space/k
@@ -712,6 +806,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   // holding the arrow key slides the bar smoothly instead of flash-spawning.
   const [volumeFeedback, setVolumeFeedback] = useState<{ level: number; muted: boolean } | null>(null);
   const [volumeVisible, setVolumeVisible] = useState(false);
+  const [volDragging, setVolDragging] = useState(false);
   const volumeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const triggerVolumeFeedback = useCallback((level: number, muted: boolean) => {
@@ -1040,6 +1135,15 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
         enableWorker: true,
         lowLatencyMode: false,
         backBufferLength: 60,
+        // Start-up. The defaults assume a very slow link (a 500 kbps first estimate, one fragment
+        // at a time), so playback begins on the lowest quality with a thin buffer and then spends
+        // the first minute climbing and re-buffering. Assume a normal connection instead, begin
+        // loading the first fragment as soon as the playlist is parsed, and hold a deeper buffer.
+        abrEwmaDefaultEstimate: 3_000_000,
+        startFragPrefetch: true,
+        maxBufferLength: 45,
+        maxMaxBufferLength: 120,
+        maxBufferHole: 0.5,
         fragLoadingMaxRetry: 4,
         manifestLoadingMaxRetry: 4,
         levelLoadingMaxRetry: 4,
@@ -1594,43 +1698,6 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [volume, isMuted, isPlaying, subtitleSize, subtitles, selectedSubtitle, handleSubtitleOffsetChange, onCloseExternalMenus, triggerControls]);
 
-  // Scroll wheel / trackpad volume control with visual feedback
-  useEffect(() => {
-    const container = containerRef.current;
-    if (!container) return;
-
-    const onWheel = (e: WheelEvent) => {
-      // A menu/list is open (language, mirror, subtitles, season, episode, server...): the wheel
-      // scrolls that list. It must never change the volume underneath it.
-      if (isAnyMenuOpenRef.current) return;
-      // Pointer over any scrollable area inside the player: let it scroll instead.
-      for (let n = e.target as HTMLElement | null; n && n !== container; n = n.parentElement) {
-        const oy = getComputedStyle(n).overflowY;
-        if ((oy === 'auto' || oy === 'scroll') && n.scrollHeight > n.clientHeight + 1) return;
-      }
-      e.preventDefault();
-      const video = videoRef.current;
-      if (!video) return;
-      // deltaY < 0 = scroll up = volume up; deltaY > 0 = scroll down = volume down
-      const delta = e.deltaY < 0 ? 0.05 : -0.05;
-      const newVol = Math.max(0, Math.min(1, video.volume + delta));
-      video.volume = newVol;
-      setVolume(newVol);
-      if (newVol === 0) {
-        setIsMuted(true);
-        video.muted = true;
-      } else if (video.muted) {
-        setIsMuted(false);
-        video.muted = false;
-      }
-      triggerVolumeFeedback(newVol, newVol === 0);
-      triggerControls();
-    };
-
-    container.addEventListener('wheel', onWheel, { passive: false });
-    return () => container.removeEventListener('wheel', onWheel);
-  }, [triggerVolumeFeedback, triggerControls]);
-
   // Double-click to seek left / right, single click empty space to play/pause
   const handleVideoClick = (e: React.MouseEvent<HTMLDivElement>) => {
     // If click originated from interactive controls (buttons, inputs, dropdown menus, sliders), ignore
@@ -1805,8 +1872,18 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
           setIsPlaying(false);
           onEnded?.();
         }}
-        onWaiting={() => setIsLoading(true)}
+        onWaiting={() => {
+          // `waiting` fires for every brief hiccup (a segment boundary, a seek settling), and the
+          // overlay used to flash up for each one. Only show it once playback has really been held
+          // up for a moment; short gaps resolve before then and never show anything.
+          if (waitingTimerRef.current) return;
+          waitingTimerRef.current = setTimeout(() => {
+            waitingTimerRef.current = null;
+            setIsLoading(true);
+          }, 450);
+        }}
         onPlaying={() => {
+          clearWaitingTimer();
           setIsLoading(false);
           setErrorMessage(null);
           clearMirrorStallTimer();
@@ -1815,6 +1892,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
           }
         }}
         onCanPlay={() => {
+          clearWaitingTimer();
           setIsLoading(false);
           setErrorMessage(null);
           clearMirrorStallTimer();
@@ -2036,7 +2114,35 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
 
       {/* ── DOUBLE TAP / KEYBOARD SEEK FEEDBACK INDICATOR ── */}
       <AnimatePresence>
-        {seekFeedback && (
+        {seekFeedback && (PROJECTOR_UI ? (
+          <motion.div
+            key={seekFeedback.id}
+            className="pj-seek"
+            data-side={seekFeedback.side}
+            ref={(el: HTMLDivElement | null) => {
+              if (el && el.dataset.popped !== '1') { el.dataset.popped = '1'; seekPop(el, seekFeedback.side); }
+            }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.16 }}
+            style={{ [seekFeedback.side === 'left' ? 'left' : 'right']: '16%' }}
+          >
+            {seekFeedback.side === 'left' && (
+              <span className="pj-seek-arrows" aria-hidden="true">
+                <ChevronLeft className="pj-seek-arrow" size={20} strokeWidth={2.4} />
+                <ChevronLeft className="pj-seek-arrow" size={20} strokeWidth={2.4} />
+                <ChevronLeft className="pj-seek-arrow" size={20} strokeWidth={2.4} />
+              </span>
+            )}
+            <span className="pj-seek-num" key={seekFeedback.total}>{seekFeedback.side === 'left' ? '\u2212' : '+'}{seekFeedback.total}<small>s</small></span>
+            {seekFeedback.side === 'right' && (
+              <span className="pj-seek-arrows" aria-hidden="true">
+                <ChevronRight className="pj-seek-arrow" size={20} strokeWidth={2.4} />
+                <ChevronRight className="pj-seek-arrow" size={20} strokeWidth={2.4} />
+                <ChevronRight className="pj-seek-arrow" size={20} strokeWidth={2.4} />
+              </span>
+            )}
+          </motion.div>
+        ) : (
           <motion.div
             key={seekFeedback.id}
             ref={(el: HTMLDivElement | null) => {
@@ -2074,12 +2180,30 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
               {seekFeedback.side === 'left' ? '-10s' : '+10s'}
             </span>
           </motion.div>
-        )}
+        ))}
       </AnimatePresence>
 
       {/* Central Play/Pause Visual Feedback */}
       <AnimatePresence>
-        {playPauseFeedback && (
+        {playPauseFeedback && PROJECTOR_UI && (
+          <motion.div
+            key={playPauseFeedback.id}
+            className="pj-hud"
+            ref={(el: HTMLDivElement | null) => {
+              if (el && el.dataset.popped !== '1') { el.dataset.popped = '1'; hudPop(el); }
+            }}
+            exit={{ opacity: 0, scale: 1.1 }}
+            transition={{ duration: 0.18 }}
+          >
+            <span className="pj-hud-ring" aria-hidden="true" />
+            <span className="pj-hud-glyph">
+              {playPauseFeedback.type === 'play'
+                ? <Play size={26} fill="currentColor" style={{ marginLeft: 3 }} />
+                : <Pause size={26} fill="currentColor" />}
+            </span>
+          </motion.div>
+        )}
+        {playPauseFeedback && !PROJECTOR_UI && (
           <motion.div
             key={playPauseFeedback.id}
             initial={{ opacity: 0 }}
@@ -2141,20 +2265,22 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
           transition: 'opacity 0.22s ease',
         }}
       >
+        {PROJECTOR_UI ? (
+          <div className="pj-vhud" data-on={volumeVisible ? 'true' : 'false'}>
+            <span className="pj-vhud-val">
+              {volumeFeedback ? (volumeFeedback.muted ? '0' : `${Math.round(volumeFeedback.level * 100)}`) : ''}
+            </span>
+            <div className="pj-vhud-bar" aria-hidden="true">
+              <i style={{ height: `${Math.round((volumeFeedback ? (volumeFeedback.muted ? 0 : volumeFeedback.level) : 0) * 100)}%` }} />
+            </div>
+            <span className="pj-vhud-icon">
+              {!volumeFeedback || volumeFeedback.muted || volumeFeedback.level === 0 ? <VolumeX size={18} />
+                : volumeFeedback.level < 0.5 ? <Volume1 size={18} /> : <Volume2 size={18} />}
+            </span>
+          </div>
+        ) : (
         <div
-          style={PROJECTOR_UI ? {
-            display: 'flex',
-            alignItems: 'center',
-            gap: 12,
-            padding: '12px 18px',
-            borderRadius: 999,
-            background: '#14101F',
-            border: '1px solid rgba(243,241,250,0.14)',
-            boxShadow: '0 10px 28px rgba(0,0,0,0.55)',
-            color: '#F3F1FA',
-            transform: volumeVisible ? 'translateY(0)' : 'translateY(6px)',
-            transition: 'transform 0.22s cubic-bezier(0.16,1,0.3,1)',
-          } : {
+          style={{
             display: 'flex',
             flexDirection: 'column',
             alignItems: 'center',
@@ -2175,37 +2301,27 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
         >
           {volumeFeedback && (
             volumeFeedback.muted || volumeFeedback.level === 0 ? (
-              <VolumeX size={PROJECTOR_UI ? 20 : 30} />
+              <VolumeX size={30} />
             ) : volumeFeedback.level < 0.5 ? (
-              <Volume1 size={PROJECTOR_UI ? 20 : 30} />
+              <Volume1 size={30} />
             ) : (
-              <Volume2 size={PROJECTOR_UI ? 20 : 30} />
+              <Volume2 size={30} />
             )
           )}
-          {/* Volume bar — CSS transition slides it smoothly */}
-          <div style={{
-            width: PROJECTOR_UI ? 120 : 56,
-            height: 4,
-            borderRadius: 2,
-            background: 'rgba(243, 241, 250, 0.18)',
-            overflow: 'hidden',
-          }}>
+          <div style={{ width: 56, height: 4, borderRadius: 2, background: 'rgba(243, 241, 250, 0.18)', overflow: 'hidden' }}>
             <div style={{
-              width: volumeFeedback
-                ? `${Math.round((volumeFeedback.muted ? 0 : volumeFeedback.level) * 100)}%`
-                : '0%',
+              width: volumeFeedback ? `${Math.round((volumeFeedback.muted ? 0 : volumeFeedback.level) * 100)}%` : '0%',
               height: '100%',
               borderRadius: 2,
-              background: PROJECTOR_UI ? '#F3F1FA' : 'linear-gradient(90deg, #a78bfa, #8b5cf6)',
+              background: 'linear-gradient(90deg, #a78bfa, #8b5cf6)',
               transition: 'width 0.12s ease',
             }} />
           </div>
-          <span style={{ fontSize: 13, fontWeight: 600, opacity: 0.9, fontVariantNumeric: 'tabular-nums', minWidth: PROJECTOR_UI ? 42 : undefined, textAlign: 'right' }}>
-            {volumeFeedback
-              ? (volumeFeedback.muted ? 'Muted' : `${Math.round(volumeFeedback.level * 100)}%`)
-              : ''}
+          <span style={{ fontSize: 13, fontWeight: 600, opacity: 0.9, fontVariantNumeric: 'tabular-nums', textAlign: 'right' }}>
+            {volumeFeedback ? (volumeFeedback.muted ? 'Muted' : `${Math.round(volumeFeedback.level * 100)}%`) : ''}
           </span>
         </div>
+        )}
       </div>
 
       {/* Skip intro / recap / credits */}
@@ -2596,7 +2712,11 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                   </button>
 
                   {/* Volume group */}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <div
+                    className="pj-vgroup"
+                    data-drag={volDragging ? 'true' : 'false'}
+                    style={{ display: 'flex', alignItems: 'center', gap: PROJECTOR_UI ? 0 : 6 }}
+                  >
                     <button
                       onClick={toggleMute}
                       title={isMuted || volume === 0 ? 'Unmute (M)' : 'Mute (M)'}
@@ -2604,19 +2724,52 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                     >
                       {isMuted || volume === 0 ? <VolumeX size={18} /> : <Volume2 size={18} />}
                     </button>
-                    <input
-                      type="range"
-                      min="0"
-                      max="1"
-                      step="0.02"
-                      value={isMuted ? 0 : volume}
-                      onChange={(e) => changeVolume(parseFloat(e.target.value))}
-                      style={{
-                        width: 72,
-                        cursor: 'pointer',
-                        accentColor: 'var(--accent, #8b5cf6)',
-                      }}
-                    />
+                    {PROJECTOR_UI ? (
+                      <div
+                        className="pj-vslider"
+                        role="slider"
+                        aria-label="Volume"
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={Math.round((isMuted ? 0 : volume) * 100)}
+                        onPointerDown={(e) => {
+                          e.preventDefault();
+                          const el = e.currentTarget;
+                          el.setPointerCapture(e.pointerId);
+                          setVolDragging(true);
+                          const apply = (x: number) => {
+                            const r = el.getBoundingClientRect();
+                            changeVolume((x - r.left) / r.width);
+                          };
+                          apply(e.clientX);
+                          const move = (ev: PointerEvent) => apply(ev.clientX);
+                          const up = () => {
+                            setVolDragging(false);
+                            el.removeEventListener('pointermove', move);
+                            el.removeEventListener('pointerup', up);
+                            el.removeEventListener('pointercancel', up);
+                          };
+                          el.addEventListener('pointermove', move);
+                          el.addEventListener('pointerup', up);
+                          el.addEventListener('pointercancel', up);
+                        }}
+                      >
+                        <div className="pj-vslider-track">
+                          <div className="pj-vslider-fill" style={{ width: `${(isMuted ? 0 : volume) * 100}%` }} />
+                        </div>
+                        <div className="pj-vslider-thumb" style={{ left: `${(isMuted ? 0 : volume) * 100}%` }} />
+                      </div>
+                    ) : (
+                      <input
+                        type="range"
+                        min="0"
+                        max="1"
+                        step="0.02"
+                        value={isMuted ? 0 : volume}
+                        onChange={(e) => changeVolume(parseFloat(e.target.value))}
+                        style={{ width: 72, cursor: 'pointer', accentColor: 'var(--accent, #8b5cf6)' }}
+                      />
+                    )}
                   </div>
 
                   {/* Time display */}
@@ -2843,6 +2996,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                               <button
                                 onClick={(e) => {
                                   e.stopPropagation();
+                                  if (fixedQualityLabel) return;     // a single fixed quality: nothing to pick
                                   setExpandedSetting((curr) => (curr === 'quality' ? null : 'quality'));
                                 }}
                                 style={{
@@ -2869,7 +3023,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                                   <span style={{ fontSize: 12, color: 'rgba(255,255,255,0.6)', fontWeight: 500 }}>
                                     {qualityDisplayLabel}
                                   </span>
-                                  {expandedSetting === 'quality' ? null : <ChevronRight size={15} color="rgba(243,241,250,0.45)" />}
+                                  {expandedSetting === 'quality' || fixedQualityLabel ? null : <ChevronRight size={15} color="rgba(243,241,250,0.45)" />}
                                 </div>
                               </button>
 

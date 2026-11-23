@@ -606,6 +606,17 @@ h3 {
   display: block;
 }
 
+.poster-tile::after,
+.landscape-tile::after {
+  /* keeps hover hit-area under the cursor while the tile lifts (stops bottom-edge flicker) */
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -10px;
+  height: 10px;
+}
+
 .poster-tile:hover {
   transform: translateY(-6px);
   z-index: 10;
@@ -1543,3 +1554,928 @@ button {
 }
 .skip-seg-btn:hover { background: rgba(40, 40, 50, 0.8); border-color: rgba(255, 255, 255, 0.34); }
 .skip-seg-btn:active { transform: scale(0.97); }
+
+/* ── Projector HUDs: skip +/-10, play/pause, volume. Flat, solid, one violet ring. ── */
+.player-ui-projector .pj-seek {
+  position: absolute;
+  top: calc(50% - 24px);
+  height: 48px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 18px;
+  border-radius: 999px;
+  background: rgba(20, 16, 31, 0.88);
+  border: 1px solid var(--pj-line);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  color: var(--pj-text);
+  z-index: 20;
+  pointer-events: none;
+}
+.player-ui-projector .pj-seek-num {
+  font-family: 'Outfit', sans-serif;
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+.player-ui-projector .pj-seek-num small {
+  font-size: 13px;
+  font-weight: 500;
+  margin-left: 1px;
+  color: var(--pj-muted);
+}
+.player-ui-projector .pj-seek-arrows { display: inline-flex; margin: 0 -4px; color: var(--pj-accent); }
+.player-ui-projector .pj-seek-arrow { margin: 0 -6px; }
+
+.player-ui-projector .pj-hud {
+  position: absolute;
+  top: calc(50% - 38px);
+  left: calc(50% - 38px);
+  width: 76px;
+  height: 76px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: rgba(20, 16, 31, 0.9);
+  border: 1.5px solid var(--pj-accent);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+  color: var(--pj-text);
+  z-index: 30;
+  pointer-events: none;
+}
+.player-ui-projector .pj-hud-glyph { display: grid; place-items: center; }
+.player-ui-projector .pj-hud-ring {
+  position: absolute;
+  inset: -1.5px;
+  border-radius: 50%;
+  border: 1.5px solid var(--pj-accent);
+  opacity: 0;
+}
+
+/* Volume HUD: speaker over a 16-step meter, like a desktop OS volume bezel */
+.player-ui-projector .pj-vhud {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  width: 188px;
+  padding: 18px 20px 14px;
+  border-radius: 18px;
+  background: rgba(20, 16, 31, 0.9);
+  border: 1px solid var(--pj-line);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.5);
+  color: var(--pj-text);
+  transform: translateY(6px);
+  transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.player-ui-projector .pj-vhud[data-on="true"] { transform: translateY(0); }
+.player-ui-projector .pj-vhud-ticks { display: flex; gap: 3px; width: 100%; }
+.player-ui-projector .pj-vhud-ticks i {
+  flex: 1;
+  height: 8px;
+  border-radius: 2px;
+  background: rgba(243, 241, 250, 0.16);
+  transition: background 0.1s ease;
+}
+.player-ui-projector .pj-vhud-ticks i[data-lit="true"] { background: var(--pj-text); }
+.player-ui-projector .pj-vhud-val {
+  font-family: 'Outfit', sans-serif;
+  font-size: 13px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--pj-muted);
+}
+
+/* Control-bar volume: speaker button, slim track that opens on hover */
+.player-ui-projector .pj-vslider {
+  position: relative;
+  width: 0;
+  height: 40px;
+  margin-left: 0;
+  opacity: 0;
+  cursor: pointer;
+  touch-action: none;
+  transition: width 0.2s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.15s ease, margin 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.player-ui-projector .pj-vgroup:hover .pj-vslider,
+.player-ui-projector .pj-vgroup:focus-within .pj-vslider,
+.player-ui-projector .pj-vgroup[data-drag="true"] .pj-vslider {
+  width: 84px;
+  margin: 0 8px 0 2px;
+  opacity: 1;
+}
+.player-ui-projector .pj-vslider-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 4px;
+  margin-top: -2px;
+  border-radius: 2px;
+  background: rgba(243, 241, 250, 0.2);
+  overflow: hidden;
+}
+.player-ui-projector .pj-vslider-fill { height: 100%; background: var(--pj-text); border-radius: 2px; }
+.player-ui-projector .pj-vslider-thumb {
+  position: absolute;
+  top: 50%;
+  width: 12px;
+  height: 12px;
+  margin: -6px 0 0 -6px;
+  border-radius: 50%;
+  background: var(--pj-text);
+  box-shadow: 0 0 0 3px rgba(20, 16, 31, 0.7);
+  pointer-events: none;
+}
+
+/* Minimal pass: smaller HUDs that sit out of the way */
+.player-ui-projector .pj-vhud {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  width: auto;
+  height: 38px;
+  padding: 0 16px 0 12px;
+  border-radius: 999px;
+  position: relative;
+  top: -26vh;
+}
+.player-ui-projector .pj-vhud-icon { display: grid; place-items: center; }
+.player-ui-projector .pj-vhud-bar {
+  width: 72px;
+  height: 3px;
+  border-radius: 2px;
+  background: rgba(243, 241, 250, 0.2);
+  overflow: hidden;
+}
+.player-ui-projector .pj-vhud-bar i { display: block; height: 100%; background: var(--pj-text); border-radius: 2px; transition: width 0.1s ease; }
+.player-ui-projector .pj-vhud-val { min-width: 34px; text-align: right; color: var(--pj-text); }
+.player-ui-projector .pj-hud { width: 48px; height: 48px; top: calc(50% - 24px); left: calc(50% - 24px); border-width: 1px; }
+.player-ui-projector .pj-seek { height: 36px; padding: 0 14px; gap: 6px; }
+.player-ui-projector .pj-seek-num { font-size: 16px; animation: pj-bump 0.16s cubic-bezier(0.16, 1, 0.3, 1); }
+.player-ui-projector .pj-seek-num small { font-size: 11px; }
+@keyframes pj-bump { from { transform: scale(1.18); } to { transform: scale(1); } }
+@media (prefers-reduced-motion: reduce) { .player-ui-projector .pj-seek-num { animation: none; } }
+.player-ui-projector .pj-seek-arrow { width: 15px; height: 15px; margin: 0 -5px; }
+
+/* Volume HUD, vertical: a slim rail on the right edge, level rises from the speaker */
+.player-ui-projector .pj-vhud {
+  position: absolute;
+  top: calc(50% - 84px);
+  right: 40px;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  width: 40px;
+  height: 168px;
+  padding: 12px 0;
+  border-radius: 20px;
+}
+.player-ui-projector .pj-vhud-val { min-width: 0; text-align: center; font-size: 12px; }
+.player-ui-projector .pj-vhud-bar {
+  flex: 1;
+  width: 4px;
+  display: flex;
+  align-items: flex-end;
+}
+.player-ui-projector .pj-vhud-bar i { width: 100%; height: 0; }
+.player-ui-projector .pj-vhud-bar i { transition: height 0.1s ease; }
+
+/* Size pass: between the first and the minimal version */
+.player-ui-projector .pj-hud { width: 64px; height: 64px; top: calc(50% - 32px); left: calc(50% - 32px); border-width: 1.5px; }
+.player-ui-projector .pj-seek { height: 46px; padding: 0 18px; gap: 8px; top: calc(50% - 23px); }
+.player-ui-projector .pj-seek-num { font-size: 20px; }
+.player-ui-projector .pj-seek-num small { font-size: 13px; }
+.player-ui-projector .pj-seek-arrow { width: 19px; height: 19px; margin: 0 -6px; }
+
+/* ═════════════════════════════════════════════════════════════════════════════
+   Downloads — the offline shelf.
+
+   The page answers two different questions and so has two different shapes:
+   what is still coming down (a compact list, because it is transient and
+   numeric), and what is already here (a poster shelf, because recognising the
+   artwork is faster than reading a title). A series is NOT a dropdown: its
+   episodes unfold flat underneath the shelf, with seasons as chips.
+
+   Palette, type and flat surfaces are shared with the player's Projector UI so
+   the two pages read as one product.
+   ═════════════════════════════════════════════════════════════════════════════ */
+.downloads-page {
+  --dl-surface: #14101F;
+  --dl-raise: #1B1628;
+  --dl-line: rgba(243, 241, 250, 0.1);
+  --dl-line-strong: rgba(243, 241, 250, 0.2);
+  --dl-text: #F3F1FA;
+  --dl-muted: #8D88A3;
+  --dl-accent: #8B5CF7;
+  --dl-ready: #4ADE80;
+  --dl-error: #F87171;
+
+  min-height: 100vh;
+  padding: 40px 48px 96px 84px;
+  color: var(--dl-text);
+}
+
+/* ── Masthead ───────────────────────────────────────────────────────────── */
+.downloads-page .dl-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 20px;
+  padding-bottom: 22px;
+  margin-bottom: 26px;
+  border-bottom: 1px solid var(--dl-line);
+}
+.downloads-page .dl-head-id { display: flex; align-items: center; gap: 14px; }
+.downloads-page .dl-head-mark {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 13px;
+  background: rgba(139, 92, 247, 0.16);
+  color: var(--dl-accent);
+  flex-shrink: 0;
+}
+.downloads-page .dl-head h1 {
+  margin: 0 0 3px;
+  font-family: 'Outfit', var(--font-display, sans-serif);
+  font-size: 1.9rem;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  line-height: 1.05;
+}
+.downloads-page .dl-head p {
+  margin: 0;
+  font-size: 0.86rem;
+  color: var(--dl-muted);
+  font-variant-numeric: tabular-nums;
+}
+.downloads-page .dl-head-acts { display: flex; gap: 10px; }
+
+/* ── Buttons ────────────────────────────────────────────────────────────── */
+.downloads-page .dl-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 16px;
+  border-radius: 999px;
+  border: 1px solid var(--dl-line-strong);
+  background: transparent;
+  color: var(--dl-text);
+  font-family: 'Outfit', sans-serif;
+  font-size: 0.86rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.downloads-page .dl-btn:hover { background: rgba(243, 241, 250, 0.08); }
+.downloads-page .dl-btn--danger { color: var(--dl-error); border-color: rgba(248, 113, 113, 0.32); }
+.downloads-page .dl-btn--danger:hover { background: rgba(248, 113, 113, 0.12); }
+.downloads-page .dl-btn--accent {
+  background: var(--dl-accent);
+  border-color: var(--dl-accent);
+  color: #fff;
+  font-weight: 600;
+}
+.downloads-page .dl-btn--accent:hover { background: #7C4DEF; border-color: #7C4DEF; }
+
+.downloads-page .dl-icon-btn {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  border: 1px solid var(--dl-line);
+  background: transparent;
+  color: var(--dl-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.downloads-page .dl-icon-btn:hover { background: rgba(243, 241, 250, 0.09); color: var(--dl-text); }
+.downloads-page .dl-icon-btn--accent { color: var(--dl-accent); border-color: rgba(139, 92, 247, 0.4); }
+.downloads-page .dl-icon-btn--accent:hover { background: rgba(139, 92, 247, 0.2); color: #CDB8FF; }
+.downloads-page .dl-icon-btn--danger { color: var(--dl-error); border-color: rgba(248, 113, 113, 0.3); }
+.downloads-page .dl-icon-btn--danger:hover { background: rgba(248, 113, 113, 0.16); color: #FCA5A5; }
+
+.downloads-page button:focus-visible {
+  outline: 2px solid var(--dl-accent);
+  outline-offset: 2px;
+}
+
+/* ── In flight ──────────────────────────────────────────────────────────── */
+.downloads-page .dl-transfers { margin-bottom: 28px; }
+.downloads-page .dl-transfers h2 {
+  margin: 0 0 10px;
+  font-family: 'Outfit', sans-serif;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--dl-muted);
+}
+.downloads-page .dl-transfers-list { display: flex; flex-direction: column; gap: 8px; max-width: 860px; }
+.downloads-page .dl-transfers-list--solo { max-width: 860px; }
+
+.downloads-page .dl-transfer {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--dl-surface);
+  border: 1px solid var(--dl-line);
+}
+.downloads-page .dl-transfer-glyph {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  background: rgba(139, 92, 247, 0.16);
+  color: var(--dl-accent);
+  flex-shrink: 0;
+}
+.downloads-page .dl-transfer-body { flex: 1; min-width: 0; }
+.downloads-page .dl-transfer-top { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.downloads-page .dl-transfer-title {
+  font-size: 0.9rem;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.downloads-page .dl-transfer-pct {
+  font-size: 0.86rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--dl-accent);
+  flex-shrink: 0;
+}
+.downloads-page .dl-transfer-meta {
+  display: flex;
+  gap: 12px;
+  margin-top: 5px;
+  font-size: 0.74rem;
+  color: var(--dl-muted);
+  font-variant-numeric: tabular-nums;
+}
+.downloads-page .dl-rate { color: var(--dl-text); }
+
+.downloads-page .dl-meter {
+  height: 4px;
+  margin-top: 8px;
+  border-radius: 2px;
+  background: rgba(243, 241, 250, 0.1);
+  overflow: hidden;
+}
+.downloads-page .dl-meter--slim { height: 3px; margin-top: 7px; max-width: 420px; }
+.downloads-page .dl-meter i {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--dl-accent);
+  transition: width 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.downloads-page .dl-meter i[data-done="true"] { background: var(--dl-ready); }
+.downloads-page .dl-meter i[data-queued="true"] { background: var(--dl-muted); }
+
+/* ── Filters ────────────────────────────────────────────────────────────── */
+.downloads-page .dl-filters {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 24px;
+  padding: 4px;
+  border-radius: 999px;
+  background: var(--dl-surface);
+  border: 1px solid var(--dl-line);
+  width: fit-content;
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+.downloads-page .dl-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 16px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--dl-muted);
+  font-family: 'Outfit', sans-serif;
+  font-size: 0.86rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+.downloads-page .dl-filter:hover { color: var(--dl-text); }
+.downloads-page .dl-filter[data-on="true"] { background: var(--dl-accent); color: #fff; font-weight: 600; }
+.downloads-page .dl-filter-n {
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(243, 241, 250, 0.1);
+  color: inherit;
+}
+.downloads-page .dl-filter[data-on="true"] .dl-filter-n { background: rgba(0, 0, 0, 0.26); }
+
+/* ── Shelf ──────────────────────────────────────────────────────────────── */
+.downloads-page .dl-shelf {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+  gap: 26px 20px;
+}
+
+.downloads-page .dl-tile { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+
+.downloads-page .dl-tile-art {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 2 / 3;
+  padding: 0;
+  border: 1px solid var(--dl-line);
+  border-radius: 14px;
+  overflow: hidden;
+  background: var(--dl-raise);
+  cursor: pointer;
+  transition: border-color 0.2s ease, transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.downloads-page .dl-tile-art img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.downloads-page .dl-tile-fallback {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--dl-muted);
+  opacity: 0.45;
+}
+.downloads-page .dl-tile-art:hover { transform: translateY(-4px); border-color: var(--dl-line-strong); }
+.downloads-page .dl-tile[data-selected="true"] .dl-tile-art {
+  border-color: var(--dl-accent);
+  box-shadow: 0 0 0 1px var(--dl-accent);
+}
+
+/* A wash that only shows up under the chrome, so posters stay readable */
+.downloads-page .dl-tile-veil {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to top, rgba(7, 6, 12, 0.82) 0%, rgba(7, 6, 12, 0) 42%);
+  opacity: 0;
+  transition: opacity 0.2s ease;
+  pointer-events: none;
+}
+.downloads-page .dl-tile-art:hover .dl-tile-veil { opacity: 1; }
+
+/* The one bold moment on this page: play, in violet, on the artwork */
+.downloads-page .dl-tile-play {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  margin: -23px 0 0 -23px;
+  border-radius: 50%;
+  background: var(--dl-accent);
+  color: #fff;
+  opacity: 0;
+  transform: scale(0.82);
+  transition: opacity 0.18s ease, transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+  pointer-events: none;
+}
+.downloads-page .dl-tile-art:hover .dl-tile-play { opacity: 1; transform: scale(1); }
+
+.downloads-page .dl-tile-count {
+  position: absolute;
+  top: 9px;
+  right: 9px;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 2px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(7, 6, 12, 0.82);
+  border: 1px solid var(--dl-line-strong);
+  font-family: 'Outfit', sans-serif;
+  font-size: 0.8rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--dl-text);
+  pointer-events: none;
+}
+.downloads-page .dl-tile-count small { font-size: 0.62rem; font-weight: 500; color: var(--dl-muted); }
+
+.downloads-page .dl-tile-watched {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  background: rgba(7, 6, 12, 0.7);
+  pointer-events: none;
+}
+.downloads-page .dl-tile-watched i { display: block; height: 100%; background: var(--dl-accent); }
+.downloads-page .dl-tile-watched[data-done="true"] i { background: var(--dl-ready); }
+
+.downloads-page .dl-tile-foot { display: flex; align-items: flex-start; gap: 8px; }
+.downloads-page .dl-tile-text { flex: 1; min-width: 0; }
+.downloads-page .dl-tile-name {
+  display: block;
+  font-family: 'Outfit', sans-serif;
+  font-size: 0.9rem;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.downloads-page .dl-tile-sub {
+  display: block;
+  margin-top: 2px;
+  font-size: 0.75rem;
+  color: var(--dl-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.downloads-page .dl-tile-acts { display: flex; gap: 5px; opacity: 0; transition: opacity 0.16s ease; }
+.downloads-page .dl-tile:hover .dl-tile-acts,
+.downloads-page .dl-tile:focus-within .dl-tile-acts { opacity: 1; }
+.downloads-page .dl-tile-acts .dl-icon-btn { width: 28px; height: 28px; border-radius: 8px; }
+
+/* Status words, used in both the shelf and the episode list */
+.downloads-page .dl-dot-ready { color: var(--dl-ready); font-style: normal; display: inline-flex; align-items: center; gap: 4px; }
+.downloads-page .dl-dot-accent { color: var(--dl-accent); font-style: normal; display: inline-flex; align-items: center; gap: 4px; }
+.downloads-page .dl-dot-active { color: var(--dl-accent); font-style: normal; }
+.downloads-page .dl-dot-error { color: var(--dl-error); font-style: normal; display: inline-flex; align-items: center; gap: 4px; }
+.downloads-page .dl-faint { opacity: 0.6; }
+
+/* ── Seasons + episodes (used on the single-series page) ────────────────── */
+.downloads-page .dl-seasons { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+.downloads-page .dl-season {
+  min-width: 42px;
+  padding: 6px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--dl-line);
+  background: transparent;
+  color: var(--dl-muted);
+  font-family: 'Outfit', sans-serif;
+  font-size: 0.8rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.downloads-page .dl-season:hover { color: var(--dl-text); background: rgba(243, 241, 250, 0.07); }
+.downloads-page .dl-season[data-on="true"] {
+  background: rgba(139, 92, 247, 0.18);
+  border-color: rgba(139, 92, 247, 0.45);
+  color: #CDB8FF;
+}
+
+.downloads-page .dl-episodes { display: flex; flex-direction: column; }
+.downloads-page .dl-episode {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 10px;
+  border-radius: 11px;
+  border-top: 1px solid var(--dl-line);
+  transition: background 0.14s ease;
+}
+.downloads-page .dl-episode:first-child { border-top: 0; }
+.downloads-page .dl-episode:hover { background: rgba(243, 241, 250, 0.045); }
+
+.downloads-page .dl-episode-no {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 42px;
+  flex-shrink: 0;
+  line-height: 1;
+}
+.downloads-page .dl-episode-no b {
+  font-family: 'Outfit', sans-serif;
+  font-size: 1.15rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--dl-text);
+}
+.downloads-page .dl-episode-no small { margin-top: 3px; font-size: 0.65rem; color: var(--dl-muted); }
+
+.downloads-page .dl-episode-body { flex: 1; min-width: 0; }
+.downloads-page .dl-episode-name {
+  display: block;
+  font-size: 0.9rem;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.downloads-page .dl-episode-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 4px;
+  font-size: 0.74rem;
+  color: var(--dl-muted);
+  font-variant-numeric: tabular-nums;
+}
+.downloads-page .dl-episode-acts { display: flex; gap: 6px; flex-shrink: 0; }
+
+/* ── Empty ──────────────────────────────────────────────────────────────── */
+.downloads-page .dl-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 86px 24px;
+}
+.downloads-page .dl-empty-mark {
+  display: grid;
+  place-items: center;
+  width: 72px;
+  height: 72px;
+  margin-bottom: 20px;
+  border-radius: 22px;
+  background: rgba(139, 92, 247, 0.12);
+  color: rgba(139, 92, 247, 0.75);
+}
+.downloads-page .dl-empty h2 {
+  margin: 0 0 8px;
+  font-family: 'Outfit', sans-serif;
+  font-size: 1.2rem;
+  font-weight: 600;
+}
+.downloads-page .dl-empty p {
+  margin: 0 0 22px;
+  max-width: 44ch;
+  font-size: 0.88rem;
+  line-height: 1.6;
+  color: var(--dl-muted);
+}
+
+/* ── Narrow windows ─────────────────────────────────────────────────────── */
+@media (max-width: 760px) {
+  .downloads-page { padding: 28px 16px 80px 72px; }
+  .downloads-page .dl-shelf { grid-template-columns: repeat(auto-fill, minmax(124px, 1fr)); gap: 20px 14px; }
+  .downloads-page .dl-panel { padding: 18px 14px 14px; }
+  .downloads-page .dl-head h1 { font-size: 1.6rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .downloads-page .dl-tile-art,
+  .downloads-page .dl-tile-play,
+  .downloads-page .dl-meter i { transition: none; }
+}
+
+/* ═════════════════════════════════════════════════════════════════════════════
+   One downloaded series, as its own page. The shelf hands off here instead of
+   unfolding a panel, so the artwork can be big and a long season has room.
+   ═════════════════════════════════════════════════════════════════════════════ */
+.downloads-page .dl-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 22px;
+  padding: 7px 14px 7px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--dl-line);
+  background: transparent;
+  color: var(--dl-muted);
+  font-family: 'Outfit', sans-serif;
+  font-size: 0.84rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.downloads-page .dl-back:hover { background: rgba(243, 241, 250, 0.08); color: var(--dl-text); }
+
+.downloads-page .dl-series-head {
+  display: flex;
+  align-items: flex-end;
+  gap: 28px;
+  padding-bottom: 26px;
+  margin-bottom: 24px;
+  border-bottom: 1px solid var(--dl-line);
+}
+.downloads-page .dl-series-art {
+  position: relative;
+  width: 168px;
+  flex-shrink: 0;
+  aspect-ratio: 2 / 3;
+  border-radius: 16px;
+  overflow: hidden;
+  background: var(--dl-raise);
+  border: 1px solid var(--dl-line);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
+}
+.downloads-page .dl-series-art img { width: 100%; height: 100%; object-fit: cover; display: block; }
+
+.downloads-page .dl-series-id { min-width: 0; padding-bottom: 4px; }
+.downloads-page .dl-series-kind {
+  display: block;
+  margin-bottom: 8px;
+  font-size: 0.74rem;
+  font-weight: 500;
+  color: var(--dl-accent);
+}
+.downloads-page .dl-series-id h1 {
+  margin: 0 0 6px;
+  font-family: 'Outfit', var(--font-display, sans-serif);
+  font-size: 2.4rem;
+  font-weight: 600;
+  letter-spacing: -0.035em;
+  line-height: 1.02;
+}
+.downloads-page .dl-series-id p {
+  margin: 0 0 18px;
+  font-size: 0.86rem;
+  color: var(--dl-muted);
+  font-variant-numeric: tabular-nums;
+}
+.downloads-page .dl-series-acts { display: flex; flex-wrap: wrap; gap: 10px; }
+.downloads-page .dl-series-tally {
+  display: flex;
+  gap: 14px;
+  margin-top: 14px;
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The episode list owns the page here, so it gets a little more air than in a panel */
+.downloads-page .dl-episodes--page { max-width: 1100px; }
+.downloads-page .dl-episodes--page .dl-episode { padding: 15px 12px; }
+
+.downloads-page .dl-series .dl-seasons { margin-bottom: 18px; }
+
+/* The series tile says where it goes */
+.downloads-page .dl-tile-enter {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 7px 0;
+  border-radius: 10px;
+  background: rgba(7, 6, 12, 0.86);
+  border: 1px solid var(--dl-line-strong);
+  font-family: 'Outfit', sans-serif;
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--dl-text);
+  opacity: 0;
+  transform: translateY(6px);
+  transition: opacity 0.18s ease, transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+  pointer-events: none;
+}
+.downloads-page .dl-tile-art:hover .dl-tile-enter { opacity: 1; transform: translateY(0); }
+
+@media (max-width: 760px) {
+  .downloads-page .dl-series-head { flex-direction: column; align-items: flex-start; gap: 18px; }
+  .downloads-page .dl-series-art { width: 124px; }
+  .downloads-page .dl-series-id h1 { font-size: 1.7rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .downloads-page .dl-tile-enter { transition: none; }
+}
+
+/* The window is far wider than this content needs, so it sits in a centred column
+   rather than hugging the sidebar with half the screen left empty. */
+.downloads-page .dl-col {
+  max-width: 1240px;
+  margin: 0 auto;
+}
+
+/* ═════════════════════════════════════════════════════════════════════════════
+   Toasts — downloads and updates. One shape: a progress ring that doubles as the
+   icon, a title, one line of numbers. Flat dark surface in the Projector palette.
+   ═════════════════════════════════════════════════════════════════════════════ */
+#toast-dock {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 1100;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+  pointer-events: none;      /* the dock itself never blocks clicks; each toast re-enables them */
+}
+
+.tst {
+  --tst-surface: #14101F;
+  --tst-line: rgba(243, 241, 250, 0.12);
+  --tst-text: #F3F1FA;
+  --tst-muted: #8D88A3;
+  --tst-accent: #8B5CF7;
+  --tst-ring: var(--tst-accent);
+
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 340px;
+  max-width: calc(100vw - 48px);
+  padding: 12px 12px 12px 12px;
+  border-radius: 18px;
+  background: var(--tst-surface);
+  border: 1px solid var(--tst-line);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+  color: var(--tst-text);
+}
+
+.tst--waiting { --tst-ring: #FBBF24; }
+.tst--success { --tst-ring: #4ADE80; border-color: rgba(74, 222, 128, 0.28); }
+.tst--error   { --tst-ring: #F87171; border-color: rgba(248, 113, 113, 0.32); }
+
+.tst-ring {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  flex-shrink: 0;
+}
+.tst-ring > svg { position: absolute; inset: 0; overflow: visible; }
+.tst-ring-track { fill: none; stroke: rgba(243, 241, 250, 0.1); stroke-width: 3; }
+.tst-ring-arc {
+  fill: none;
+  stroke: var(--tst-ring);
+  stroke-width: 3;
+  stroke-linecap: round;
+  transition: stroke 0.25s ease;
+}
+.tst-glyph { position: relative; display: grid; place-items: center; color: var(--tst-ring); transition: color 0.25s ease; }
+
+.tst-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.tst-title {
+  font-family: 'Outfit', var(--font-display, sans-serif);
+  font-size: 0.94rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tst-meta {
+  font-family: 'Inter', sans-serif;
+  font-size: 0.76rem;
+  line-height: 1.35;
+  color: var(--tst-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tst--waiting .tst-meta { color: #FCD34D; }
+.tst--success .tst-meta { color: #86EFAC; }
+.tst--error   .tst-meta { color: #FCA5A5; white-space: normal; }
+
+.tst-x {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--tst-muted);
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.tst-x:hover { background: rgba(243, 241, 250, 0.09); color: var(--tst-text); }
+
+.tst-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border: 1px solid rgba(248, 113, 113, 0.4);
+  border-radius: 999px;
+  background: transparent;
+  color: #FCA5A5;
+  font-family: 'Outfit', sans-serif;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.14s ease;
+}
+.tst-action:hover:not(:disabled) { background: rgba(248, 113, 113, 0.14); }
+.tst-action:disabled { opacity: 0.6; cursor: default; }
+
+.tst button:focus-visible { outline: 2px solid var(--tst-accent); outline-offset: 2px; }

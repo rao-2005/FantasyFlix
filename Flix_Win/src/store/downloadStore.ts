@@ -18,8 +18,12 @@ export interface DownloadItem {
   quality?: string;
   /** Language label e.g. "English", "Hindi" */
   language?: string;
-  /** Subtitle URL */
+  /** Subtitle URL (remote; where it was fetched from) */
   subtitleUrl?: string;
+  /** Path of the first subtitle file saved next to the video (older downloads have only this) */
+  subtitleLocalPath?: string;
+  /** Every subtitle track saved next to the video, for offline playback */
+  subtitleTracks?: Array<{ label: string; lang: string; path: string }>;
   addedAt: number;
   /** True local file path for offline playback */
   localPath?: string;
@@ -34,6 +38,16 @@ export interface DownloadItem {
   speed?: number;
   /** Provider that was used */
   providerId?: string;
+  /** True while the transfer is paused on a lost network connection; it resumes by itself. */
+  waitingForNetwork?: boolean;
+  /** True once every byte is downloaded and the file is being assembled into its final form. */
+  finalizing?: boolean;
+  /**
+   * Files from an earlier copy of this download that a re-download is replacing. The row owns
+   * them until the new copy completes (main deletes them then) or the row is deleted; without
+   * this, replacing a row orphaned the old files the moment the new attempt failed.
+   */
+  staleFiles?: string[];
 }
 
 interface DownloadState {
@@ -67,9 +81,18 @@ export const useDownloadStore = create<DownloadState>()(
       },
 
       updateDownload: (key, data) => {
+        // A cancelled download leaves no trace: it is removed, not kept as a "cancelled" row.
+        // Doing it here means every screen that reports progress gets it for free.
+        if (data.status === 'cancelled') {
+          set((state) => ({ downloads: state.downloads.filter((d) => d.key !== key) }));
+          return;
+        }
         set((state) => ({
           downloads: state.downloads.map((d) =>
-            d.key === key ? { ...d, ...data } : d
+            d.key === key
+              // Once the new copy is complete the old files have been deleted; stop tracking them.
+              ? { ...d, ...data, ...(data.status === 'completed' ? { staleFiles: undefined } : {}) }
+              : d
           ),
         }));
       },
@@ -95,6 +118,24 @@ export const useDownloadStore = create<DownloadState>()(
     {
       name: 'downloads-storage',
       storage: createJSONStorage(() => localStorage),
+      // On launch, drop anything that cannot be real any more: cancelled rows from older
+      // versions, and downloads that were still queued or running when the app last closed
+      // (the process that was running them is gone, so they would sit there as ghosts).
+      merge: (persisted: any, current) => ({
+        ...current,
+        ...(persisted ?? {}),
+        downloads: ((persisted?.downloads ?? []) as DownloadItem[])
+          .filter((d) => d.status !== 'cancelled')
+          .flatMap((d): DownloadItem[] => {
+            if (d.status !== 'queued' && d.status !== 'downloading') return [d];
+            // Interrupted by closing the app. With nothing else on disk to account for, drop it;
+            // if it was replacing an earlier copy, keep a visible row that still owns those files
+            // so deleting it cleans them up instead of leaving them behind.
+            return d.staleFiles?.length
+              ? [{ ...d, status: 'error', error: 'Interrupted when the app closed', speed: 0, waitingForNetwork: false, finalizing: false }]
+              : [];
+          }),
+      }),
     }
   )
 );

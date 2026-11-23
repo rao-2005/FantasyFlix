@@ -1,13 +1,18 @@
 /**
- * DownloadToast — pill-style download progress notification
- * Matches the UpdatePrompt pill aesthetic exactly.
- * Shows: started → downloading (with progress) → completed / error
+ * DownloadToast — what is downloading right now, and how it ended.
+ *
+ * The toasts are DERIVED from the download store on every render rather than kept as separate
+ * state. The previous version copied store rows into its own list and only ever updated or
+ * removed them on "completed" and "error"; cancelling a download (or deleting it from the
+ * Downloads page) matched neither, so its toast stayed on screen in its last "downloading"
+ * state forever. Derived state cannot drift: if the store row is gone or cancelled, so is the
+ * toast.
  */
-import { useEffect, useState, useCallback, useRef } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
-import { Download, CheckCircle, AlertCircle, X, Loader2 } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, useCallback } from 'react';
+import { AnimatePresence } from 'framer-motion';
+import { Download, Check, AlertTriangle, WifiOff } from 'lucide-react';
 import { useDownloadStore, DownloadItem } from '../../store/downloadStore';
-import { EASE_OUT_EXPO } from '../../utils/animations';
+import { Toast, ToastTone } from './Toast';
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB';
@@ -17,281 +22,169 @@ function formatBytes(bytes: number): string {
   return `${(mb / 1024).toFixed(2)} GB`;
 }
 
-interface ToastEntry {
-  key: string;
-  title: string;
-  status: 'starting' | 'downloading' | 'completed' | 'error';
-  progress?: number;
-  speed?: number;
-  downloadedBytes?: number;
-  totalBytes?: number;
-  error?: string;
-  providerName?: string;
-  dismissedAt?: number;
+function formatEta(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '';
+  if (seconds < 60) return `${Math.ceil(seconds)} sec left`;
+  if (seconds < 3600) return `${Math.ceil(seconds / 60)} min left`;
+  const h = Math.floor(seconds / 3600);
+  const m = Math.ceil((seconds % 3600) / 60);
+  return `${h} h ${m} min left`;
 }
+
+const COMPLETE_VISIBLE_MS = 5000;
+const MAX_TOASTS = 3;
+
+const isActive = (d: DownloadItem) => d.status === 'downloading' || d.status === 'queued';
+const labelFor = (d: DownloadItem) =>
+  d.media_type === 'tv' ? `${d.title} S${d.season}E${d.episode}` : d.title;
+
+/** A dismissal only applies to one run of one download, in one phase of it. */
+const dismissToken = (d: DownloadItem) =>
+  `${d.addedAt}:${isActive(d) ? 'active' : d.status}`;
 
 export function DownloadToast() {
   const downloads = useDownloadStore(s => s.downloads);
   const updateDownload = useDownloadStore(s => s.updateDownload);
 
-  const [toasts, setToasts] = useState<ToastEntry[]>([]);
-  const [dismissedKeys, setDismissedKeys] = useState<Set<string>>(new Set());
-  const prevDownloadsRef = useRef<DownloadItem[]>([]);
-  const completionTimers = useRef<Map<string, number>>(new Map());
+  // key -> dismissToken at the moment the user closed it
+  const [dismissed, setDismissed] = useState<Record<string, string>>({});
+  // key -> when we SAW it finish in this session (so old completions are not replayed on launch)
+  const [finishedAt, setFinishedAt] = useState<Record<string, number>>({});
+  const prevStatus = useRef<Record<string, DownloadItem['status']>>({});
 
-  // Listen to download progress events from Electron
+  // Live progress from the main process.
   useEffect(() => {
     const electronAPI = (window as any).electronAPI;
     if (!electronAPI?.download?.onProgress) return;
-
-    const unsub = electronAPI.download.onProgress((data: any) => {
+    return electronAPI.download.onProgress((data: any) => {
       updateDownload(data.key, {
         status: data.status,
         progress: data.progress,
         localPath: data.localPath,
+        ...(data.subtitlePath ? { subtitleLocalPath: data.subtitlePath } : {}),
+        ...(Array.isArray(data.subtitleTracks) && data.subtitleTracks.length ? { subtitleTracks: data.subtitleTracks } : {}),
         ...(data.status === 'downloading' ? (data.speed > 0 ? { speed: data.speed } : {}) : { speed: 0 }),
         downloadedBytes: data.downloadedBytes,
         totalBytes: data.totalBytes,
+        waitingForNetwork: !!data.waitingForNetwork,
+        finalizing: !!data.finalizing,
         error: data.error,
         providerId: data.providerName,
       });
     });
-
-    return unsub;
   }, [updateDownload]);
 
-  // Derive toast state from downloads
+  // Note the moment a download we were showing as active finishes or fails.
   useEffect(() => {
-    const prev = prevDownloadsRef.current;
-
-    setToasts(current => {
-      const updated = [...current];
-
-      for (const dl of downloads) {
-        if (dismissedKeys.has(dl.key)) continue;
-
-        const existing = updated.find(t => t.key === dl.key);
-
-        if (dl.status === 'downloading' || dl.status === 'queued') {
-          if (existing) {
-            existing.status = 'downloading';
-            existing.progress = dl.progress;
-            existing.speed = dl.speed;
-            existing.downloadedBytes = dl.downloadedBytes;
-            existing.totalBytes = dl.totalBytes;
-            existing.providerName = dl.providerId;
-          } else {
-            // New download started
-            updated.push({
-              key: dl.key,
-              title: dl.media_type === 'tv'
-                ? `${dl.title} S${dl.season}E${dl.episode}`
-                : dl.title,
-              status: 'downloading',
-              progress: dl.progress,
-              speed: dl.speed,
-              downloadedBytes: dl.downloadedBytes,
-              totalBytes: dl.totalBytes,
-              providerName: dl.providerId,
-            });
-          }
-        } else if (dl.status === 'completed') {
-          if (existing && existing.status !== 'completed') {
-            existing.status = 'completed';
-            existing.progress = 100;
-            // Auto-dismiss after 5s
-            if (!completionTimers.current.has(dl.key)) {
-              const timerId = window.setTimeout(() => {
-                setDismissedKeys(prev => new Set(prev).add(dl.key));
-                completionTimers.current.delete(dl.key);
-              }, 5000);
-              completionTimers.current.set(dl.key, timerId);
-            }
-          } else if (!existing) {
-            // Check if it just completed (was downloading in prev)
-            const wasPrev = prev.find(p => p.key === dl.key);
-            if (wasPrev && (wasPrev.status === 'downloading' || wasPrev.status === 'queued')) {
-              updated.push({
-                key: dl.key,
-                title: dl.media_type === 'tv'
-                  ? `${dl.title} S${dl.season}E${dl.episode}`
-                  : dl.title,
-                status: 'completed',
-                progress: 100,
-              });
-              const timerId = window.setTimeout(() => {
-                setDismissedKeys(prev => new Set(prev).add(dl.key));
-                completionTimers.current.delete(dl.key);
-              }, 5000);
-              completionTimers.current.set(dl.key, timerId);
-            }
-          }
-        } else if (dl.status === 'error') {
-          if (existing) {
-            existing.status = 'error';
-            existing.error = dl.error;
-          } else {
-            const wasPrev = prev.find(p => p.key === dl.key);
-            if (wasPrev && (wasPrev.status === 'downloading' || wasPrev.status === 'queued')) {
-              updated.push({
-                key: dl.key,
-                title: dl.media_type === 'tv'
-                  ? `${dl.title} S${dl.season}E${dl.episode}`
-                  : dl.title,
-                status: 'error',
-                error: dl.error,
-              });
-            }
-          }
-        }
-      }
-
-      // Remove dismissed ones
-      return updated.filter(t => !dismissedKeys.has(t.key));
-    });
-
-    prevDownloadsRef.current = [...downloads];
-  }, [downloads, dismissedKeys]);
-
-  // Cleanup timers on unmount
-  useEffect(() => {
-    return () => {
-      completionTimers.current.forEach(id => clearTimeout(id));
-    };
-  }, []);
-
-  const handleDismiss = useCallback((key: string) => {
-    setDismissedKeys(prev => new Set(prev).add(key));
-    const timerId = completionTimers.current.get(key);
-    if (timerId) {
-      clearTimeout(timerId);
-      completionTimers.current.delete(key);
+    const now = Date.now();
+    const next: Record<string, number> = {};
+    for (const d of downloads) {
+      const before = prevStatus.current[d.key];
+      const wasActive = before === 'downloading' || before === 'queued';
+      if (wasActive && (d.status === 'completed' || d.status === 'error')) next[d.key] = now;
+      prevStatus.current[d.key] = d.status;
     }
+    if (Object.keys(next).length) setFinishedAt(prev => ({ ...prev, ...next }));
+  }, [downloads]);
+
+  // Re-evaluate once the completion window of the newest finished download has elapsed.
+  // `tick` is part of the visibility memo's inputs below. It has to be: the memo reads the clock,
+  // and without a changing input it would keep returning the same list, so the completed toast
+  // never left the screen even though this timer fired.
+  const [tick, force] = useState(0);
+  useEffect(() => {
+    const live = downloads
+      .filter(d => d.status === 'completed' && finishedAt[d.key])
+      .map(d => finishedAt[d.key] + COMPLETE_VISIBLE_MS - Date.now())
+      .filter(ms => ms > 0);
+    if (live.length === 0) return;
+    const id = window.setTimeout(() => force(n => n + 1), Math.min(...live) + 30);
+    return () => window.clearTimeout(id);
+  }, [downloads, finishedAt]);
+
+  const visible = useMemo(() => {
+    const now = Date.now();
+    // A whole season queued up should not stack a toast per waiting episode: while anything is
+    // actually transferring, only the transferring ones get a toast.
+    const anyTransferring = downloads.some(d => d.status === 'downloading');
+    const rows = downloads.filter(d => {
+      if (dismissed[d.key] === dismissToken(d)) return false;
+      if (d.status === 'queued' && anyTransferring) return false;
+      if (isActive(d)) return true;
+      if (d.status === 'completed') {
+        const at = finishedAt[d.key];
+        return !!at && now - at < COMPLETE_VISIBLE_MS;
+      }
+      if (d.status === 'error') return !!finishedAt[d.key];
+      return false; // cancelled, or anything else: no toast
+    });
+    // Running work first, newest last so it sits closest to the corner.
+    rows.sort((a, b) => Number(isActive(b)) - Number(isActive(a)) || a.addedAt - b.addedAt);
+    return rows.slice(-MAX_TOASTS);
+  }, [downloads, dismissed, finishedAt, tick]);
+
+  const dismiss = useCallback((d: DownloadItem) => {
+    setDismissed(prev => ({ ...prev, [d.key]: dismissToken(d) }));
   }, []);
-
-  // Show the most recent active toast, or the latest completed/error
-  const visibleToasts = toasts.slice(-3); // Show max 3 toasts
-
-  if (visibleToasts.length === 0) return null;
 
   return (
-    <div style={{
-      position: 'fixed',
-      right: 28,
-      bottom: 28,
-      zIndex: 1100,
-      display: 'flex',
-      flexDirection: 'column',
-      gap: 10,
-      pointerEvents: 'none',
-    }}>
-      <AnimatePresence>
-        {visibleToasts.map((toast) => (
-          <motion.div
-            key={toast.key}
-            className={`upd-pill${toast.status === 'error' ? ' upd-pill--error' : ''}`}
-            initial={{ opacity: 0, y: 16, scale: 0.95 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 16, scale: 0.95 }}
-            transition={{ duration: 0.24, ease: EASE_OUT_EXPO }}
-            style={{
-              pointerEvents: 'auto',
-              borderColor: toast.status === 'completed'
-                ? 'rgba(34, 197, 94, 0.35)'
-                : toast.status === 'error'
-                  ? 'rgba(248, 113, 113, 0.35)'
-                  : undefined,
-              boxShadow: toast.status === 'completed'
-                ? '0 12px 36px rgba(0,0,0,0.7), 0 0 16px rgba(34,197,94,0.15)'
-                : undefined,
-            }}
-          >
-            {/* Icon */}
-            {toast.status === 'downloading' && (
-              <Loader2 size={16} className="animate-spin" color="var(--accent)" />
-            )}
-            {toast.status === 'completed' && (
-              <CheckCircle size={16} color="#22c55e" />
-            )}
-            {toast.status === 'error' && (
-              <AlertCircle size={16} color="#f87171" />
-            )}
-            {toast.status === 'starting' && (
-              <Download size={16} color="var(--accent)" />
-            )}
+    <AnimatePresence>
+      {visible.map((d) => {
+        let tone: ToastTone = 'progress';
+        let glyph = <Download size={15} />;
+        let meta: string = '';
+        let percent: number | undefined;
 
-            {/* Text */}
-            <div className="upd-pill__text">
-              <span className="upd-pill__label" style={{ 
-                maxWidth: 200, 
-                overflow: 'hidden', 
-                textOverflow: 'ellipsis' 
-              }}>
-                {toast.status === 'completed' && '✓ '}
-                {toast.status === 'error' && '✗ '}
-                {toast.title}
-              </span>
-              <span className="upd-pill__meta" style={{
-                color: toast.status === 'completed'
-                  ? '#22c55e'
-                  : toast.status === 'error'
-                    ? '#f87171'
-                    : undefined,
-              }}>
-                {toast.status === 'downloading' && toast.progress != null && (
-                  <>
-                    {toast.progress.toFixed(0)}%
-                    {toast.totalBytes && toast.totalBytes > 0
-                      ? ` of ${formatBytes(toast.totalBytes)}`
-                      : ''}
-                    {toast.speed && toast.speed > 0
-                      ? ` · ${formatBytes(toast.speed)}/s`
-                      : ' · Calculating…'}
-                    {toast.providerName ? ` · ${toast.providerName}` : ''}
-                  </>
-                )}
-                {toast.status === 'completed' && 'Download complete'}
-                {toast.status === 'error' && (toast.error || 'Download failed')}
-                {toast.status === 'starting' && 'Starting download…'}
-              </span>
-            </div>
+        if (d.status === 'completed') {
+          tone = 'success';
+          glyph = <Check size={16} strokeWidth={2.6} />;
+          meta = 'Ready to watch offline';
+          percent = 100;
+        } else if (d.status === 'error') {
+          tone = 'error';
+          glyph = <AlertTriangle size={15} />;
+          meta = d.error || 'Download failed';
+        } else if (d.finalizing) {
+          // Everything is downloaded; the file is being assembled. Not "starting".
+          glyph = <Download size={15} />;
+          meta = 'Finalizing';
+          percent = 100;
+        } else if (d.waitingForNetwork) {
+          tone = 'waiting';
+          glyph = <WifiOff size={15} />;
+          meta = 'Waiting for connection. Resumes by itself.';
+          percent = d.progress ?? 0;
+        } else {
+          const p = d.progress ?? 0;
+          const hasData = (d.downloadedBytes ?? 0) > 0 || p > 0;
+          percent = hasData ? p : undefined;
+          const parts: string[] = [];
+          if (hasData) parts.push(`${Math.round(p)}%`);
+          if (d.speed && d.speed > 0) {
+            parts.push(`${formatBytes(d.speed)}/s`);
+            if (d.totalBytes && d.totalBytes > 0 && d.downloadedBytes != null) {
+              const eta = formatEta((d.totalBytes - d.downloadedBytes) / d.speed);
+              if (eta) parts.push(eta);
+            }
+          } else {
+            parts.push(d.status === 'queued' ? 'Queued' : 'Starting');
+          }
+          meta = parts.join(' · ');
+        }
 
-            {/* Progress bar (downloading only) */}
-            {toast.status === 'downloading' && toast.progress != null && (
-              <div className="upd-pill__track">
-                <motion.div
-                  className="upd-pill__fill"
-                  animate={{ width: `${Math.min(toast.progress, 100)}%` }}
-                  transition={{ duration: 0.4, ease: 'easeOut' }}
-                  style={{
-                    background: 'var(--accent)',
-                  }}
-                />
-              </div>
-            )}
-
-            {/* Completed green bar */}
-            {toast.status === 'completed' && (
-              <div className="upd-pill__track">
-                <div
-                  className="upd-pill__fill"
-                  style={{ width: '100%', background: '#22c55e', boxShadow: '0 0 8px rgba(34,197,94,0.4)' }}
-                />
-              </div>
-            )}
-
-            {/* Dismiss */}
-            <button
-              type="button"
-              className="upd-pill__dismiss"
-              onClick={() => handleDismiss(toast.key)}
-              aria-label="Dismiss"
-            >
-              <X size={14} />
-            </button>
-          </motion.div>
-        ))}
-      </AnimatePresence>
-    </div>
+        return (
+          <Toast
+            key={d.key}
+            tone={tone}
+            glyph={glyph}
+            title={labelFor(d)}
+            meta={meta}
+            percent={percent}
+            onDismiss={() => dismiss(d)}
+            dismissLabel={isActive(d) ? 'Hide this notification' : 'Dismiss'}
+          />
+        );
+      })}
+    </AnimatePresence>
   );
 }

@@ -4,6 +4,7 @@ import { Heart, Film, Tv, Play, Info, Trash2, Search } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useFavoritesStore, FavoriteItem } from '../store/favoritesStore';
 import { EASE_OUT_EXPO, buttonPressProps } from '../utils/animations';
+import { useEscapeClose } from '../utils/useEscapeClose';
 
 export function FavoritesPage() {
   const navigate = useNavigate();
@@ -14,6 +15,7 @@ export function FavoritesPage() {
   const [activeTab, setActiveTab] = useState<'all' | 'movie' | 'tv'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [showClearConfirm, setShowClearConfirm] = useState(false);
+  useEscapeClose(showClearConfirm, () => setShowClearConfirm(false));
 
   const moviesCount = useMemo(
     () => favorites.filter((f) => f.media_type === 'movie').length,

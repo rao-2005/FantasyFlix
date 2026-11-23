@@ -72,7 +72,13 @@
 !endif
 
 !macro customUnInstall
-  Delete "$oldDesktopLink"
-  Delete "$DESKTOP\FantasyFlix.lnk"
-  System::Call 'Shell32::SHChangeNotify(i 0x8000000, i 0, i 0, i 0)'
+  ; An update runs the OLD uninstaller first (with --updated --keep-shortcuts) and
+  ; electron-builder deliberately keeps the shortcuts in that pass. Deleting them
+  ; here regardless is why every update used to wipe the desktop shortcut: the
+  ; installer that follows only refreshes a shortcut that still exists.
+  ${ifNot} ${isUpdated}
+    Delete "$oldDesktopLink"
+    Delete "$DESKTOP\FantasyFlix.lnk"
+    System::Call 'Shell32::SHChangeNotify(i 0x8000000, i 0, i 0, i 0)'
+  ${endIf}
 !macroend

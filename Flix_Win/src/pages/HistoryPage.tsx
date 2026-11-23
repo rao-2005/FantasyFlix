@@ -21,6 +21,7 @@ import { useNavigate } from 'react-router-dom';
 import { useHistoryStore, HistoryItem } from '../store/historyStore';
 import { useProviderStore } from '../store/providerStore';
 import { buttonPressProps } from '../utils/animations';
+import { useEscapeClose } from '../utils/useEscapeClose';
 
 const formatTime = (seconds: number) => {
   if (!seconds || seconds <= 0) return '0m';
@@ -51,6 +52,7 @@ export function HistoryPage() {
   const selectProvider = useProviderStore((s) => s.selectProvider);
 
   const [confirmClear, setConfirmClear] = useState(false);
+  useEscapeClose(confirmClear, () => setConfirmClear(false));
   const [filter, setFilter] = useState<'all' | 'movie' | 'tv'>('all');
 
   const moviesCount = history.filter((h) => h.type === 'movie').length;
@@ -460,7 +462,7 @@ export function HistoryPage() {
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, scale: 0.96, transition: { duration: 0.2 } }}
                   transition={{ duration: 0.25, delay: Math.min(index * 0.025, 0.2) }}
-                  onClick={() => resume(item)}
+                  onClick={() => navigate(`/media/${item.type}/${item.id}`)}
                   style={{
                     display: 'flex',
                     alignItems: 'center',
@@ -673,10 +675,25 @@ export function HistoryPage() {
                     {/* Resume Button */}
                     <motion.div
                       {...buttonPressProps}
+                      role="button"
+                      tabIndex={0}
+                      title="Resume playback"
+                      onClick={(e) => {
+                        e.stopPropagation();   // the card itself opens the details page
+                        resume(item);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          resume(item);
+                        }
+                      }}
                       style={{
                         display: 'flex',
                         alignItems: 'center',
                         gap: 7,
+                        cursor: 'pointer',
                         background: 'linear-gradient(135deg, #8B5CF7 0%, #7C3AED 100%)',
                         color: '#ffffff',
                         padding: '9px 18px',

@@ -44,7 +44,7 @@ function getPlatformUserAgent(): string {
   return 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 }
 
-const CHROME_UA = getPlatformUserAgent();
+export const CHROME_UA = getPlatformUserAgent();
 
 const TMDB_API_KEY = '3bd196029e8addf396cb35cbe1692c7c';
 
@@ -112,6 +112,34 @@ const activeStreamHosts = new Set<string>([
   'wormhole.filmu.in',
   'api.movy.lol',
 ]);
+
+// Cookies captured from a sniffer session at the moment it captured a working stream, keyed by
+// host. Attached to download requests so they authenticate like playback. See captureCookiesFor.
+const hostCookies = new Map<string, string>();
+
+/** Stash the sniffer session's cookies for a stream URL's host, before the partition is cleared. */
+async function captureCookiesFor(sess: Electron.Session, streamUrl: string): Promise<void> {
+  try {
+    const host = new URL(streamUrl).host;
+    const cookies = await sess.cookies.get({ url: `${new URL(streamUrl).protocol}//${host}` });
+    if (cookies.length === 0) return;
+    const header = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
+    if (header) hostCookies.set(host, header);
+  } catch { /* best effort — no cookie just means we send none */ }
+}
+
+/** Cookie header a download request to `rawUrl` should carry, or '' if none was captured. */
+export function cookieHeaderForUrl(rawUrl: string): string {
+  try {
+    const host = new URL(rawUrl).host;
+    // Exact host first, then a parent-domain match (CDN subdomains share the registrable domain).
+    if (hostCookies.has(host)) return hostCookies.get(host)!;
+    for (const [h, v] of Array.from(hostCookies.entries())) {
+      if (host.endsWith(h) || h.endsWith(host)) return v;
+    }
+  } catch { /* fall through */ }
+  return '';
+}
 
 const hostReferers = new Map<string, string>([
   ['vaplayer.ru', 'https://nextgencloudfabric.com/'],
@@ -604,7 +632,9 @@ function sniffEmbedStreamInner(
       y: -20000,
       width: 1280,
       height: 800,
-      show: true,
+      // Never `show: true`: on macOS creating a visible window activates the app and yanks the
+      // user out of whatever they were doing. The window is never shown at all.
+      show: false,
       skipTaskbar: true,
       focusable: false,
       hasShadow: false,
@@ -612,9 +642,16 @@ function sniffEmbedStreamInner(
       webPreferences: {
         session: snifferSession,
         autoplayPolicy: 'no-user-gesture-required',
-        backgroundThrottling: false,
+        // Offscreen rendering, capped to 1fps below. The page is still 'visible' to its own JS
+        // (so embeds run their extraction and fire the stream requests), but Chromium paints it
+        // to a throwaway buffer at 1fps instead of compositing a full-rate video player. That
+        // full-rate paint of two hidden players was what froze the main window during checks.
+        offscreen: true,
       },
     });
+
+    // 1fps is plenty: we only need the page's network activity, never its pixels.
+    try { snifferWin.webContents.setFrameRate(1); } catch {}
 
     snifferWin.webContents.setAudioMuted(true);
     snifferWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -712,6 +749,12 @@ function sniffEmbedStreamInner(
           const embedOrigin = new URL(embedUrl).origin;
           hostReferers.set(streamHost, embedOrigin);
           hostReferers.set(new URL(embedUrl).host, embedOrigin);
+
+          // Capture the sniffer session's cookies for this host NOW, before cleanup wipes the
+          // partition. Downloads run outside the browser, so without these some CDNs 403 the
+          // segments even with the right Referer — playback only works because it reuses this
+          // session. Fire-and-forget: a missing cookie just means we fall back to no-cookie.
+          void captureCookiesFor(snifferSession, u);
 
           // If stream is from VidRock / streamembed CDN, register all associated origins
           if (streamHost.includes('ngcorp.dad') || streamHost.includes('celestialdreamer')) {
@@ -942,7 +985,7 @@ function dropHeader(h: Record<string, any>, name: string) {
  * Returns `base` unchanged when no rule applies. Used by BOTH the default-session
  * onBeforeSendHeaders hook and probeStream(), so they can never diverge.
  */
-function headersForUrl(rawUrl: string, base: Record<string, any> = {}): Record<string, any> {
+export function headersForUrl(rawUrl: string, base: Record<string, any> = {}): Record<string, any> {
   try {
     const urlObj = new URL(rawUrl);
     const host = urlObj.host;
@@ -1262,7 +1305,7 @@ export function setupStreamExtractorIPC() {
   });
 
   const extractWithJob = async (params: ExtractParams, job: Job): Promise<ExtractedStreamResult> => {
-    const { providerId = 'vaplayer', type, season = 1, episode = 1, embedUrl, imdbId } = params;
+    const { providerId = 'vidfast', type, season = 1, episode = 1, embedUrl, imdbId } = params;
     let tmdbIdResolved = params.tmdbId;
     // Every HTTP call of this extraction is abortable via the job (stream:cancel-run).
     const http = axios.create({ signal: job.controller.signal });
@@ -1357,11 +1400,18 @@ export function setupStreamExtractorIPC() {
           };
         }
 
-        // Return immediately if VaPlayer returned no streams — DO NOT fall through to slow 15s sniffer!
+        // The API answered but carried no `stream_urls`. Since some point after Nov 12 it returns
+        // only `cast_urls`: links that Cloudflare blocks outside the VaPlayer page, and whose real
+        // playlist needs a one-time `?token=` the page adds itself. Neither can be reproduced here,
+        // and loading the embed page in a hidden window does not help either (the token link
+        // 403s when replayed). So fail fast and say why, instead of spending 15 s on a sniffer
+        // that cannot succeed. VaPlayer is also the automatic fallback for other servers, so a
+        // slow failure here would be paid on every one of those fallbacks.
+        log.warn(`[StreamExtractor] VaPlayer API returned no stream_urls (response keys: ${Object.keys(res.data?.data || {}).join(',') || 'none'}); the server no longer hands out playable links`);
         return {
           success: false,
           providerId: 'vaplayer',
-          error: 'No stream mirrors returned by VaPlayer.',
+          error: 'VaPlayer no longer returns playable stream links.',
         };
       } catch (err: any) {
         log.warn('[StreamExtractor] VaPlayer direct API error:', err.message);
@@ -1759,6 +1809,8 @@ export function setupStreamExtractorIPC() {
         targetEmbed = type === 'tv' ? `https://viduki.net/2/tv/${tmdbId}/${season}/${episode}` : `https://viduki.net/2/movie/${tmdbId}`;
       } else if (providerId === 'filmu') {
         targetEmbed = type === 'tv' ? `https://embed.filmu.in/tv/${tmdbId}/${season}/${episode}` : `https://embed.filmu.in/movie/${tmdbId}`;
+      } else if (providerId === 'vidfast') {
+        targetEmbed = type === 'tv' ? `https://vidfast.pro/tv/${tmdbId}/${season}/${episode}?autoplay=true` : `https://vidfast.pro/movie/${tmdbId}?autoplay=true`;
       } else if (providerId === 'vidlink') {
         targetEmbed = type === 'tv' ? `https://vidlink.pro/tv/${tmdbId}/${season}/${episode}` : `https://vidlink.pro/movie/${tmdbId}`;
       } else if (providerId === 'cinesrc') {
@@ -1877,10 +1929,10 @@ export function setupStreamExtractorIPC() {
       log.error(`[StreamExtractor] Sniffer failed for ${providerId}:`, err.message);
     }
 
-    // If sniffer on vidrush, vidrock, videasy, vidlink, or filmu found no streams, seamlessly fallback to VaPlayer so custom player plays
+    // If sniffer on vidrush, vidrock, videasy, vidlink, or filmu found no streams, seamlessly fall back to VidFast so the custom player plays
     if (allowFallback && (providerId === 'vidrush' || providerId === 'vidrock' || providerId === 'videasy' || providerId === 'vidlink' || providerId === 'filmu')) {
-      log.info(`[StreamExtractor] Provider ${providerId} did not return working direct streams, seamlessly falling back to VaPlayer`);
-      return extractWithJob({ ...params, providerId: 'vaplayer' }, job);
+      log.info(`[StreamExtractor] Provider ${providerId} did not return working direct streams, seamlessly falling back to VidFast`);
+      return extractWithJob({ ...params, providerId: 'vidfast' }, job);
     }
 
     return {
@@ -1896,7 +1948,7 @@ export function setupStreamExtractorIPC() {
     try {
       return await raceCancel(job, extractWithJob(params, job), () => ({
         success: false,
-        providerId: params.providerId || 'vaplayer',
+        providerId: params.providerId || 'vidfast',
         error: 'cancelled',
       }));
     } finally {
@@ -1962,7 +2014,7 @@ export function setupStreamExtractorIPC() {
     try {
       // Handle local file paths (offline playback subtitle) — read directly from disk
       if (url.startsWith('file://') || url.startsWith('/') || /^[A-Za-z]:\\/.test(url)) {
-        const localPath = url.startsWith('file://') ? new URL(url).pathname : url;
+        const localPath = url.startsWith('file://') ? decodeURIComponent(new URL(url).pathname) : url;
         const content = fs.readFileSync(localPath, 'utf-8');
         return { success: true, data: content };
       }

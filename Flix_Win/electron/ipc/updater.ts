@@ -196,6 +196,17 @@ function isSupported(): boolean {
 }
 
 function computeInstallMode(): { mode: 'auto' | 'manual'; reason: string | null } {
+  // The portable .exe unpacks itself into %TEMP% on every launch. Running the NSIS
+  // setup from it installs a SECOND, separate copy: the installed one gets updated
+  // while the portable file the user actually launches stays on the old version and
+  // offers the same update forever. Never self-install from a portable build.
+  if (process.platform === 'win32' && process.env.PORTABLE_EXECUTABLE_FILE) {
+    return {
+      mode: 'manual',
+      reason: 'This is the portable build. Download the new portable .exe and replace this file.',
+    };
+  }
+
   if (process.platform === 'darwin') {
     const { ok, reason } = mac.canSelfUpdate();
     return ok ? { mode: 'auto', reason: null } : { mode: 'manual', reason };
@@ -567,9 +578,12 @@ export function setupUpdaterIPC(): void {
       return { ok: false, error: 'No update is ready to install' };
     }
     try {
-      // relaunch=false: just quit so the swap helper runs without triggering the
-      // macOS privacy permission dialog for a freshly-swapped unsigned bundle.
-      const started = installUpdate(false);
+      // macOS: relaunch=false, so the swap helper runs without triggering the privacy
+      // permission dialog for a freshly-swapped unsigned bundle.
+      // Windows/Linux: relaunch=true, so the NEW version comes straight back up. Without
+      // it the user has to find the app again themselves, and a stale shortcut or a
+      // portable copy would quietly reopen the old version.
+      const started = installUpdate(process.platform !== 'darwin');
       return started ? { ok: true } : { ok: false, error: 'Could not start the installer' };
     } catch (err: any) {
       const message = err?.message ?? String(err);

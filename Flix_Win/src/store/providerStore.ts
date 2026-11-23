@@ -1,6 +1,6 @@
 
 import { create } from 'zustand';
-import { DEFAULT_PROVIDERS, ProviderConfig } from '../constants/providers';
+import { DEFAULT_PROVIDERS, ProviderConfig, arrangeProviders } from '../constants/providers';
 import { getDocument, setDocument } from '../utils/firestoreRest';
 import { debugLog } from '../utils/debugLog';
 
@@ -21,7 +21,7 @@ interface ProviderState {
 let hasInitialized = false;
 
 export const useProviderStore = create<ProviderState>((set) => ({
-  providers: DEFAULT_PROVIDERS.filter(p => p.enabled),
+  providers: arrangeProviders(DEFAULT_PROVIDERS.filter(p => p.enabled)),
   selectedProviderId: DEFAULT_PROVIDERS.filter(p => p.enabled)[0]?.id ?? '',
   isLoading: false,
 
@@ -62,7 +62,7 @@ export const useProviderStore = create<ProviderState>((set) => ({
       for (const p of remoteProviders) {
         providerMap.set(p.id, { ...providerMap.get(p.id), ...p });
       }
-      const providers = Array.from(providerMap.values());
+      const providers = arrangeProviders(Array.from(providerMap.values()));
 
       debugLog(`[ProviderStore] REST returned ${providers.length} enabled providers`);
 
@@ -100,7 +100,7 @@ export const useProviderStore = create<ProviderState>((set) => ({
         for (const p of remoteProviders) {
           providerMap.set(p.id, { ...providerMap.get(p.id), ...p });
         }
-        const providers = Array.from(providerMap.values());
+        const providers = arrangeProviders(Array.from(providerMap.values()));
 
         if (providers.length > 0) {
           set((state) => ({

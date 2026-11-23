@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Loader2, RefreshCw, ArrowDownToLine, AlertCircle, RotateCcw, X } from 'lucide-react';
+import { Loader2, RefreshCw, ArrowDownToLine, AlertCircle, RotateCcw } from 'lucide-react';
 import { useUpdateStore } from '../../store/updateStore';
 import { EASE_OUT_EXPO, buttonPressProps } from '../../utils/animations';
+import { Toast } from './Toast';
 
 /**
  * Global update UI for FantasyFlix.
@@ -20,6 +21,12 @@ function formatBytes(bytes: number): string {
   if (mb < 1) return `${Math.round(bytes / 1024)} KB`;
   if (mb < 1000) return `${mb.toFixed(1)} MB`;
   return `${(mb / 1024).toFixed(2)} GB`;
+}
+
+function etaLabel(seconds: number): string | null {
+  if (!Number.isFinite(seconds) || seconds <= 0) return null;
+  if (seconds < 60) return `${Math.ceil(seconds)} sec left`;
+  return `${Math.ceil(seconds / 60)} min left`;
 }
 
 export function UpdatePrompt() {
@@ -112,87 +119,49 @@ export function UpdatePrompt() {
 
   return (
     <>
-      {/* ── Background download indicator (non-blocking pill) ── */}
+      {/* ── Update download / failure: the same toast the downloads use ── */}
       <AnimatePresence>
         {showProgress && (
-          <motion.div
-            className="upd-pill"
-            initial={{ opacity: 0, y: 16, scale: 0.95 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 16, scale: 0.95 }}
-            transition={{ duration: 0.24, ease: EASE_OUT_EXPO }}
-          >
-            <Loader2 size={16} className="animate-spin" color="var(--accent)" />
-            <div className="upd-pill__text">
-              <span className="upd-pill__label">
-                {status === 'extracting' ? 'Preparing update…' : `Downloading update v${version ?? ''}`}
-              </span>
-              {status === 'downloading' && progress ? (
-                <span className="upd-pill__meta">
-                  {percent.toFixed(0)}%
-                  {progress.total > 0 && ` of ${formatBytes(progress.total)}`}
-                  {progress.bytesPerSecond > 0 && ` · ${formatBytes(progress.bytesPerSecond)}/s`}
-                </span>
-              ) : null}
-            </div>
-            {status === 'downloading' && (
-              <div className="upd-pill__track">
-                <motion.div
-                  className="upd-pill__fill"
-                  animate={{ width: `${percent}%` }}
-                  transition={{ duration: 0.4, ease: 'easeOut' }}
-                />
-              </div>
-            )}
-            <button
-              type="button"
-              className="upd-pill__dismiss"
-              onClick={() => setProgressDismissedKey(progressKey)}
-              aria-label="Hide update progress"
-            >
-              <X size={14} />
-            </button>
-          </motion.div>
+          <Toast
+            key="update-progress"
+            tone="progress"
+            glyph={<ArrowDownToLine size={15} />}
+            title={status === 'extracting' ? 'Preparing update' : `Updating to v${version ?? ''}`}
+            meta={
+              status === 'downloading' && progress
+                ? [
+                    `${percent.toFixed(0)}%`,
+                    progress.bytesPerSecond > 0 ? `${formatBytes(progress.bytesPerSecond)}/s` : null,
+                    progress.bytesPerSecond > 0 && progress.total > progress.transferred
+                      ? etaLabel((progress.total - progress.transferred) / progress.bytesPerSecond)
+                      : null,
+                  ].filter(Boolean).join(' · ')
+                : 'Almost ready'
+            }
+            percent={status === 'downloading' && progress && progress.percent > 0 ? percent : undefined}
+            onDismiss={() => setProgressDismissedKey(progressKey)}
+            dismissLabel="Hide update progress"
+          />
         )}
-      </AnimatePresence>
-
-      {/* ── Download error pill with Retry button ── */}
-      <AnimatePresence>
         {showError && (
-          <motion.div
-            className="upd-pill upd-pill--error"
-            initial={{ opacity: 0, y: 16, scale: 0.95 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 16, scale: 0.95 }}
-            transition={{ duration: 0.24, ease: EASE_OUT_EXPO }}
-          >
-            <AlertCircle size={16} />
-            <div className="upd-pill__text">
-              <span className="upd-pill__label">Download failed</span>
-              <span className="upd-pill__meta" style={{ color: '#f87171' }}>
-                {state?.error?.includes('TIMED_OUT') || state?.error?.includes('stalled')
-                  ? 'Connection timed out'
-                  : 'Network error'}
-              </span>
-            </div>
-            <button
-              type="button"
-              className="upd-pill__retry"
-              onClick={handleRetry}
-              disabled={retrying}
-            >
-              {retrying ? <Loader2 size={12} className="animate-spin" /> : <RotateCcw size={12} />}
-              <span>{retrying ? 'Retrying…' : 'Retry'}</span>
-            </button>
-            <button
-              type="button"
-              className="upd-pill__dismiss"
-              onClick={() => setErrorDismissed(true)}
-              aria-label="Dismiss"
-            >
-              <X size={14} />
-            </button>
-          </motion.div>
+          <Toast
+            key="update-error"
+            tone="error"
+            glyph={<AlertCircle size={15} />}
+            title="Update download failed"
+            meta={
+              state?.error?.includes('TIMED_OUT') || state?.error?.includes('stalled')
+                ? 'The connection timed out'
+                : 'Check your connection and try again'
+            }
+            actions={
+              <button type="button" className="tst-action" onClick={handleRetry} disabled={retrying}>
+                {retrying ? <Loader2 size={12} className="animate-spin" /> : <RotateCcw size={12} />}
+                <span>{retrying ? 'Retrying' : 'Retry'}</span>
+              </button>
+            }
+            onDismiss={() => setErrorDismissed(true)}
+          />
         )}
       </AnimatePresence>
 

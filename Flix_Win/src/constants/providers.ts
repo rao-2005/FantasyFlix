@@ -67,11 +67,11 @@ export const PROVIDER_CONFIG_URL =
 /** Local fallback — used when the remote fetch fails or hasn't run yet. */
 export const DEFAULT_PROVIDERS: ProviderConfig[] = [
   {
-    id: 'vaplayer',
-    name: 'VaPlayer',
+    id: 'vidfast',
+    name: 'VidFast',
     enabled: true,
-    movieUrl: 'https://vaplayer.ru/embed/movie/{tmdbId}',
-    tvUrl: 'https://vaplayer.ru/embed/tv/{tmdbId}/{season}/{episode}',
+    movieUrl: 'https://vidfast.pro/movie/{tmdbId}?autoplay=true',
+    tvUrl: 'https://vidfast.pro/tv/{tmdbId}/{season}/{episode}?autoplay=true',
   },
   {
     id: 'viduki',
@@ -170,4 +170,36 @@ export function buildEmbedUrl(
   }
 
   return url;
+}
+
+
+// ─── What the app shows, and in what order ──────────────────────────────────
+// The provider list in Firestore is shared with the other apps, so how THIS app presents it is
+// decided here, not by editing the database. Anything in the remote list that is hidden below is
+// dropped on load, and pinned servers are moved to the front.
+
+/** Servers the desktop app no longer offers. */
+export const HIDDEN_PROVIDER_IDS = ['vaplayer'];
+
+/** Servers shown first, in this order. */
+export const PINNED_FIRST_PROVIDER_IDS = ['vidfast'];
+
+/** The server used when nothing else has been chosen (first run, or a saved server that is gone). */
+export const DEFAULT_PROVIDER_ID = PINNED_FIRST_PROVIDER_IDS[0];
+
+/** Apply the hide / pin rules to a provider list, keeping everyone else's relative order. */
+export function arrangeProviders<T extends { id: string }>(list: T[]): T[] {
+  const visible = list.filter(p => !HIDDEN_PROVIDER_IDS.includes(p.id));
+  const pinned = PINNED_FIRST_PROVIDER_IDS
+    .map(id => visible.find(p => p.id === id))
+    .filter((p): p is T => !!p);
+  return [...pinned, ...visible.filter(p => !PINNED_FIRST_PROVIDER_IDS.includes(p.id))];
+}
+
+/**
+ * A server id remembered from the past (watch history, a shared link) made safe to use now:
+ * a hidden server such as VaPlayer, or no id at all, becomes the default server.
+ */
+export function normalizeServer(id?: string | null): string {
+  return !id || HIDDEN_PROVIDER_IDS.includes(id) ? DEFAULT_PROVIDER_ID : id;
 }

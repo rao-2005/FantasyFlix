@@ -2,21 +2,25 @@ import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { ChevronLeft, ChevronRight, Info, Play } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { discoverMovies, fetchTrendingMovies, fetchMovieDetails, Movie } from '../api/tmdb';
-import { COASTALWOOD_TULU_HITS } from '../api/imdb';
+import { discoverMovies, fetchTrendingMovies, fetchMovieDetails, fetchRegionalHero, Movie } from '../api/tmdb';
+import { useRegionStore, resolveRegion } from '../store/regionStore';
 import { ContinueWatchingRow } from '../components/ContinueWatchingRow';
 import { FavoriteToggleButton } from '../components/ui/FavoriteToggleButton';
 import { FavoriteHeartBadge } from '../components/ui/FavoriteHeartBadge';
 import { useFavoritesStore } from '../store/favoritesStore';
-import { useHistoryStore } from '../store/historyStore';
+import { useHistoryStore, historyMatches } from '../store/historyStore';
+import { useOfflineFirst } from '../components/downloads/helpers';
+import { normalizeServer } from '../constants/providers';
 import { EASE_OUT_EXPO, buttonPressProps } from '../utils/animations';
 
 // ── Module-level session cache (cleared on hard reload / app restart) ──────────
 const homeCache: {
   trending: Movie[];
+  /** Region-tailored banner picks, keyed by country so a changed region refetches. */
+  regional: { country: string; items: Movie[] } | null;
   recommended: Movie[];
   discover: Movie[];
-} = { trending: [], recommended: [], discover: [] };
+} = { trending: [], regional: null, recommended: [], discover: [] };
 
 // ── Persistent recommendation cache (localStorage) ───────────────────────────
 const REC_CACHE_KEY = 'ff_home_recommended_v1';
@@ -37,6 +41,11 @@ function saveRecCache(items: Movie[]) {
   try { localStorage.setItem(REC_CACHE_KEY, JSON.stringify({ ts: Date.now(), items })); } catch {}
 }
 
+/** Forget the cached region-tailored banner picks, so a changed region setting refetches. */
+export function clearRegionalCache() {
+  homeCache.regional = null;
+}
+
 export function clearRecommendationCache() {
   try { localStorage.removeItem(REC_CACHE_KEY); } catch {}
   homeCache.recommended = [];
@@ -46,9 +55,63 @@ export function HomePage() {
   const [trending, setTrending] = useState<Movie[]>(homeCache.trending);
   const [recommended, setRecommended] = useState<Movie[]>(homeCache.recommended);
   const [discover, setDiscover] = useState<Movie[]>(homeCache.discover);
+  const regionMode = useRegionStore(s => s.mode);
+  const regionCountry = useRegionStore(s => s.country);
+  const region = React.useMemo(() => resolveRegion(regionMode, regionCountry), [regionMode, regionCountry]);
+  const [regional, setRegional] = useState<Movie[]>(
+    homeCache.regional && homeCache.regional.country === region ? homeCache.regional.items : [],
+  );
   const [currentHeroIndex, setCurrentHeroIndex] = useState(0);
   const [isHeroHovered, setIsHeroHovered] = useState(false);
   const navigate = useNavigate();
+  const playOfflineIfAvailable = useOfflineFirst();
+
+  /**
+   * "Watch Now" goes straight to the player, resuming where you left off if this title is in
+   * your history (and starting at S1E1 / the beginning if not). The details page is the
+   * "Details" button's job; this used to send both buttons to the same place.
+   */
+  const playHero = async (m: Movie) => {
+    const type: 'movie' | 'tv' = (m.media_type as 'movie' | 'tv') || (m.first_air_date || m.name ? 'tv' : 'movie');
+    const title = m.title || m.name || '';
+    const hist = useHistoryStore.getState().history.find(h => historyMatches(h, m.id, title, type));
+
+    const season = type === 'tv' ? (hist?.seasonNumber || 1) : undefined;
+    const episode = type === 'tv' ? (hist?.episodeNumber || 1) : undefined;
+    const finished = !!hist && hist.duration > 0 && hist.progress / hist.duration >= 0.95;
+    const progress = hist && hist.progress > 5 && !finished ? Math.floor(hist.progress) : 0;
+    // A downloaded copy always wins over streaming.
+    if (await playOfflineIfAvailable(
+      { ids: [m.id, (m as any).imdb_id], title, type, season, episode },
+      progress,
+    )) return;
+
+    const server = normalizeServer(hist?.selectedProviderId);
+    const imdbId = typeof m.id === 'string' && String(m.id).startsWith('tt') ? String(m.id) : (m as any).imdb_id;
+
+    const params = new URLSearchParams();
+    if (type === 'tv') { params.set('season', String(season)); params.set('episode', String(episode)); }
+    if (imdbId) params.set('imdbId', imdbId);
+    params.set('server', server);
+    if (hist?.selectedMirror && hist.selectedMirror > 0) params.set('mirror', String(hist.selectedMirror));
+    if (hist?.selectedLanguage) { params.set('lang', hist.selectedLanguage); params.set('language', hist.selectedLanguage); }
+    if (progress > 0) params.set('progress', String(progress));
+
+    navigate(`/play/${type}/${m.id}?${params.toString()}`, {
+      state: {
+        title,
+        poster: m.poster_path || '',
+        backdrop: m.backdrop_path || '',
+        imdbId,
+        server,
+        providerId: server,
+        mirror: hist?.selectedMirror ?? 0,
+        selectedLanguage: hist?.selectedLanguage,
+        language: hist?.selectedLanguage,
+        progress,
+      },
+    });
+  };
   const prefersReduced = useReducedMotion();
 
   // Fisher-Yates shuffle
@@ -142,7 +205,36 @@ export function HomePage() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
-  const heroMovies = trending.slice(0, 7);
+  // Tailor the banner to the viewer's country. Nothing here can empty it: with no region, a
+  // failed request, or too few local titles, the standard worldwide picks are shown unchanged.
+  useEffect(() => {
+    if (!region) { setRegional([]); return; }
+    if (homeCache.regional?.country === region) { setRegional(homeCache.regional.items); return; }
+    const ctl = new AbortController();
+    fetchRegionalHero(region, ctl.signal)
+      .then(items => {
+        homeCache.regional = { country: region, items };
+        setRegional(items);
+      })
+      .catch(() => { /* standard picks stay */ });
+    return () => ctl.abort();
+  }, [region]);
+
+  // Banner: a local title leads, then worldwide trending, with up to four local ones in the mix.
+  // Fewer than three local titles is not worth tailoring, so then it is the standard picks.
+  const heroMovies = React.useMemo(() => {
+    const standard = trending.slice(0, 7);
+    if (regional.length < 3) return standard;
+    const local = regional.slice(0, 4);
+    const seen = new Set(local.map(m => `${m.media_type}:${m.id}`));
+    const global = trending.filter(m => !seen.has(`${m.media_type}:${m.id}`)).slice(0, 7 - local.length);
+    const mixed: Movie[] = [];
+    for (let i = 0; i < Math.max(local.length, global.length); i++) {
+      if (local[i]) mixed.push(local[i]);
+      if (global[i]) mixed.push(global[i]);
+    }
+    return mixed.slice(0, 7);
+  }, [trending, regional]);
   const heroMovie = heroMovies[currentHeroIndex % Math.max(1, heroMovies.length)] || null;
   // Stable reference — memoized row won't re-render on hero rotation
   const trendingRow = React.useMemo(() => trending.slice(1), [trending]);
@@ -301,7 +393,7 @@ export function HomePage() {
                   <motion.button
                     {...buttonPressProps}
                     className="btn-primary"
-                    onClick={() => navigate(`/media/${heroMovie.media_type || 'movie'}/${heroMovie.id}`)}
+                    onClick={() => playHero(heroMovie)}
                     style={{
                       padding: '13px 28px',
                       fontSize: 16,
@@ -449,16 +541,10 @@ export function HomePage() {
           index={1}
         />
         <MovieRow
-          title="Coastalwood (Tulu Cinema)"
-          movies={COASTALWOOD_TULU_HITS}
-          loading={false}
-          index={2}
-        />
-        <MovieRow
           title="Discover"
           movies={discover}
           loading={discover.length === 0}
-          index={3}
+          index={2}
         />
       </div>
     </div>

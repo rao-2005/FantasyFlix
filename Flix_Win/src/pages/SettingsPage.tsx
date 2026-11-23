@@ -19,6 +19,7 @@ import {
   Link2,
   Link2Off,
   Wifi,
+  ShieldCheck,
 } from 'lucide-react';
 import { useUpdateStore } from '../store/updateStore';
 import { useContinuityStore } from '../store/continuityStore';
@@ -27,6 +28,8 @@ import { clearRecommendationCache } from './HomePage';
 import appLogo from '../assets/app-logo.png';
 import type { UpdateState } from '../types/electron';
 import { buttonPressProps } from '../utils/animations';
+import { PermissionsPanel } from '../components/settings/PermissionsPanel';
+import { RegionControl } from '../components/settings/RegionControl';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -652,6 +655,11 @@ export function SettingsPage() {
         </div>
       </Section>
 
+      {/* ─── Permissions Section ─── */}
+      <Section title="Permissions" icon={<ShieldCheck size={16} />}>
+        <PermissionsPanel />
+      </Section>
+
       {/* ─── Linked Devices & Continuity Section ─── */}
       <Section title="Linked Devices & Continuity" icon={<MonitorSmartphone size={16} />}>
         {/* Device identity */}
@@ -815,6 +823,9 @@ export function SettingsPage() {
       </Section>
       {/* ─── Recommendations Section ─── */}
       <Section title="Recommendations" icon={<RefreshCw size={16} />}>
+        <Row label="Home banner region">
+          <RegionControl />
+        </Row>
         <Row label="Personalized Recommendations">
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             <p style={{ fontSize: 12.5, color: 'var(--muted)', margin: 0, maxWidth: 340, lineHeight: 1.5 }}>

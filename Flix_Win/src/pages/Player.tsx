@@ -5,6 +5,7 @@ import { useNavigate, useParams, useSearchParams, useLocation } from 'react-rout
 import { fetchMovieDetails, findTmdbByImdbId } from '../api/tmdb';
 import { buildEmbedUrl } from '../constants/providers';
 import { useProviderStore } from '../store/providerStore';
+import { normalizeServer } from '../constants/providers';
 import { useContinuityStore } from '../store/continuityStore';
 import { useWatchPartyStore } from '../store/watchPartyStore';
 import { useHistoryStore } from '../store/historyStore';
@@ -120,6 +121,7 @@ export function Player() {
     quality?: string;
     /** Local path to the downloaded subtitle .vtt file */
     subtitlePath?: string;
+    subtitleTracks?: Array<{ label: string; lang: string; path: string }>;
   } | undefined;
 
   // ── Offline mode: when launched from Downloads page with a local file ──
@@ -183,12 +185,15 @@ export function Player() {
 
   // Provider (server) handed over from another device or watch history
   const resumeProvider = searchParams.get('provider') || locationState?.provider || historyItem?.selectedProvider;
-  const resumeProviderId =
+  const rawResumeProviderId =
     searchParams.get('providerId') ||
     searchParams.get('server') ||
     locationState?.providerId ||
     locationState?.server ||
     historyItem?.selectedProviderId;
+  // A server the app no longer offers (VaPlayer) must not be requested from an old history entry
+  // or shared link; fall back to the normal default instead.
+  const resumeProviderId = rawResumeProviderId ? normalizeServer(rawResumeProviderId) : rawResumeProviderId;
   const resumeProviderIndex =
     searchParams.get('providerIndex') ||
     (historyItem?.selectedProviderIndex !== undefined ? String(historyItem.selectedProviderIndex) : null);
@@ -885,12 +890,22 @@ export function Player() {
     setExtractError(null);
 
     // Load local subtitle file if provided
+    const tracks = locationState?.subtitleTracks;
     const subPath = locationState?.subtitlePath;
-    if (subPath) {
-      const subUrl = subPath.startsWith('file://') ? subPath : `file://${subPath}`;
+    if (tracks && tracks.length > 0) {
+      // Every track saved with the download; the player's subtitle menu switches between them.
+      setSubtitles(tracks.map((t) => ({
+        label: t.label,
+        lang: t.lang || 'en',
+        url: /^(https?:|file:)/i.test(t.path) ? t.path : `file://${t.path}`,
+      })));
+    } else if (subPath) {
+      // A remote url (older downloads stored only that) must stay as-is; prefixing it with
+      // file:// produced "file://https://…", which neither fetch nor the main process can open.
+      const subUrl = /^(https?:|file:)/i.test(subPath) ? subPath : `file://${subPath}`;
       setSubtitles([{ label: 'Subtitles', lang: 'en', url: subUrl }]);
     }
-  }, [isOfflineMode, localFile, locationState?.subtitlePath]);
+  }, [isOfflineMode, localFile, locationState?.subtitlePath, locationState?.subtitleTracks]);
 
   useEffect(() => {
     if (isOfflineMode) return; // skip online extraction for offline content
@@ -1431,18 +1446,19 @@ export function Player() {
   useEffect(() => {
     const handleEscape = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (showSeasons || showEpisodes || showProviders) {
+        if (showSeasons || showEpisodes || showProviders || showRoom) {
           e.preventDefault();
           e.stopPropagation();
           setShowSeasons(false);
           setShowEpisodes(false);
           setShowProviders(false);
+          setShowRoom(false);
         }
       }
     };
     window.addEventListener('keydown', handleEscape, true);
     return () => window.removeEventListener('keydown', handleEscape, true);
-  }, [showSeasons, showEpisodes, showProviders]);
+  }, [showSeasons, showEpisodes, showProviders, showRoom]);
 
   // Close header menus when clicking outside
   useEffect(() => {
@@ -1465,7 +1481,7 @@ export function Player() {
       {/* Season picker (TV only) */}
       {mediaType === 'tv' && (
         <div style={{ position: 'relative' }}>
-          <button className="player-glass-btn" style={PILL} title={`Season ${season}`} aria-label={`Season ${season}`} onClick={() => { setShowSeasons(v => !v); setShowEpisodes(false); setShowProviders(false); }}>
+          <button className="player-glass-btn" style={PILL} title={`Season ${season}`} aria-label={`Season ${season}`} onClick={() => { setShowSeasons(v => !v); setShowEpisodes(false); setShowProviders(false); setShowRoom(false); }}>
             S{season} <ChevronDown size={12} />
           </button>
           <AnimatePresence>
@@ -1510,7 +1526,7 @@ export function Player() {
       {/* Episode picker (TV only) */}
       {mediaType === 'tv' && (
         <div style={{ position: 'relative' }}>
-          <button className="player-glass-btn" style={PILL} title={`Episode ${episode}`} aria-label={`Episode ${episode}`} onClick={() => { setShowEpisodes(v => !v); setShowSeasons(false); setShowProviders(false); }}>
+          <button className="player-glass-btn" style={PILL} title={`Episode ${episode}`} aria-label={`Episode ${episode}`} onClick={() => { setShowEpisodes(v => !v); setShowSeasons(false); setShowProviders(false); setShowRoom(false); }}>
             E{episode} <ChevronDown size={12} />
           </button>
           <AnimatePresence>
@@ -1598,7 +1614,7 @@ export function Player() {
       {/* Server switcher — hidden in offline mode */}
       {!isOfflineMode && (
         <div style={{ position: 'relative' }}>
-          <button className="player-glass-btn" style={PILL} title={`Server: ${safeProvider.name}`} aria-label={`Server: ${safeProvider.name}`} onClick={() => { setShowProviders(v => !v); setShowSeasons(false); setShowEpisodes(false); }}>
+          <button className="player-glass-btn" style={PILL} title={`Server: ${safeProvider.name}`} aria-label={`Server: ${safeProvider.name}`} onClick={() => { setShowProviders(v => !v); setShowSeasons(false); setShowEpisodes(false); setShowRoom(false); }}>
             <Server size={16} />
           </button>
           <AnimatePresence>
@@ -1895,6 +1911,7 @@ export function Player() {
               onBack={handleBack}
               headerRight={headerRightContent}
               isExternalMenuOpen={showSeasons || showEpisodes || showProviders || showRoom}
+              fixedQualityLabel={isOfflineMode ? offlineQuality : null}
               onCloseExternalMenus={() => {
                 setShowSeasons(false);
                 setShowEpisodes(false);

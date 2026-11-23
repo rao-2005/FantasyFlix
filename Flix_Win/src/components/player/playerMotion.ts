@@ -84,18 +84,52 @@ export function pulseRing(ring: HTMLElement | null): void {
   );
 }
 
-/** +/-10 s feedback: the badge pops in from its side and the arrow makes a full turn. */
+/** The chevrons run once in the direction of travel, the one nearest the number lighting first. */
+export function runSeekArrows(badge: HTMLElement | null, side: 'left' | 'right'): void {
+  if (!badge || !motionOn()) return;
+  const dir = side === 'left' ? -1 : 1;
+  const arrows = Array.from(badge.querySelectorAll<HTMLElement>('.pj-seek-arrow'));
+  if (!arrows.length) return;
+  gsap.killTweensOf(arrows);
+  gsap.fromTo(
+    arrows,
+    { autoAlpha: 0.15, x: -dir * 7 },
+    {
+      autoAlpha: 1,
+      x: 0,
+      duration: 0.22,
+      ease: EASE.out,
+      stagger: { each: 0.07, from: side === 'left' ? 'end' : 'start' },
+      clearProps: CLEAR,
+    },
+  );
+}
+
+/** +/-10 s feedback: the pill slides in from its edge, then the chevrons run. */
 export function seekPop(badge: HTMLElement | null, side: 'left' | 'right'): void {
   if (!badge || !motionOn()) return;
-  const arrow = badge.querySelector<HTMLElement>('svg');
+  const dir = side === 'left' ? -1 : 1;
   gsap.killTweensOf(badge);
   gsap.fromTo(
     badge,
-    { autoAlpha: 0, scale: 0.7, x: side === 'left' ? -14 : 14 },
-    { autoAlpha: 1, scale: 1, x: 0, duration: 0.22, ease: EASE.pop, clearProps: CLEAR },
+    { autoAlpha: 0, scale: 0.94, x: dir * 12 },
+    { autoAlpha: 1, scale: 1, x: 0, duration: 0.2, ease: EASE.out, clearProps: CLEAR },
   );
-  if (arrow) {
-    gsap.fromTo(arrow, { rotate: 0 }, { rotate: side === 'left' ? -360 : 360, duration: 0.5, ease: EASE.soft, clearProps: 'transform' });
+  runSeekArrows(badge, side);
+}
+
+/** Centre play/pause HUD: the disc settles in, the glyph pops, one violet ring breathes outward. */
+export function hudPop(hud: HTMLElement | null): void {
+  if (!hud || !motionOn()) return;
+  const ring = hud.querySelector<HTMLElement>('.pj-hud-ring');
+  const glyph = hud.querySelector<HTMLElement>('.pj-hud-glyph');
+  gsap.killTweensOf(hud);
+  gsap.fromTo(hud, { autoAlpha: 0, scale: 0.82 }, { autoAlpha: 1, scale: 1, duration: 0.2, ease: EASE.out, clearProps: CLEAR });
+  if (glyph) {
+    gsap.fromTo(glyph, { scale: 0.6, autoAlpha: 0 }, { scale: 1, autoAlpha: 1, duration: 0.28, ease: EASE.pop, clearProps: CLEAR });
+  }
+  if (ring) {
+    gsap.fromTo(ring, { scale: 1, autoAlpha: 0.7 }, { scale: 1.55, autoAlpha: 0, duration: 0.55, ease: EASE.soft, clearProps: CLEAR });
   }
 }
 

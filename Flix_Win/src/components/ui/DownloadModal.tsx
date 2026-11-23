@@ -11,8 +11,10 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { X, Download, Loader, CheckCircle, AlertCircle, Globe, Zap, ChevronDown, Server } from 'lucide-react';
 import { DEFAULT_PROVIDERS, buildEmbedUrl } from '../../constants/providers';
 import { fetchProviderStream } from '../../api/streamApi';
+import { findTmdbByImdbId } from '../../api/tmdb';
 import { useDownloadStore, buildDownloadKey, DownloadItem } from '../../store/downloadStore';
 import { EASE_OUT_EXPO } from '../../utils/animations';
+import { useEscapeClose } from '../../utils/useEscapeClose';
 
 export interface DownloadTarget {
   tmdbId: number;
@@ -69,7 +71,65 @@ function scoreResult(r: Pick<StreamResult, 'streamUrls' | 'languages'>): number 
   return qualityScore + langScore;
 }
 
-const PROVIDER_ORDER = ['vaplayer', 'viduki', 'filmu', 'vidrock', 'vidlink', 'cinesrc', 'videasy', 'toustream', 'vidrush', 'vidplus'];
+/**
+ * The server measured fastest for downloads. When it has a stream it is chosen first, ahead of
+ * servers that merely offer more qualities or languages; the user can still pick any other.
+ */
+const FASTEST_PROVIDER_ID = 'vidrock';
+
+function FastestTag() {
+  return (
+    <span
+      title="Fastest server for downloads"
+      style={{
+        display: 'inline-flex', alignItems: 'center', gap: 4,
+        fontSize: '0.67rem', fontWeight: 600, letterSpacing: '0.01em',
+        color: '#86efac', background: 'rgba(34,197,94,0.14)',
+        border: '1px solid rgba(34,197,94,0.3)',
+        padding: '1px 7px', borderRadius: 999, lineHeight: 1.5,
+        flexShrink: 0,
+      }}
+    >
+      <Zap size={10} fill="currentColor" /> Fastest
+    </span>
+  );
+}
+
+const PROVIDER_ORDER = ['vidfast', 'viduki', 'filmu', 'vidrock', 'vidlink', 'cinesrc', 'videasy', 'toustream', 'vidrush', 'vidplus'];
+
+
+/**
+ * Providers are addressed by TMDB id. A title opened via IMDb carries its "tt…" id in the
+ * tmdbId slot, and sending that to a provider makes it look up the wrong thing (Viduki was
+ * asked for /tv/tt0903747/1/1 and found nothing, while playback — which resolves the id first
+ * — asked for /tv/1396/1/1 and worked). Resolve it the same way the player does.
+ */
+async function resolveProviderIds(t: { tmdbId: number | string; imdbId?: string }): Promise<{ tmdbId: number; imdbId?: string }> {
+  const raw = String(t.tmdbId);
+  if (/^\d+$/.test(raw)) return { tmdbId: Number(raw), imdbId: t.imdbId };
+  const imdb = t.imdbId || (raw.startsWith('tt') ? raw : undefined);
+  if (imdb) {
+    const found = await findTmdbByImdbId(imdb);
+    if (found) return { tmdbId: found.tmdbId, imdbId: imdb };
+  }
+  return { tmdbId: t.tmdbId as number, imdbId: imdb };
+}
+
+/** Flat list of the files in a `replaces` record. */
+const staleFilesOf = (r?: { localPath?: string; subtitlePaths?: string[] }): string[] | undefined => {
+  const all = [r?.localPath, ...(r?.subtitlePaths ?? [])].filter((p, i, a): p is string => !!p && a.indexOf(p) === i);
+  return all.length ? all : undefined;
+};
+
+/** The files a finished download owns, so a re-download can retire them. */
+function replacesFrom(prev?: DownloadItem): { localPath?: string; subtitlePaths?: string[] } | undefined {
+  if (!prev) return undefined;
+  const subs = [
+    ...(prev.subtitleTracks?.map(t => t.path) ?? []),
+    ...(prev.subtitleLocalPath ? [prev.subtitleLocalPath] : []),
+  ];
+  return { localPath: prev.localPath, subtitlePaths: subs };
+}
 
 export function DownloadModal({ targets, onClose }: DownloadModalProps) {
   const isBatch = targets.length > 1;
@@ -82,10 +142,17 @@ export function DownloadModal({ targets, onClose }: DownloadModalProps) {
   const [selectedResult, setSelectedResult] = useState<StreamResult | null>(null);
   const [selectedQuality, setSelectedQuality] = useState<QualityOption | null>(null);
   const [selectedLanguage, setSelectedLanguage] = useState<string | null>(null);
-  const [selectedSubtitle, setSelectedSubtitle] = useState<string | null>(null);
+  // Which subtitle tracks to save, by label so a batch can pick the same ones for every episode.
+  const [selectedSubtitles, setSelectedSubtitles] = useState<string[]>([]);
+  const subtitlesTouchedRef = useRef(false);
   const [showProviderDropdown, setShowProviderDropdown] = useState(false);
+
+  // Escape closes the provider list first, then the dialog (the dialog registers first, so the list sits above it)
+  useEscapeClose(true, onClose);
+  useEscapeClose(showProviderDropdown, () => setShowProviderDropdown(false));
   const [errorMsg, setErrorMsg] = useState('');
   const cancelledRef = useRef(false);
+  const runRef = useRef(0);
 
   const addDownload = useDownloadStore(s => s.addDownload);
   const updateDownload = useDownloadStore(s => s.updateDownload);
@@ -93,6 +160,13 @@ export function DownloadModal({ targets, onClose }: DownloadModalProps) {
   // ─── Parallel provider check ───────────────────────────────────────────────
   const checkProviders = useCallback(async () => {
     cancelledRef.current = false;
+    // Each run gets a number. In dev the effect that starts this runs twice, and an older run's
+    // servers kept appending to the same list as the newer run's: the same server listed twice.
+    // A run that is no longer the latest, or is cancelled, writes nothing.
+    const run = ++runRef.current;
+    const stale = () => cancelledRef.current || runRef.current !== run;
+    // Set once the list is final, so a slow server answering afterwards cannot change it.
+    let closed = false;
     setPhase('checking');
     setProviderResults([]);
     setSelectedResult(null);
@@ -104,7 +178,8 @@ export function DownloadModal({ targets, onClose }: DownloadModalProps) {
 
     setCheckingProviders(new Set(enabledProviders.map(p => p.id)));
 
-    const tmdbId = target.tmdbId;
+    const resolved = await resolveProviderIds(target);
+    const tmdbId = resolved.tmdbId;
     const type = target.media_type;
     const season = target.season || 1;
     const episode = target.episode || 1;
@@ -115,8 +190,8 @@ export function DownloadModal({ targets, onClose }: DownloadModalProps) {
     const promises = enabledProviders.map(async (provider) => {
       try {
         const embedUrl = type === 'tv'
-          ? buildEmbedUrl(provider.tvUrl, { tmdbId, imdbId: target.imdbId, season, episode })
-          : buildEmbedUrl(provider.movieUrl, { tmdbId, imdbId: target.imdbId });
+          ? buildEmbedUrl(provider.tvUrl, { tmdbId, imdbId: resolved.imdbId, season, episode })
+          : buildEmbedUrl(provider.movieUrl, { tmdbId, imdbId: resolved.imdbId });
 
         const result = await fetchProviderStream({
           providerId: provider.id,
@@ -125,10 +200,10 @@ export function DownloadModal({ targets, onClose }: DownloadModalProps) {
           season,
           episode,
           embedUrl,
-          imdbId: target.imdbId,
+          imdbId: resolved.imdbId,
         });
 
-        if (cancelledRef.current) return;
+        if (stale() || closed) return;
 
         if (result.success && result.streamUrls && result.streamUrls.length > 0) {
           const streamResult: StreamResult = {
@@ -142,29 +217,34 @@ export function DownloadModal({ targets, onClose }: DownloadModalProps) {
           };
 
           accumulated.push(streamResult);
-          setProviderResults(prev => {
-            const updated = [...prev, streamResult];
-            return updated;
-          });
+          // Progress for the "checking" screen only; the pick screen gets the final list below.
+          setProviderResults(prev => prev.some(r => r.providerId === streamResult.providerId) ? prev : [...prev, streamResult]);
         }
       } catch {
         // Silent — provider failed
       } finally {
-        setCheckingProviders(prev => {
-          const next = new Set(prev);
-          next.delete(provider.id);
-          return next;
-        });
+        if (!stale()) {
+          setCheckingProviders(prev => {
+            const next = new Set(prev);
+            next.delete(provider.id);
+            return next;
+          });
+        }
       }
     });
 
-    // Wait for all (with 15s timeout)
+    // Wait for EVERY server to answer before showing the list. It used to stop at 15 s and show
+    // whatever had arrived, while the slower servers kept running and added themselves to a list
+    // the user was already looking at ("2 found" turning into "5 found"). The checking screen is
+    // the right place to wait; the list should be complete the first time it appears. The long
+    // cap is only a safety net for a server that never answers.
     await Promise.race([
       Promise.allSettled(promises),
-      new Promise(resolve => setTimeout(resolve, 15000)),
+      new Promise(resolve => setTimeout(resolve, 45_000)),
     ]);
+    closed = true;
 
-    if (cancelledRef.current) return;
+    if (stale()) return;
 
     if (accumulated.length === 0) {
       setPhase('error');
@@ -172,8 +252,12 @@ export function DownloadModal({ targets, onClose }: DownloadModalProps) {
       return;
     }
 
-    // Sort by score descending → best provider = highest score
-    accumulated.sort((a, b) => b.score - a.score);
+    // Fastest server first when it found a stream; otherwise best provider = highest score.
+    accumulated.sort((a, b) => {
+      const af = a.providerId === FASTEST_PROVIDER_ID ? 1 : 0;
+      const bf = b.providerId === FASTEST_PROVIDER_ID ? 1 : 0;
+      return bf - af || b.score - a.score;
+    });
     setProviderResults(accumulated);
 
     const best = accumulated[0];
@@ -223,6 +307,25 @@ export function DownloadModal({ targets, onClose }: DownloadModalProps) {
   }, [selectedResult, selectedLanguage]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const subtitleOptions = selectedResult?.subtitles?.filter(s => s.url || s.file) || [];
+  const subtitleLabel = (sub: { label?: string; lang?: string }, i: number) => sub.label || sub.lang || `Sub ${i + 1}`;
+
+  // Start with English ticked, until the user has touched the list themselves.
+  useEffect(() => {
+    if (subtitlesTouchedRef.current || subtitleOptions.length === 0) return;
+    const en = subtitleOptions.findIndex(s => /^en/i.test(s.lang || '') || /english/i.test(s.label || ''));
+    if (en >= 0) setSelectedSubtitles([subtitleLabel(subtitleOptions[en], en)]);
+  }, [selectedResult]);
+
+  const toggleSubtitle = (label: string) => {
+    subtitlesTouchedRef.current = true;
+    setSelectedSubtitles(prev => prev.includes(label) ? prev.filter(l => l !== label) : [...prev, label]);
+  };
+
+  /** The chosen tracks as download requests, picked out of whatever list `from` is. */
+  const pickSubtitles = (from: Array<{ label?: string; lang?: string; url?: string; file?: string }> | undefined) =>
+    (from ?? [])
+      .map((sub, i) => ({ url: sub.url || sub.file || '', label: subtitleLabel(sub, i), lang: sub.lang || '' }))
+      .filter(r => r.url && selectedSubtitles.includes(r.label));
 
   // ─── Change provider inline ────────────────────────────────────────────────
   const handleProviderChange = (result: StreamResult) => {
@@ -238,8 +341,9 @@ export function DownloadModal({ targets, onClose }: DownloadModalProps) {
     streamUrl: string,
     quality: string,
     language: string | null,
-    subtitleUrl: string | null,
+    subtitles: Array<{ url: string; label: string; lang: string }>,
     providerName: string,
+    replaces?: { localPath?: string; subtitlePaths?: string[] },
   ) => {
     const key = buildDownloadKey({
       tmdbId: tgt.tmdbId,
@@ -252,6 +356,10 @@ export function DownloadModal({ targets, onClose }: DownloadModalProps) {
       ? `_S${tgt.season}E${tgt.episode}`
       : '';
     const filename = `${tgt.title}${episodeSuffix}_${quality}`.replace(/[^a-zA-Z0-9_\-]/g, '_');
+
+    // What this download replaces. For a batch it was captured before the episodes were queued
+    // (queueing overwrites the row); otherwise read it from the store here.
+    if (!replaces) replaces = replacesFrom(useDownloadStore.getState().downloads.find(d => d.key === key));
 
     // Register in store first
     const downloadItem: Omit<DownloadItem, 'addedAt'> = {
@@ -266,10 +374,11 @@ export function DownloadModal({ targets, onClose }: DownloadModalProps) {
       streamUrl,
       quality,
       language: language || undefined,
-      subtitleUrl: subtitleUrl || undefined,
+      subtitleUrl: subtitles[0]?.url || undefined,
       status: 'queued',
       progress: 0,
       providerId: providerName,
+      staleFiles: staleFilesOf(replaces),
     };
     addDownload(downloadItem);
 
@@ -283,6 +392,10 @@ export function DownloadModal({ targets, onClose }: DownloadModalProps) {
             status: data.status,
             progress: data.progress,
             localPath: data.localPath,
+        ...(data.subtitlePath ? { subtitleLocalPath: data.subtitlePath } : {}),
+        ...(Array.isArray(data.subtitleTracks) && data.subtitleTracks.length ? { subtitleTracks: data.subtitleTracks } : {}),
+        waitingForNetwork: !!data.waitingForNetwork,
+        finalizing: !!data.finalizing,
             speed: data.speed,
             downloadedBytes: data.downloadedBytes,
             totalBytes: data.totalBytes,
@@ -299,7 +412,8 @@ export function DownloadModal({ targets, onClose }: DownloadModalProps) {
           key,
           title: tgt.title,
           streamUrl,
-          subtitleUrl: subtitleUrl || undefined,
+          subtitles,
+          replaces,
           filename,
           providerName,
         });
@@ -319,47 +433,91 @@ export function DownloadModal({ targets, onClose }: DownloadModalProps) {
     const providerName = selectedResult.providerName;
 
     if (isBatch) {
-      // Batch: close modal and queue in background
+      // Batch: close modal and queue in background.
+      // NOTE: this loop must NOT consult cancelledRef. That ref flips to true when the modal
+      // unmounts (to stop a provider check mid-flight), and the modal unmounts right here, so
+      // the loop used to start episode 1 and then break before episode 2. Once the user has
+      // pressed Download the batch belongs to the Downloads page, which owns cancelling it.
+      const wantedQuality = selectedQuality.label;
+
+      // Put EVERY episode in the list now, as queued. They still download one at a time, but
+      // until this they did not exist anywhere until their own turn came, so the Downloads page
+      // showed only the one in flight and the rest of the season was invisible.
+      const keyOf = (t: DownloadTarget) => buildDownloadKey({
+        tmdbId: t.tmdbId, mediaType: t.media_type, season: t.season, episode: t.episode,
+      });
+      const replacedBy = new Map<string, ReturnType<typeof replacesFrom>>();
+      for (const t of targets) {
+        replacedBy.set(keyOf(t), replacesFrom(useDownloadStore.getState().downloads.find(d => d.key === keyOf(t))));
+      }
+      for (const t of targets) {
+        addDownload({
+          key: keyOf(t),
+          tmdbId: t.tmdbId,
+          title: t.title,
+          poster_path: t.poster_path,
+          media_type: t.media_type,
+          season: t.season,
+          episode: t.episode,
+          episodeName: t.episodeName,
+          streamUrl: '',
+          quality: wantedQuality,
+          language: selectedLanguage || undefined,
+          status: 'queued',
+          progress: 0,
+          providerId: providerName,
+          staleFiles: staleFilesOf(replacedBy.get(keyOf(t))),
+        });
+      }
       onClose();
       (async () => {
         for (let i = 0; i < targets.length; i++) {
-          if (cancelledRef.current) break;
           const tgt = targets[i];
+          const tgtKey = keyOf(tgt);
+          // The user may have cancelled or removed this queued episode while an earlier one ran.
+          if (!useDownloadStore.getState().downloads.some(d => d.key === tgtKey)) continue;
           try {
             const enabledProviders = DEFAULT_PROVIDERS.filter(p => p.enabled);
             const provider = enabledProviders.find(p => p.id === selectedResult.providerId) || enabledProviders[0];
+            const ids = await resolveProviderIds(tgt);
             const embedUrl = tgt.media_type === 'tv'
-              ? buildEmbedUrl(provider.tvUrl, { tmdbId: tgt.tmdbId, season: tgt.season, episode: tgt.episode })
-              : buildEmbedUrl(provider.movieUrl, { tmdbId: tgt.tmdbId });
+              ? buildEmbedUrl(provider.tvUrl, { tmdbId: ids.tmdbId, imdbId: ids.imdbId, season: tgt.season, episode: tgt.episode })
+              : buildEmbedUrl(provider.movieUrl, { tmdbId: ids.tmdbId, imdbId: ids.imdbId });
 
             const res = await fetchProviderStream({
               providerId: provider.id,
-              tmdbId: tgt.tmdbId,
+              tmdbId: ids.tmdbId,
               type: tgt.media_type,
               season: tgt.season,
               episode: tgt.episode,
               embedUrl,
-              imdbId: tgt.imdbId,
+              imdbId: ids.imdbId,
             });
 
             if (res.success && res.streamUrls && res.streamUrls.length > 0) {
-              const url = res.streamUrls[0];
-              const q = detectQuality(url, 0);
-              const sub = res.subtitles?.[0]?.url || res.subtitles?.[0]?.file || null;
-              await startDownload(tgt, url, q, selectedLanguage, sub, providerName);
+              // Prefer the quality the user chose; fall back to the first stream offered.
+              const url =
+                res.streamUrls.find((u: string, idx: number) => detectQuality(u, idx) === wantedQuality) ||
+                res.streamUrls[0];
+              const q = detectQuality(url, res.streamUrls.indexOf(url));
+              await startDownload(tgt, url, q, selectedLanguage, pickSubtitles(res.subtitles), providerName, replacedBy.get(tgtKey));
+            } else {
+              console.warn(`[Batch] No source for S${tgt.season}E${tgt.episode} — skipped`);
+              updateDownload(tgtKey, { status: 'error', error: 'No source found for this episode' });
             }
-          } catch {
-            // Skip failed episode
+          } catch (err) {
+            // One bad episode must not stop the rest of the season; it is marked, not left queued.
+            console.warn(`[Batch] S${tgt.season}E${tgt.episode} failed:`, err);
+            updateDownload(tgtKey, { status: 'error', error: 'Could not start this episode' });
           }
         }
       })();
     } else {
       // Single download — start and close immediately
-      const sub = selectedSubtitle || subtitleOptions[0]?.url || subtitleOptions[0]?.file || null;
-      startDownload(target, selectedQuality.url, selectedQuality.label, selectedLanguage, sub, providerName);
+      startDownload(target, selectedQuality.url, selectedQuality.label, selectedLanguage, pickSubtitles(selectedResult.subtitles), providerName);
       onClose();
     }
-  }, [selectedResult, selectedQuality, targets, isBatch, target, selectedLanguage, selectedSubtitle, subtitleOptions, startDownload, onClose]);
+  }, [selectedResult, selectedQuality, targets, isBatch, target, selectedLanguage, selectedSubtitles, subtitleOptions, startDownload, onClose, addDownload, updateDownload]);
 
   return (
     <motion.div
@@ -451,6 +609,7 @@ export function DownloadModal({ targets, onClose }: DownloadModalProps) {
                     <span style={{ fontSize: '0.82rem', color: found ? 'var(--text)' : 'var(--muted)', fontWeight: found ? 600 : 400 }}>
                       {provider.name}
                     </span>
+                    {provider.id === FASTEST_PROVIDER_ID && <FastestTag />}
                     {found && (
                       <span style={{
                         marginLeft: 'auto', fontSize: '0.7rem', color: '#22c55e',
@@ -517,6 +676,7 @@ export function DownloadModal({ targets, onClose }: DownloadModalProps) {
                   <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                     <CheckCircle size={14} style={{ color: '#22c55e' }} />
                     <span>{selectedResult.providerName}</span>
+                    {selectedResult.providerId === FASTEST_PROVIDER_ID && <FastestTag />}
                     <span style={{
                       fontSize: '0.7rem', color: 'var(--muted)',
                       background: 'rgba(255,255,255,0.07)', padding: '2px 7px', borderRadius: 6, fontWeight: 400,
@@ -579,6 +739,7 @@ export function DownloadModal({ targets, onClose }: DownloadModalProps) {
                               : <div style={{ width: 13, height: 13, borderRadius: '50%', background: 'var(--line)' }} />
                             }
                             <span>{r.providerName}</span>
+                            {r.providerId === FASTEST_PROVIDER_ID && <FastestTag />}
                           </div>
                           <span style={{ fontSize: '0.7rem', color: 'var(--muted)' }}>
                             {r.streamUrls.length}Q
@@ -671,28 +832,36 @@ export function DownloadModal({ targets, onClose }: DownloadModalProps) {
               </div>
             </div>
 
-            {/* Subtitle selection */}
+            {/* Subtitle selection: any number of tracks; all of them are saved for offline */}
             {subtitleOptions.length > 0 && (
               <div style={{ marginBottom: 20 }}>
-                <div style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--muted)', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                  Subtitle (optional)
+                <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', marginBottom: 8 }}>
+                  <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                    Subtitles (optional)
+                  </span>
+                  <span style={{ fontSize: '0.72rem', color: selectedSubtitles.length ? 'var(--accent)' : 'var(--muted)' }}>
+                    {selectedSubtitles.length ? `${selectedSubtitles.length} selected` : 'Pick any number'}
+                  </span>
                 </div>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                  {subtitleOptions.slice(0, 6).map((sub, i) => {
-                    const url = sub.url || sub.file || '';
-                    const label = sub.label || sub.lang || `Sub ${i + 1}`;
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, maxHeight: 112, overflowY: 'auto', paddingRight: 2 }}>
+                  {subtitleOptions.map((sub, i) => {
+                    const label = subtitleLabel(sub, i);
+                    const on = selectedSubtitles.includes(label);
                     return (
                       <button
-                        key={url}
-                        onClick={() => setSelectedSubtitle(selectedSubtitle === url ? null : url)}
+                        key={`${label}-${i}`}
+                        onClick={() => toggleSubtitle(label)}
+                        aria-pressed={on}
                         style={{
+                          display: 'inline-flex', alignItems: 'center', gap: 5,
                           padding: '4px 10px', borderRadius: 8,
-                          background: selectedSubtitle === url ? 'var(--accent-soft)' : 'rgba(255,255,255,0.05)',
-                          border: `1px solid ${selectedSubtitle === url ? 'rgba(139,92,247,0.4)' : 'var(--line)'}`,
-                          color: selectedSubtitle === url ? 'var(--accent)' : 'var(--muted)',
+                          background: on ? 'var(--accent-soft)' : 'rgba(255,255,255,0.05)',
+                          border: `1px solid ${on ? 'rgba(139,92,247,0.4)' : 'var(--line)'}`,
+                          color: on ? 'var(--accent)' : 'var(--muted)',
                           cursor: 'pointer', fontSize: '0.75rem',
                         }}
                       >
+                        {on && <CheckCircle size={11} />}
                         {label}
                       </button>
                     );
