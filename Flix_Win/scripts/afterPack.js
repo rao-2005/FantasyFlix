@@ -1,8 +1,81 @@
 const { execFileSync } = require('child_process');
+const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
+// electron-builder's Arch enum -> the names ffmpeg-static uses.
+const ARCH_NAMES = { 0: 'ia32', 1: 'x64', 2: 'arm', 3: 'arm64' };
+
 /**
- * afterPack hook for electron-builder. macOS only — Windows needs neither step.
+ * Put the ffmpeg binary for the TARGET platform and architecture into the packaged app.
+ *
+ * ffmpeg-static downloads the binary for the machine that ran `pnpm install`. Building for a
+ * different target (Windows or Linux from a Mac, or the Intel Mac build from an Apple Silicon Mac)
+ * therefore shipped the wrong program: a Mac arm64 executable inside a Windows app, which cannot
+ * run there. Every download finishes by remuxing with ffmpeg, so downloads failed on those builds.
+ *
+ * The package's own installer already knows how to fetch any platform's binary when told which
+ * with npm_config_platform / npm_config_arch, so it is reused rather than reimplemented. It
+ * writes into the package folder, so the host's own binary is backed up and restored.
+ * Runs BEFORE signing: replacing a file inside a signed bundle would break the signature.
+ */
+function installTargetFfmpeg(context) {
+  const platform = context.electronPlatformName;           // darwin | win32 | linux
+  const arch = ARCH_NAMES[context.arch];
+  if (!arch) throw new Error(`afterPack: unknown architecture ${context.arch}`);
+
+  const pkgDir = path.join(context.packager.projectDir, 'node_modules', 'ffmpeg-static');
+  const exe = platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
+
+  const resources = platform === 'darwin'
+    ? path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`, 'Contents', 'Resources')
+    : path.join(context.appOutDir, 'resources');
+  const dest = path.join(resources, 'app.asar.unpacked', 'node_modules', 'ffmpeg-static', exe);
+  if (!fs.existsSync(path.dirname(dest))) {
+    throw new Error(`afterPack: ffmpeg-static is not unpacked at ${path.dirname(dest)}`);
+  }
+
+  const hostBinary = path.join(pkgDir, process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
+  const hostMatches = platform === process.platform && arch === os.arch();
+
+  if (hostMatches) {
+    console.log(`  • afterPack: ffmpeg for ${platform}-${arch} is this machine's own, keeping it`);
+    return;
+  }
+
+  console.log(`  • afterPack: fetching ffmpeg for ${platform}-${arch}`);
+  const targetFile = path.join(pkgDir, exe);
+  const backup = fs.existsSync(targetFile) ? fs.readFileSync(targetFile) : null;
+  const mode = backup ? fs.statSync(targetFile).mode : null;
+  try {
+    if (fs.existsSync(targetFile)) fs.unlinkSync(targetFile);
+    execFileSync(process.execPath, ['install.js'], {
+      cwd: pkgDir,
+      stdio: 'inherit',
+      env: { ...process.env, npm_config_platform: platform, npm_config_arch: arch },
+    });
+    if (!fs.existsSync(targetFile)) throw new Error('installer produced no binary');
+    fs.copyFileSync(targetFile, dest);
+    fs.chmodSync(dest, 0o755);
+  } finally {
+    // Put this machine's own binary back so the dev environment is untouched.
+    if (backup) { fs.writeFileSync(targetFile, backup); fs.chmodSync(targetFile, mode); }
+    else if (fs.existsSync(targetFile) && targetFile !== hostBinary) fs.unlinkSync(targetFile);
+  }
+
+  // Trust the file, not the process: read what actually landed in the package.
+  const head = fs.readFileSync(dest).subarray(0, 4);
+  const magic = head.toString('hex');
+  const kind = magic.startsWith('4d5a') ? 'win32'
+    : magic === '7f454c46' ? 'linux'
+    : ['cffaedfe', 'cafebabe'].includes(magic) ? 'darwin' : 'unknown';
+  if (kind !== platform) throw new Error(`afterPack: ffmpeg for ${platform} is a ${kind} binary (${magic})`);
+  console.log(`  • afterPack: ffmpeg for ${platform}-${arch} installed (${(fs.statSync(dest).size / 1048576).toFixed(0)} MB, ${kind})`);
+}
+
+/**
+ * afterPack hook for electron-builder. The ffmpeg step runs for every platform; quarantine
+ * clearing and signing below are macOS only.
  *
  * Two jobs:
  *
@@ -26,6 +99,9 @@ const path = require('path');
  * is ever configured, its proper signature simply replaces this one.
  */
 exports.default = async function afterPack(context) {
+  // Every platform: the right ffmpeg, before anything is signed.
+  installTargetFfmpeg(context);
+
   if (context.electronPlatformName !== 'darwin') return;
 
   const appName = context.packager.appInfo.productFilename;

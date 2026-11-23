@@ -1,0 +1,53 @@
+FantasyFlix for Mac - READ ME FIRST
+====================================
+
+The first time you open FantasyFlix, macOS may refuse and show a message such as
+"FantasyFlix cannot be opened" or "Apple could not verify FantasyFlix is free of
+malware". This is expected: the app is not signed with a paid Apple Developer ID yet.
+It is safe to continue, and you only do this once.
+
+
+INSTALL
+-------
+1. Drag FantasyFlix onto the Applications folder in this window.
+2. Eject this disk image (right-click it in Finder, then Eject).
+
+
+FIRST OPEN
+----------
+macOS Sequoia (15) and later:
+
+  1. Open FantasyFlix from your Applications folder.
+     macOS shows the warning. Click "Done". Do NOT click "Move to Trash".
+  2. Open  System Settings  >  Privacy & Security.
+  3. Scroll all the way to the bottom. Under "Security" you will see:
+         "FantasyFlix" was blocked to protect your Mac.
+  4. Click  Open Anyway.  Enter your password or use Touch ID.
+  5. Click  Open  in the last confirmation.
+
+macOS Sonoma (14) and earlier:
+
+  1. In Applications, right-click (or Control-click) FantasyFlix and choose Open.
+  2. Click Open in the dialog.
+
+After this, FantasyFlix opens normally like any other app.
+
+
+IF IT SAYS THE APP IS "DAMAGED AND CAN'T BE OPENED"
+---------------------------------------------------
+This is the same protection, triggered because the app was downloaded. Open Terminal
+(Applications > Utilities > Terminal), paste this line, press Return, then open the app again:
+
+    xattr -cr /Applications/FantasyFlix.app
+
+
+WHY THIS HAPPENS
+----------------
+macOS checks every downloaded app against Apple's registry of signed developers. FantasyFlix is
+not in it yet, so macOS asks you to confirm once. Nothing is wrong with the file.
+
+
+TROUBLE?
+--------
+If something still does not work, the full guide for Mac, Windows and Linux is here:
+https://github.com/rao-2005/FantasyFlix-Releases
