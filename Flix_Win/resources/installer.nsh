@@ -1,6 +1,7 @@
 !include MUI2.nsh
 !include nsDialogs.nsh
 !include LogicLib.nsh
+!include FileFunc.nsh
 
 !ifndef BUILD_UNINSTALLER
   Var DesktopShortcutCheckbox
@@ -66,6 +67,14 @@
       ${If} ${FileExists} "$newDesktopLink"
         CreateShortCut "$newDesktopLink" "$appExe" "" "$appExe" 0 "" "" "${APP_DESCRIPTION}"
         System::Call 'Shell32::SHChangeNotify(i 0x8000000, i 0, i 0, i 0)'
+      ${EndIf}
+      ; "Quit & Update" passes --force-run. The assisted (non one-click) installer has no
+      ; finish page in silent mode, so it never relaunches the app on its own.
+      ${GetParameters} $R0
+      ClearErrors
+      ${GetOptions} $R0 "--force-run" $R1
+      ${IfNot} ${Errors}
+        Exec '"$appExe"'
       ${EndIf}
     ${EndIf}
   !macroend

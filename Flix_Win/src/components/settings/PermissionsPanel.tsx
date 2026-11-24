@@ -15,7 +15,7 @@ import { Mic, Camera, Wifi, ExternalLink, Loader2, ShieldCheck, MapPin } from 'l
 
 type Kind = 'microphone' | 'camera' | 'localNetwork';
 type State = 'granted' | 'denied' | 'not-determined' | 'restricted' | 'unknown';
-interface Status { platform: string; isPackaged?: boolean; microphone: State; camera: State; localNetwork: State }
+interface Status { platform: string; isPackaged?: boolean; isDev?: boolean; microphone: State; camera: State; localNetwork: State }
 
 const api = () => (window as any).electronAPI?.permissions;
 
@@ -100,7 +100,8 @@ export function PermissionsPanel() {
 
   if (!status) return null;
   const isMac = status.platform === 'darwin';
-  const rows = ROWS.filter(r => r.kind !== 'localNetwork' || isMac);
+  // Microphone/camera exist only for voice/video watch-party chat, which is dev-build only.
+  const rows = ROWS.filter(r => (r.kind !== 'localNetwork' || isMac) && (r.kind !== 'microphone' && r.kind !== 'camera' || status.isDev));
   // A dev build is not FantasyFlix.app as far as macOS is concerned: it borrows the permissions of
   // whatever started it. Ask / Revoke would act on Electron's own entry, not the one in force.
   const devBorrowed = isMac && status.isPackaged === false;

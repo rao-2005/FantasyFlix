@@ -80,7 +80,22 @@ const indexHtml = join(process.env.DIST, 'index.html')
 // The macOS update helper relaunches the app right after swapping the bundle, so
 // a user clicking the dock icon during that window would otherwise start a second
 // instance racing the first over the same userData directory.
-const gotSingleInstanceLock = app.requestSingleInstanceLock()
+function acquireSingleInstanceLock(): boolean {
+  let got = app.requestSingleInstanceLock()
+  // Relaunched by "Quit & Update": the old instance may still be shutting down and holding the
+  // lock. Wait for it (up to 10s) instead of exiting, or the app never comes back.
+  if (!got && process.env.FF_UPDATE_RELAUNCH === '1') {
+    const sleeper = new Int32Array(new SharedArrayBuffer(4))
+    for (let i = 0; i < 40 && !got; i++) {
+      Atomics.wait(sleeper, 0, 0, 250)
+      got = app.requestSingleInstanceLock()
+    }
+  }
+  delete process.env.FF_UPDATE_RELAUNCH
+  return got
+}
+
+const gotSingleInstanceLock = acquireSingleInstanceLock()
 
 if (!gotSingleInstanceLock) {
   log.warn('[Main] Another instance is already running — quitting this one')

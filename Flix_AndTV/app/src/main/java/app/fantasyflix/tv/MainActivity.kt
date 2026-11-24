@@ -205,8 +205,10 @@ class MainActivity : AppCompatActivity() {
 
         webView.webChromeClient = object : WebChromeClient() {
             // Watch-party WebRTC: grant mic/camera to the web layer after the OS
-            // runtime permission is held.
+            // runtime permission is held. Voice/video chat is dev-build only — the web layer
+            // never calls getUserMedia for it in a release build, but deny outright anyway.
             override fun onPermissionRequest(request: PermissionRequest) {
+                if (!BuildConfig.DEBUG) { request.deny(); return }
                 runOnUiThread {
                     val needed = mutableListOf<String>()
                     for (res in request.resources) {

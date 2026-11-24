@@ -47,12 +47,8 @@ export function UpdatePrompt() {
   const status = state?.status ?? 'idle';
   const version = state?.latestVersion;
 
-  const promptKind: 'available' | 'install' | null =
-    status === 'ready'
-      ? 'install'
-      : status === 'available' && state?.installMode === 'auto'
-        ? 'available'
-        : null;
+  // Auto-mode updates download on their own (main process); only the restart is the user's call.
+  const promptKind: 'available' | 'install' | null = status === 'ready' ? 'install' : null;
 
   useEffect(() => {
     setInstallError(null);

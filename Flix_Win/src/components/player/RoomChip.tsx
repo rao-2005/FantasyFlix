@@ -72,7 +72,8 @@ export const RoomChip: React.FC<Props> = ({ open, onToggle, onClose, onCreate })
             {copied ? 'Copied' : 'Copy code'}
           </button>
 
-          {!inCall ? (
+          {/* Voice/video chat is dev-build only; production watch party is sync-only. */}
+          {import.meta.env.DEV && (!inCall ? (
             <div style={{ ...ROW, cursor: 'default', color: '#8D88A3' }}>
               {call.status === 'error' ? 'Chat unavailable' : 'Connecting chat…'}
             </div>
@@ -91,8 +92,8 @@ export const RoomChip: React.FC<Props> = ({ open, onToggle, onClose, onCreate })
                 {call.camOn ? 'Turn camera off' : 'Turn camera on'}
               </button>
             </>
-          )}
-          {call.error && <div style={{ padding: '4px 12px', fontSize: 12, color: '#fca5a5' }}>{call.error}</div>}
+          ))}
+          {import.meta.env.DEV && call.error && <div style={{ padding: '4px 12px', fontSize: 12, color: '#fca5a5' }}>{call.error}</div>}
 
           <div style={{ height: 1, background: 'rgba(243,241,250,0.14)', margin: '6px 4px' }} />
           <button className="player-dropdown-item" style={{ ...ROW, color: '#f87171' }} onClick={() => { onClose(); leaveRoom(); }}>

@@ -126,7 +126,7 @@ function buildInitialState(): UpdateState {
     progress: null,
     error: null,
     lastCheckedAt: persisted.lastCheckedAt,
-    autoCheck: persisted.autoCheck,
+    autoCheck: true,
     installMode: 'auto',
     manualReason: null,
     platform: process.platform,
@@ -454,6 +454,12 @@ export async function checkForUpdates(): Promise<UpdateState> {
     checkInFlight = false;
   }
 
+  // Updates are mandatory: download without asking, then prompt only for restart now/later.
+  // An undownloaded "Later" would leave users on builds with features since removed.
+  if (state.status === 'available' && state.installMode === 'auto') {
+    void downloadAvailableUpdate();
+  }
+
   return state;
 }
 
@@ -505,6 +511,8 @@ function installUpdate(relaunch: boolean): boolean {
       log.warn('[Updater] No downloaded installer available — cannot install');
       return false;
     }
+    // Inherited by the installer/AppImage and so by the relaunched app (see main.ts lock wait).
+    if (relaunch) process.env.FF_UPDATE_RELAUNCH = '1';
     // (isSilent, isForceRunAfter)
     euUpdater.quitAndInstall(true, relaunch);
     return true;
@@ -578,12 +586,8 @@ export function setupUpdaterIPC(): void {
       return { ok: false, error: 'No update is ready to install' };
     }
     try {
-      // macOS: relaunch=false, so the swap helper runs without triggering the privacy
-      // permission dialog for a freshly-swapped unsigned bundle.
-      // Windows/Linux: relaunch=true, so the NEW version comes straight back up. Without
-      // it the user has to find the app again themselves, and a stale shortcut or a
-      // portable copy would quietly reopen the old version.
-      const started = installUpdate(process.platform !== 'darwin');
+      // Relaunch on every platform so the new version comes straight back up.
+      const started = installUpdate(true);
       return started ? { ok: true } : { ok: false, error: 'Could not start the installer' };
     } catch (err: any) {
       const message = err?.message ?? String(err);
@@ -605,13 +609,8 @@ export function setupUpdaterIPC(): void {
     return getState();
   });
 
-  ipcMain.handle('update:setAutoCheck', (_event, enabled: boolean) => {
-    persisted.autoCheck = Boolean(enabled);
-    savePersisted();
-    patch({ autoCheck: persisted.autoCheck });
-    scheduleChecks();
-    return getState();
-  });
+  // Automatic checks can no longer be switched off; kept so older renderers don't throw.
+  ipcMain.handle('update:setAutoCheck', () => getState());
 
   scheduleChecks();
 
@@ -631,7 +630,7 @@ function scheduleChecks(): void {
     checkTimer = null;
   }
 
-  if (!isSupported() || !persisted.autoCheck) return;
+  if (!isSupported()) return;
 
   firstCheckTimer = setTimeout(() => {
     void checkForUpdates();

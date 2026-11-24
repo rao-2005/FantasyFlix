@@ -22,14 +22,19 @@ import { execFile } from 'child_process';
 import dgram from 'dgram';
 import net from 'net';
 import log from './logger';
+import { isDev } from '../devUserData';
 
 export type PermissionKind = 'microphone' | 'camera' | 'localNetwork';
 export type PermissionState = 'granted' | 'denied' | 'not-determined' | 'restricted' | 'unknown';
 
 // ─── Lockdown ────────────────────────────────────────────────────────────────
 
-/** Permissions the app's own window may ask for. Everything else is refused for everyone. */
-const APP_MAY_ASK = new Set(['media', 'audioCapture', 'videoCapture']);
+/**
+ * Permissions the app's own window may ask for. Everything else is refused for everyone.
+ * Voice/video watch-party calls are dev-build only, so media access is only ever granted in
+ * a dev run; a packaged (production) build never prompts for the microphone or camera.
+ */
+const APP_MAY_ASK = isDev ? new Set(['media', 'audioCapture', 'videoCapture']) : new Set<string>();
 
 /**
  * Permissions that can never produce a prompt or touch the user's hardware or data, and that
@@ -113,6 +118,8 @@ export function getStatus() {
     // In a dev build the OS attributes access to whatever launched it (usually Terminal), so the
     // states below describe that, not FantasyFlix.app. The panel says so.
     isPackaged: app.isPackaged,
+    // Voice/video chat (the only use of mic/camera) is dev-build only.
+    isDev,
     microphone: mediaStatus('microphone'),
     camera: mediaStatus('camera'),
     // No platform lets an app read this. macOS shows it only in System Settings.
@@ -167,6 +174,9 @@ async function openSettings(kind: PermissionKind): Promise<{ ok: boolean; reason
 }
 
 async function request(kind: PermissionKind): Promise<{ ok: boolean; state: PermissionState; reason?: string }> {
+  if ((kind === 'microphone' || kind === 'camera') && !isDev) {
+    return { ok: false, state: mediaStatus(kind), reason: 'Voice/video chat is only available in a dev build.' };
+  }
   if (kind === 'localNetwork') {
     if (process.platform !== 'darwin') return { ok: true, state: 'unknown', reason: 'Nothing to grant on this system.' };
     pokeLocalNetwork();

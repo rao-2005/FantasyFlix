@@ -1,7 +1,7 @@
 {
   "name": "flix-win",
   "private": true,
-  "version": "1.0.50",
+  "version": "1.0.51",
   "description": "FantasyFlix Desktop",
   "homepage": "https://github.com/rao-2005/fantasyflix",
   "author": {
@@ -98,8 +98,6 @@
         "CFBundleName": "FantasyFlix",
         "CFBundleDisplayName": "FantasyFlix",
         "NSHumanReadableCopyright": "Copyright © 2026 Fantasy Group",
-        "NSMicrophoneUsageDescription": "FantasyFlix uses the microphone for voice chat in watch parties.",
-        "NSCameraUsageDescription": "FantasyFlix uses the camera for video chat in watch parties.",
         "NSLocalNetworkUsageDescription": "FantasyFlix finds your other devices on your Wi-Fi so they can hand off what you are watching without going through the internet."
       },
       "target": [

@@ -70,9 +70,12 @@ export function CallPanel() {
   useEffect(() => () => { useCallStore.getState().leave(); }, []);
 
   if (!roomId) return null;
+  // Voice/video chat is dev-build only; production keeps only the data-only mesh join above
+  // (needed for instant play/pause/seek sync via controlBus) with no call UI, mic or camera.
+  if (!import.meta.env.DEV) return null;
 
   const inCall = call.status === 'connected';
-  
+
   return (
     <div
       onClick={e => e.stopPropagation()}
