@@ -487,7 +487,9 @@ export function HomePage() {
                         boxShadow: '0 0 8px var(--accent-glow)',
                         borderRadius: 3,
                         animation: prefersReduced ? 'none' : 'heroProgressFill 6s linear forwards',
-                        width: prefersReduced ? '100%' : undefined,
+                        width: '100%',
+                        transformOrigin: 'left center',
+                        willChange: 'transform',
                         animationPlayState: isHeroHovered ? 'paused' : 'running',
                       }}
                     />

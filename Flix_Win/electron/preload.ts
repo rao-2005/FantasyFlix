@@ -12,6 +12,11 @@ import { ipcRenderer } from 'electron'
   },
 }
 
+// GPU status for the renderer (decides whether to drop backdrop blur on software rendering).
+;(window as any).gpuAPI = {
+  getStatus: () => ipcRenderer.invoke('gpu:status'),
+}
+
 const updatesAPI = {
   /** Current updater state */
   getState: () => ipcRenderer.invoke('update:getState'),

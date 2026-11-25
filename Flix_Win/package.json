@@ -81,6 +81,7 @@
     },
     "nsis": {
       "oneClick": false,
+      "perMachine": true,
       "allowToChangeInstallationDirectory": true,
       "deleteAppDataOnUninstall": true,
       "artifactName": "FantasyFlix-Setup-${version}.exe",

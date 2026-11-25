@@ -10,6 +10,8 @@ import { createServer, IncomingMessage, ServerResponse } from 'http'
 // Ensure application name is consistently FantasyFlix across all platforms & menus
 app.name = 'FantasyFlix'
 app.setName('FantasyFlix')
+// Stable Windows taskbar identity (grouping, pinned icon) — matches build.appId.
+if (process.platform === 'win32') app.setAppUserModelId('com.flix.win')
 
 import log from './ipc/logger'
 import { ElectronBlocker } from '@ghostery/adblocker-electron'
@@ -23,8 +25,15 @@ import { installPermissionLockdown, configurePermissionPolicy, setupPermissionsI
 // ─── GPU / Video Performance (critical for smooth playback on Windows) ───────
 // These must be set before app 'ready' fires.
 app.commandLine.appendSwitch('enable-gpu-rasterization')
-app.commandLine.appendSwitch('enable-zero-copy')
-app.commandLine.appendSwitch('enable-hardware-overlays', 'single-fullscreen,single-on-top,underlay')
+if (process.platform !== 'win32') {
+  // On Windows these are already Chromium's behaviour (D3D11 shared textures, DirectComposition),
+  // and forcing them on a flaky virtual GPU driver is a crash risk, so they stay off there.
+  app.commandLine.appendSwitch('enable-zero-copy')
+  app.commandLine.appendSwitch('enable-hardware-overlays', 'single-fullscreen,single-on-top,underlay')
+}
+// NOTE: do NOT add disable-gpu-process-crash-limit. On a VM whose driver keeps crashing the GPU
+// process it makes the window sit blank forever; the default (fall back to software after 3
+// crashes) is what keeps the app usable.
 // Platform-specific hardware video decoding features
 if (process.platform === 'win32') {
   app.commandLine.appendSwitch('enable-features', [
@@ -46,6 +55,10 @@ if (process.platform === 'win32') {
     'UseSkiaRenderer',
     'PlatformHEVCDecoderSupport',
   ].join(','))
+}
+if (process.platform === 'win32') {
+  // Pin ANGLE to Direct3D 11 so Chromium never settles on a slower/software backend.
+  app.commandLine.appendSwitch('use-angle', 'd3d11')
 }
 app.commandLine.appendSwitch('ignore-gpu-blocklist')        // override blocklist
 app.commandLine.appendSwitch('enable-accelerated-video-decode')  // explicit hardware decode
@@ -109,9 +122,15 @@ if (!gotSingleInstanceLock) {
   })
 }
 
-const appIconPath = existsSync(join(APP_ROOT, 'build', 'icon.png'))
-  ? join(APP_ROOT, 'build', 'icon.png')
-  : join(APP_ROOT, 'public', 'icon.png');
+// Packaged builds only contain dist/ and dist-electron/ (see "files" in package.json), so
+// build/icon.png and public/icon.png do not exist inside app.asar. The old lookup therefore
+// resolved to a missing file and Windows showed a black taskbar icon. dist/icon.png is the
+// copy Vite makes from public/, and is always present when packaged.
+const appIconPath = [
+  join(process.env.DIST!, 'icon.png'),
+  join(APP_ROOT, 'build', 'icon.png'),
+  join(APP_ROOT, 'public', 'icon.png'),
+].find((p) => existsSync(p)) ?? join(APP_ROOT, 'build', 'icon.png');
 
 function createWindow() {
   if (!gotSingleInstanceLock) {
@@ -153,6 +172,16 @@ function createWindow() {
       // without cross-origin security errors (Error 153 / black player).
       webSecurity: false,
     },
+  })
+
+  // Ctrl/Cmd+Shift+G opens Chromium's own GPU report (chrome://gpu) for diagnosing lag.
+  win.webContents.on('before-input-event', (event, input) => {
+    if (input.type === 'keyDown' && input.shift && (input.control || input.meta) && input.key.toLowerCase() === 'g') {
+      event.preventDefault()
+      const gpuWin = new BrowserWindow({ width: 1000, height: 800, title: 'GPU' })
+      gpuWin.setMenuBarVisibility(false)
+      void gpuWin.loadURL('chrome://gpu')
+    }
   })
 
   // Show window immediately — don't wait for heavy JS to finish loading
@@ -324,8 +353,31 @@ ipcMain.on('continuity:set-active', (_event, data: { active: boolean, deviceId?:
 
 // ─── App lifecycle ────────────────────────────────────────────────────────
 
+// GPU diagnostics: the renderer reads this to drop CPU-expensive effects only when there is
+// genuinely no GPU compositing, and it is written to the log so a lagging machine can be checked.
+ipcMain.handle('gpu:status', async () => {
+  let info: any = null
+  try { info = await app.getGPUInfo('basic') } catch {}
+  return { features: app.getGPUFeatureStatus(), info }
+})
+
+// A crashing GPU process is the usual reason Chromium silently drops to software rendering.
+app.on('child-process-gone', (_e, details) => {
+  if (details.type === 'GPU') log.error(`[GPU] process gone: reason=${details.reason} exitCode=${details.exitCode}`)
+})
+
 app.whenReady().then(() => {
   log.info('[Main] app.whenReady fired')
+  setTimeout(async () => {
+    try {
+      const info: any = await app.getGPUInfo('basic')
+      const dev = info?.gpuDevice?.find((d: any) => d.active) ?? info?.gpuDevice?.[0]
+      log.info('[GPU] features:', JSON.stringify(app.getGPUFeatureStatus()))
+      log.info('[GPU] active device:', JSON.stringify(dev), 'renderer:', info?.auxAttributes?.glRenderer)
+    } catch (e) {
+      log.warn('[GPU] could not read GPU info:', e)
+    }
+  }, 4000)
 
   if (process.platform === 'darwin') {
     app.setAboutPanelOptions({

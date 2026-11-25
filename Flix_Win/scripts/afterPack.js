@@ -52,7 +52,9 @@ function installTargetFfmpeg(context) {
     execFileSync(process.execPath, ['install.js'], {
       cwd: pkgDir,
       stdio: 'inherit',
-      env: { ...process.env, npm_config_platform: platform, npm_config_arch: arch },
+      // ffmpeg-static ships no win32-arm64 binary. Windows 11 on ARM runs the x64 one under
+      // emulation, which is fine for a helper process (the app itself stays native arm64).
+      env: { ...process.env, npm_config_platform: platform, npm_config_arch: (platform === 'win32' && arch === 'arm64') ? 'x64' : arch },
     });
     if (!fs.existsSync(targetFile)) throw new Error('installer produced no binary');
     fs.copyFileSync(targetFile, dest);

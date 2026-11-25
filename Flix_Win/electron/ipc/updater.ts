@@ -235,6 +235,11 @@ async function getUpdater(): Promise<any> {
   const updater = mod?.autoUpdater ?? mod?.default?.autoUpdater;
   if (!updater) throw new Error('electron-updater did not export autoUpdater');
 
+  // Always point the updater at the release feed explicitly. electron-builder only writes
+  // resources/app-update.yml for installer targets, so a portable build has none and the
+  // check died with "ENOENT ... resources\\app-update.yml".
+  updater.setFeedURL({ provider: 'github', owner: OWNER, repo: REPO });
+
   updater.logger = log;
   updater.autoDownload = false;
   updater.autoInstallOnAppQuit = true; // "Later" + quit → next launch is the new version

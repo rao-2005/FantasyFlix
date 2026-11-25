@@ -622,6 +622,10 @@ export function SettingsPage() {
           </div>
         </Row>
 
+        <Row label="Graphics">
+          <GraphicsStatus />
+        </Row>
+
         <Row label="Update delivery behavior">
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <span style={{ fontSize: 13, color: 'var(--text)' }}>
@@ -951,5 +955,40 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
       <span style={{ fontSize: 13.5, color: 'var(--muted)', fontWeight: 500 }}>{label}</span>
       <div style={{ fontSize: 13.5, color: 'var(--text)', fontWeight: 500 }}>{children}</div>
     </div>
+  );
+}
+
+
+/** Shows whether Chromium is compositing on the GPU or falling back to the CPU. */
+function GraphicsStatus() {
+  const [text, setText] = useState('Checking…');
+  const [ok, setOk] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      let renderer = '';
+      try {
+        const gl = document.createElement('canvas').getContext('webgl') as WebGLRenderingContext | null;
+        const ext = gl?.getExtension('WEBGL_debug_renderer_info');
+        renderer = ext ? String(gl!.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : '';
+      } catch { /* no WebGL at all */ }
+      let compositing = 'unknown';
+      try {
+        const st = await (window as any).gpuAPI?.getStatus?.();
+        compositing = st?.features?.gpu_compositing ?? 'unknown';
+      } catch { /* ignore */ }
+      const software = /swiftshader|software|basic render|llvmpipe/i.test(renderer) || (compositing !== 'enabled' && compositing !== 'unknown');
+      if (!alive) return;
+      setOk(!software);
+      setText(`${software ? 'Software (CPU)' : 'GPU accelerated'} · ${renderer || 'no WebGL'} · compositing ${compositing}`);
+    })();
+    return () => { alive = false; };
+  }, []);
+
+  return (
+    <span style={{ fontSize: 12, color: ok === false ? '#fbbf24' : 'var(--muted)', textAlign: 'right', maxWidth: 420 }}>
+      {text}
+    </span>
   );
 }

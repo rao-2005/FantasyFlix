@@ -446,12 +446,8 @@ h3 {
 
 /* ─── Hero Carousel Animations (Pause & Resume with zero drift) ────────── */
 @keyframes heroProgressFill {
-  0% {
-    width: 0%;
-  }
-  100% {
-    width: 100%;
-  }
+  0% { transform: scaleX(0); }
+  100% { transform: scaleX(1); }
 }
 
 @keyframes heroKenBurnsZoom {
@@ -851,18 +847,31 @@ h3 {
   height: 246px;
   flex-shrink: 0;
   border-radius: 14px;
-  background: linear-gradient(110deg,
-    rgba(21, 18, 31, 0.6) 20%,
-    rgba(139, 92, 247, 0.12) 50%,
-    rgba(21, 18, 31, 0.6) 80%);
-  background-size: 200% 100%;
-  animation: skeleton-sweep 2.2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  background: rgba(21, 18, 31, 0.6);
   border: 1px solid var(--line);
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+/* The sweep is a separate layer moved with transform only, so it runs on the GPU
+   compositor and never repaints the tile (animating background-position does). */
+.skeleton-tile::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(110deg,
+    transparent 20%,
+    rgba(139, 92, 247, 0.12) 50%,
+    transparent 80%);
+  transform: translate3d(-100%, 0, 0);
+  will-change: transform;
+  animation: skeleton-sweep 2.2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
 }
 
 @keyframes skeleton-sweep {
-  0% { background-position: 200% 0; }
-  100% { background-position: -200% 0; }
+  0% { transform: translate3d(-100%, 0, 0); }
+  100% { transform: translate3d(100%, 0, 0); }
 }
 
 /* ─── Buttons: Single Primary Accent Rule ─────────────────────────────────── */
@@ -926,7 +935,7 @@ button {
   border: 1px solid var(--line);
   color: var(--muted);
   cursor: pointer;
-  transition: all 0.18s ease;
+  transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease, opacity 0.18s ease, transform 0.18s ease;
 }
 
 .btn-ghost:hover {
@@ -1210,7 +1219,7 @@ button {
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
-  transition: all 0.15s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: background-color 0.15s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.15s cubic-bezier(0.16, 1, 0.3, 1), color 0.15s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.15s cubic-bezier(0.16, 1, 0.3, 1), transform 0.15s cubic-bezier(0.16, 1, 0.3, 1);
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.3);
   user-select: none;
 }
@@ -1237,7 +1246,7 @@ button {
   border: 1px solid rgba(255, 255, 255, 0.12);
   color: rgba(255, 255, 255, 0.88);
   cursor: pointer;
-  transition: all 0.15s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: background-color 0.15s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.15s cubic-bezier(0.16, 1, 0.3, 1), color 0.15s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.15s cubic-bezier(0.16, 1, 0.3, 1), transform 0.15s cubic-bezier(0.16, 1, 0.3, 1);
   user-select: none;
 }
 
@@ -1266,7 +1275,7 @@ button {
   border: 1px solid rgba(255, 255, 255, 0.22);
   color: #fff;
   cursor: pointer;
-  transition: all 0.15s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: background-color 0.15s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.15s cubic-bezier(0.16, 1, 0.3, 1), color 0.15s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.15s cubic-bezier(0.16, 1, 0.3, 1), transform 0.15s cubic-bezier(0.16, 1, 0.3, 1);
   box-shadow: 0 2px 12px rgba(0, 0, 0, 0.4);
 }
 
@@ -1295,7 +1304,7 @@ button {
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
-  transition: all 0.15s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: background-color 0.15s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.15s cubic-bezier(0.16, 1, 0.3, 1), color 0.15s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.15s cubic-bezier(0.16, 1, 0.3, 1), transform 0.15s cubic-bezier(0.16, 1, 0.3, 1);
   box-shadow: 0 2px 10px rgba(139, 92, 246, 0.18);
   user-select: none;
 }
@@ -1335,7 +1344,7 @@ button {
   border: none;
   cursor: pointer;
   font-size: 13px;
-  transition: all 0.12s ease;
+  transition: background-color 0.12s ease, color 0.12s ease, opacity 0.12s ease;
   user-select: none;
 }
 
@@ -2479,3 +2488,26 @@ button {
 .tst-action:disabled { opacity: 0.6; cursor: default; }
 
 .tst button:focus-visible { outline: 2px solid var(--tst-accent); outline-offset: 2px; }
+
+
+/* ─── Software-render fallback ───────────────────────────────────────────────
+   main.tsx sets html[data-gpu="software"] only when Chromium reports it has NO
+   GPU compositing (VM without a graphics driver, blocked GPU, ...). Backdrop
+   blur is the single most expensive effect on the CPU rasterizer, so it is
+   dropped there. On any machine with a working GPU this block never applies and
+   every animation/blur stays exactly as designed. */
+html[data-gpu="software"] *,
+html[data-gpu="software"] *::before,
+html[data-gpu="software"] *::after {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* Large soft shadows and glows are CPU-expensive to rasterize too; keep a tight one instead. */
+html[data-gpu="software"] [style*="box-shadow"],
+html[data-gpu="software"] [style*="boxShadow"] {
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45) !important;
+}
+html[data-gpu="software"] [style*="blur("] {
+  filter: none !important;
+}
