@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import Hls from 'hls.js';
 import { gsap } from 'gsap';
 import { EASE, motionOn } from './playerMotion';
+import { isHlsStreamUrl } from '../../api/streamApi';
 import './scrubPreview.css';
 
 /**
@@ -35,8 +36,7 @@ const fmt = (secs: number): string => {
   return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
 };
 
-const isHlsUrl = (u: string) =>
-  u.includes('.m3u8') || u.includes('/playlist/') || u.includes('/pl/') || u.includes('/hls/') || u.includes('/tou/bp/');
+const isHlsUrl = isHlsStreamUrl;
 
 interface Props {
   /** The stream that is playing. */

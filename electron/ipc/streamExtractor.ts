@@ -5,6 +5,7 @@ import fs from 'fs';
 import log from './logger';
 import { extractVidukiStreamElectron } from './vidukiExtractor';
 import { extractFilmuStreamElectron } from './filmuExtractor';
+import { extractVidoraStreamElectron } from './vidoraExtractor';
 
 export interface ExtractParams {
   providerId?: string;
@@ -111,6 +112,17 @@ const activeStreamHosts = new Set<string>([
   'box.filmu.in',
   'wormhole.filmu.in',
   'api.movy.lol',
+  'vidora.ac',
+  'cdn.hls.lol',
+  'stream.hls.lol',
+  'shegu.hls.lol',
+  'pal.hls.lol',
+  'it.hls.lol',
+  'totallyacdn.cc',
+  'api.obj3.top',
+  'suzzy.obj1.top',
+  'route.transcode.cfd',
+  'prx-1566-ant-r.vmpx.online',
 ]);
 
 // Cookies captured from a sniffer session at the moment it captured a working stream, keyed by
@@ -155,6 +167,17 @@ const hostReferers = new Map<string, string>([
   ['img.animecurx.tech', 'https://embed.filmu.in/'],
   ['box.filmu.in', 'https://embed.filmu.in/'],
   ['wormhole.filmu.in', 'https://embed.filmu.in/'],
+  ['vidora.ac', 'https://vidora.ac/'],
+  ['cdn.hls.lol', 'https://vidora.ac/'],
+  ['stream.hls.lol', 'https://vidora.ac/'],
+  ['shegu.hls.lol', 'https://vidora.ac/'],
+  ['pal.hls.lol', 'https://vidora.ac/'],
+  ['it.hls.lol', 'https://vidora.ac/'],
+  ['totallyacdn.cc', 'https://vidora.ac/'],
+  ['api.obj3.top', 'https://vidora.ac/'],
+  ['suzzy.obj1.top', 'https://vidora.ac/'],
+  ['route.transcode.cfd', 'https://vidora.ac/'],
+  ['prx-1566-ant-r.vmpx.online', 'https://vidora.ac/'],
   ['vidrock.net', 'https://vidrock.net/'],
   ['streamembed.cc', 'https://vidrock.net/'],
   ['cdn.ngcorp.dad', 'https://vidrock.net/'],
@@ -1042,6 +1065,19 @@ export function headersForUrl(rawUrl: string, base: Record<string, any> = {}): R
       return withRef('https://embed.filmu.in/', 'https://embed.filmu.in');
     }
 
+    // 2e. Vidora CDNs and API
+    if (
+      host.includes('vidora.ac') ||
+      host.includes('hls.lol') ||
+      host.includes('totallyacdn.cc') ||
+      host.includes('obj3.top') ||
+      host.includes('obj1.top') ||
+      host.includes('transcode.cfd') ||
+      host.includes('vmpx.online')
+    ) {
+      return withRef('https://vidora.ac/', 'https://vidora.ac');
+    }
+
     // 3. VidLink CDNs (hakunaymatata - MUST NOT send Referer, otherwise 429 is returned)
     if (host.includes('hakunaymatata.com')) {
       const h = { ...base };
@@ -1246,6 +1282,12 @@ export function setupStreamExtractorIPC() {
         host.includes('bright67.online') ||
         host.includes('hakunaymatata.com') ||
         host.includes('strem.io') ||
+        host.includes('hls.lol') ||
+        host.includes('totallyacdn.cc') ||
+        host.includes('obj3.top') ||
+        host.includes('obj1.top') ||
+        host.includes('transcode.cfd') ||
+        host.includes('vmpx.online') ||
         activeStreamHosts.has(host) ||
         pathname.includes('/tou/bp/') ||
         pathname.includes('/pl/') ||
@@ -1280,8 +1322,18 @@ export function setupStreamExtractorIPC() {
         headers['access-control-allow-headers'] = ['*'];
         headers['access-control-expose-headers'] = ['Content-Range, Accept-Ranges, Content-Length'];
 
-        // Fix obfuscated segments (.html or image extensions disguised as video segments)
+        // Fix obfuscated segments (.html, .js, or image extensions disguised as video segments)
+        const existingCt = Object.entries(headers)
+          .find(([k]) => k.toLowerCase() === 'content-type')?.[1]?.[0] || '';
+        const isDisguisedVidoraSeg =
+          (host.includes('totallyacdn.cc') ||
+            host.includes('transcode.cfd') ||
+            host.includes('obj3.top') ||
+            host.includes('obj1.top')) &&
+          /^(text\/html|text\/javascript|application\/javascript)/i.test(existingCt);
+
         if (
+          isDisguisedVidoraSeg ||
           host.includes('tiktokcdn.com') ||
           host.includes('ibyteimg.com') ||
           (pathname.includes('/content/') && pathname.endsWith('.html')) ||
@@ -1570,6 +1622,75 @@ export function setupStreamExtractorIPC() {
       }
     }
 
+    // Strategy A4: Vidora Multi-Language Extraction
+    if (providerId === 'vidora') {
+      try {
+        log.info(`[StreamExtractor] Extracting Vidora (Multi-Language) for tmdbId=${tmdbId} type=${type} s=${season} e=${episode}`);
+        const res = await extractVidoraStreamElectron({
+          tmdbId: tmdbId ?? '',
+          imdbId,
+          type,
+          season,
+          episode,
+          signal: job.controller.signal,
+        });
+
+        if (res.success && res.streamUrls && res.streamUrls.length > 0) {
+          log.info(`[StreamExtractor] Vidora direct extraction returned ${res.languages?.length || res.streamUrls.length} languages/streams`);
+
+          for (const u of res.streamUrls) {
+            try {
+              const h = new URL(u).host;
+              activeStreamHosts.add(h);
+              hostReferers.set(h, 'https://vidora.ac/');
+            } catch {}
+          }
+          if (res.languages) {
+            for (const item of res.languages) {
+              if (item.url) {
+                try {
+                  const h = new URL(item.url).host;
+                  activeStreamHosts.add(h);
+                  hostReferers.set(h, item.headers?.Referer || item.headers?.referer || 'https://vidora.ac/');
+                } catch {}
+              }
+            }
+          }
+
+          let extractedSubs: Array<{ label: string; lang: string; url: string }> = [];
+          try {
+            extractedSubs = await fetchSubtitlesForTitle({
+              http,
+              tmdbId,
+              imdbId,
+              type,
+              season,
+              episode,
+            });
+          } catch {}
+
+          const combinedSubs: Array<{ label?: string; lang?: string; file?: string; url?: string }> = [
+            ...(res.subtitles || []),
+            ...extractedSubs,
+          ];
+
+          return {
+            success: true,
+            providerId: 'vidora',
+            title: res.title,
+            streamUrls: res.streamUrls,
+            languages: res.languages,
+            selectedLanguage: res.selectedLanguage,
+            subtitles: combinedSubs,
+          };
+        }
+
+        log.warn(`[StreamExtractor] Vidora direct extraction returned no streams, falling through to sniffer`);
+      } catch (err: any) {
+        log.warn('[StreamExtractor] Vidora direct API error:', err.message);
+      }
+    }
+
     // Strategy B: If VidLink, use direct REST decryption API
     if (providerId === 'vidlink') {
       try {
@@ -1809,6 +1930,8 @@ export function setupStreamExtractorIPC() {
         targetEmbed = type === 'tv' ? `https://viduki.net/2/tv/${tmdbId}/${season}/${episode}` : `https://viduki.net/2/movie/${tmdbId}`;
       } else if (providerId === 'filmu') {
         targetEmbed = type === 'tv' ? `https://embed.filmu.in/tv/${tmdbId}/${season}/${episode}` : `https://embed.filmu.in/movie/${tmdbId}`;
+      } else if (providerId === 'vidora') {
+        targetEmbed = type === 'tv' ? `https://vidora.ac/tv/${tmdbId}/${season}/${episode}?autoplay=true` : `https://vidora.ac/movie/${tmdbId}?autoplay=true`;
       } else if (providerId === 'vidfast') {
         targetEmbed = type === 'tv' ? `https://vidfast.pro/tv/${tmdbId}/${season}/${episode}?autoplay=true` : `https://vidfast.pro/movie/${tmdbId}?autoplay=true`;
       } else if (providerId === 'vidlink') {
@@ -1929,8 +2052,8 @@ export function setupStreamExtractorIPC() {
       log.error(`[StreamExtractor] Sniffer failed for ${providerId}:`, err.message);
     }
 
-    // If sniffer on vidrush, vidrock, videasy, vidlink, or filmu found no streams, seamlessly fall back to VidFast so the custom player plays
-    if (allowFallback && (providerId === 'vidrush' || providerId === 'vidrock' || providerId === 'videasy' || providerId === 'vidlink' || providerId === 'filmu')) {
+    // If sniffer on vidrush, vidrock, videasy, vidlink, filmu, or vidora found no streams, seamlessly fall back to VidFast so the custom player plays
+    if (allowFallback && (providerId === 'vidrush' || providerId === 'vidrock' || providerId === 'videasy' || providerId === 'vidlink' || providerId === 'filmu' || providerId === 'vidora')) {
       log.info(`[StreamExtractor] Provider ${providerId} did not return working direct streams, seamlessly falling back to VidFast`);
       return extractWithJob({ ...params, providerId: 'vidfast' }, job);
     }

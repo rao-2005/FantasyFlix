@@ -147,6 +147,14 @@ function NavigationRail() {
                     {activeDownloadCount > 9 ? '9+' : activeDownloadCount}
                   </span>
                 )}
+                {item.path === '/downloads' && (
+                  <span
+                    className="dl-beta-badge dl-beta-badge--nav"
+                    aria-label="Beta"
+                  >
+                    BETA
+                  </span>
+                )}
               </div>
               <span className="nav-rail-link-label">{item.label}</span>
             </NavLink>

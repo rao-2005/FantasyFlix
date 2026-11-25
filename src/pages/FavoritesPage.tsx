@@ -3,11 +3,14 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { Heart, Film, Tv, Play, Info, Trash2, Search } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useFavoritesStore, FavoriteItem } from '../store/favoritesStore';
+import { useHistoryStore } from '../store/historyStore';
+import { useOfflineFirst } from '../components/downloads/helpers';
 import { EASE_OUT_EXPO, buttonPressProps } from '../utils/animations';
 import { useEscapeClose } from '../utils/useEscapeClose';
 
 export function FavoritesPage() {
   const navigate = useNavigate();
+  const playOfflineIfAvailable = useOfflineFirst();
   const favorites = useFavoritesStore((s) => s.favorites);
   const removeFavorite = useFavoritesStore((s) => s.removeFavorite);
   const clearFavorites = useFavoritesStore((s) => s.clearFavorites);
@@ -505,15 +508,48 @@ export function FavoritesPage() {
                       <div style={{ display: 'flex', gap: 6, marginTop: 12, width: '100%', position: 'relative', zIndex: 20 }}>
                         <button
                           type="button"
-                          onClick={(e) => {
+                          onClick={async (e) => {
                             e.preventDefault();
                             e.stopPropagation();
+                            const hist = useHistoryStore.getState().getHistoryItem(item.id, displayTitle);
+                            const season = mediaType === 'tv' ? (hist?.seasonNumber || 1) : undefined;
+                            const episode = mediaType === 'tv' ? (hist?.episodeNumber || 1) : undefined;
+                            const saved =
+                              mediaType === 'tv' && hist?.episodes?.[`s${season}e${episode}`]
+                                ? hist.episodes[`s${season}e${episode}`]
+                                : hist;
+                            const finished = !!saved && saved.duration > 0 && saved.progress / saved.duration >= 0.95;
+                            const resumeSec = saved && saved.progress > 5 && !finished ? Math.floor(saved.progress) : 0;
+
+                            if (
+                              await playOfflineIfAvailable(
+                                {
+                                  ids: [item.id, ...(hist?.aliases || [])],
+                                  title: displayTitle,
+                                  type: mediaType,
+                                  season,
+                                  episode,
+                                },
+                                resumeSec,
+                              )
+                            ) {
+                              return;
+                            }
+
                             const navState = {
                               title: displayTitle,
                               poster: item.poster_path || '',
                               backdrop: item.backdrop_path || '',
+                              ...(resumeSec > 0 ? { progress: resumeSec } : {}),
                             };
-                            navigate(`/play/${mediaType}/${item.id}`, { state: navState });
+                            const params = new URLSearchParams();
+                            if (mediaType === 'tv' && season && episode) {
+                              params.set('season', String(season));
+                              params.set('episode', String(episode));
+                            }
+                            if (resumeSec > 0) params.set('progress', String(resumeSec));
+                            const qs = params.toString() ? `?${params.toString()}` : '';
+                            navigate(`/play/${mediaType}/${item.id}${qs}`, { state: navState });
                           }}
                           className="btn-primary"
                           style={{

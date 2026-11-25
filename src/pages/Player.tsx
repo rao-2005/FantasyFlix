@@ -134,11 +134,15 @@ export function Player() {
   const season = parseInt(searchParams.get('season') || '1', 10);
   const episode = parseInt(searchParams.get('episode') || '1', 10);
 
+  const [movieTitle, setMovieTitle] = useState(locationState?.title || searchParams.get('title') || '');
+  const [posterPath, setPosterPath] = useState(locationState?.poster || searchParams.get('poster') || '');
+  const [backdropPath, setBackdropPath] = useState(locationState?.backdrop || searchParams.get('backdrop') || '');
+
   // Read saved history item as fallback for any missing parameters
   const historyItem = useMemo(() => {
     if (!id) return undefined;
-    return useHistoryStore.getState().getHistoryItem(id, locationState?.title);
-  }, [id, season, episode, locationState?.title]);
+    return useHistoryStore.getState().getHistoryItem(id, locationState?.title || movieTitle || undefined);
+  }, [id, season, episode, locationState?.title, movieTitle]);
 
   const epKey = mediaType === 'tv' ? `s${season}e${episode}` : '';
 
@@ -175,11 +179,24 @@ export function Player() {
   const isMatchingHistory = !!savedEpisodeData;
 
   // Progress (seconds) handed over from another device via continuity transfer or watch history
-  const rawProgress = searchParams.get('progress') ?? locationState?.progress;
+  const queryProgress = searchParams.get('progress');
+  const stateProgress = locationState?.progress;
+  const parsedQueryProgress =
+    queryProgress !== null && queryProgress !== '' ? parseInt(queryProgress, 10) : NaN;
+  const parsedStateProgress =
+    stateProgress !== undefined && stateProgress !== null ? parseInt(String(stateProgress), 10) : NaN;
+  const savedFinished =
+    !!savedEpisodeData &&
+    savedEpisodeData.duration > 0 &&
+    savedEpisodeData.progress / savedEpisodeData.duration >= 0.95;
   const resumeProgress =
-    rawProgress !== undefined && rawProgress !== null && rawProgress !== ''
-      ? parseInt(String(rawProgress), 10)
-      : savedEpisodeData && savedEpisodeData.progress > 0
+    Number.isFinite(parsedQueryProgress) && parsedQueryProgress >= 0
+      ? parsedQueryProgress
+      : Number.isFinite(parsedStateProgress) && parsedStateProgress > 0
+      ? parsedStateProgress
+      : parsedStateProgress === 0 && savedFinished
+      ? 0
+      : savedEpisodeData && savedEpisodeData.progress > 0 && !savedFinished
       ? Math.floor(savedEpisodeData.progress)
       : 0;
 
@@ -391,15 +408,11 @@ export function Player() {
     }
   }, [providers, resumeProvider, resumeProviderId, resumeProviderIndex, selectProvider, selectedProviderId]);
 
-  const [movieTitle, setMovieTitle] = useState(locationState?.title || searchParams.get('title') || '');
-  const [posterPath, setPosterPath] = useState(locationState?.poster || searchParams.get('poster') || '');
-  const [backdropPath, setBackdropPath] = useState(locationState?.backdrop || searchParams.get('backdrop') || '');
-
   useEffect(() => {
     if (locationState?.title && !movieTitle) setMovieTitle(locationState.title);
     if (locationState?.poster && !posterPath) setPosterPath(locationState.poster);
     if (locationState?.backdrop && !backdropPath) setBackdropPath(locationState.backdrop);
-  }, [locationState]);
+  }, [locationState, movieTitle, posterPath, backdropPath]);
 
   // ─── Universal Stream Extraction & Auto-Failover State ───
   const [streamUrls, setStreamUrls] = useState<string[]>([]);
@@ -1128,11 +1141,11 @@ export function Player() {
         duration: finalDur,
         seasonNumber: mediaType === 'tv' ? season : undefined,
         episodeNumber: mediaType === 'tv' ? episode : undefined,
-        selectedProvider: provider?.name,
-        selectedProviderId: provider?.id || selectedProviderId,
-        selectedProviderIndex: providers.findIndex(p => p.id === (provider?.id || selectedProviderId)),
-        selectedMirror: currentMirrorRef.current,
-        selectedLanguage: selectedLanguageRef.current || selectedLanguage || undefined,
+        selectedProvider: isOfflineMode ? historyItem?.selectedProvider : provider?.name,
+        selectedProviderId: isOfflineMode ? historyItem?.selectedProviderId : (provider?.id || selectedProviderId),
+        selectedProviderIndex: isOfflineMode ? historyItem?.selectedProviderIndex : providers.findIndex(p => p.id === (provider?.id || selectedProviderId)),
+        selectedMirror: isOfflineMode ? historyItem?.selectedMirror : currentMirrorRef.current,
+        selectedLanguage: (selectedLanguageRef.current || selectedLanguage || historyItem?.selectedLanguage) || undefined,
       });
     };
 

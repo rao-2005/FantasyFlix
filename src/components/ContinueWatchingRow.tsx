@@ -5,6 +5,7 @@ import { useNavigate } from 'react-router-dom';
 import { useHistoryStore, HistoryItem } from '../store/historyStore';
 import { useProviderStore } from '../store/providerStore';
 import { useFavoritesStore } from '../store/favoritesStore';
+import { useOfflineFirst } from './downloads/helpers';
 import { FavoriteHeartBadge } from './ui/FavoriteHeartBadge';
 import { fetchMovieDetails } from '../api/tmdb';
 import { EASE_OUT_EXPO } from '../utils/animations';
@@ -165,6 +166,7 @@ export function ContinueWatchingRow() {
   const removeFromHistory = useHistoryStore(s => s.removeFromHistory);
   const providers = useProviderStore(s => s.providers);
   const selectProvider = useProviderStore(s => s.selectProvider);
+  const playOfflineIfAvailable = useOfflineFirst();
 
   const scrollRef = React.useRef<HTMLDivElement>(null);
   const [isHovered, setIsHovered] = useState(false);
@@ -203,7 +205,21 @@ export function ContinueWatchingRow() {
     }
   };
 
-  const resume = (item: HistoryItem) => {
+  const resume = async (item: HistoryItem) => {
+    const finished = item.duration > 0 && item.progress / item.duration >= 0.95;
+    const resumeSec = item.progress > 5 && !finished ? Math.floor(item.progress) : 0;
+
+    // Downloaded local file always takes precedence over online streaming.
+    if (await playOfflineIfAvailable(
+      {
+        ids: [item.id, ...(item.aliases || [])],
+        title: item.title,
+        type: item.type,
+        season: item.type === 'tv' ? (item.seasonNumber || 1) : undefined,
+        episode: item.type === 'tv' ? (item.episodeNumber || 1) : undefined,
+      },
+      resumeSec,
+    )) return;
     const byId = item.selectedProviderId
       ? providers.find(p => p.id === item.selectedProviderId)
       : undefined;

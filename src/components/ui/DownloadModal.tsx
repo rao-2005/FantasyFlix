@@ -10,7 +10,7 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, Download, Loader, CheckCircle, AlertCircle, Globe, Zap, ChevronDown, Server } from 'lucide-react';
 import { DEFAULT_PROVIDERS, buildEmbedUrl } from '../../constants/providers';
-import { fetchProviderStream } from '../../api/streamApi';
+import { fetchProviderStream, isHlsStreamUrl } from '../../api/streamApi';
 import { findTmdbByImdbId } from '../../api/tmdb';
 import { useDownloadStore, buildDownloadKey, DownloadItem } from '../../store/downloadStore';
 import { EASE_OUT_EXPO } from '../../utils/animations';
@@ -95,7 +95,7 @@ function FastestTag() {
   );
 }
 
-const PROVIDER_ORDER = ['vidfast', 'viduki', 'filmu', 'vidrock', 'vidlink', 'cinesrc', 'videasy', 'toustream', 'vidrush', 'vidplus'];
+const PROVIDER_ORDER = ['vidfast', 'viduki', 'filmu', 'vidora', 'vidrock', 'vidlink', 'cinesrc', 'videasy', 'toustream', 'vidrush', 'vidplus'];
 
 
 /**
@@ -291,7 +291,7 @@ export function DownloadModal({ targets, onClose }: DownloadModalProps) {
     return urls.map((url, i) => ({
       label: detectQuality(url, i),
       url,
-      hint: url.includes('.m3u8') ? 'HLS' : 'MP4',
+      hint: isHlsStreamUrl(url) ? 'HLS' : 'MP4',
     }));
   })();
 
@@ -416,6 +416,7 @@ export function DownloadModal({ targets, onClose }: DownloadModalProps) {
           replaces,
           filename,
           providerName,
+          language: language || undefined,
         });
       } else {
         // Web fallback

@@ -1,3 +1,14 @@
+export function isHlsStreamUrl(url: string): boolean {
+  return (
+    url.includes('.m3u8') ||
+    url.includes('/playlist/') ||
+    url.includes('/pl/') ||
+    url.includes('/hls/') ||
+    url.includes('/tou/bp/') ||
+    url.includes('totallyacdn.cc')
+  );
+}
+
 export interface ExtractedStreamData {
   success: boolean;
   error?: string;

@@ -2,7 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState, useCallback, useMe
 import Hls from 'hls.js';
 import { Play, Pause, Volume1, Volume2, VolumeX, Maximize, Minimize, RotateCcw, RotateCw, Settings, Layers, Loader2, AlertTriangle, RefreshCw, ArrowLeft, Subtitles, Check, Type, MonitorPlay, MoveHorizontal, FastForward, Languages, Search, SkipForward, ChevronLeft, ChevronRight } from 'lucide-react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { fetchSubtitleContent } from '../../api/streamApi';
+import { fetchSubtitleContent, isHlsStreamUrl } from '../../api/streamApi';
 import { usePlayerPreferencesStore } from '../../store/playerPreferencesStore';
 import {
   PROJECTOR_UI,
@@ -243,12 +243,15 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   const hlsRef = useRef<Hls | null>(null);
   const progressHoverRef = useRef<HTMLDivElement>(null);
   const initialTimeRef = useRef(initialTime);
+  const targetSeekRetriesRef = useRef(0);
 
   const isMultiLangProvider =
     providerId === 'viduki' ||
     Boolean(providerName?.toLowerCase().includes('viduki')) ||
     providerId === 'filmu' ||
     Boolean(providerName?.toLowerCase().includes('filmu')) ||
+    providerId === 'vidora' ||
+    Boolean(providerName?.toLowerCase().includes('vidora')) ||
     Boolean(languages && languages.length > 0);
 
   const [hlsAudioTracks, setHlsAudioTracks] = useState<Array<{ id: number; name: string; lang?: string }>>([]);
@@ -936,6 +939,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
         const skip = details.seekOffset || 10;
         const vid = videoRef.current;
         if (vid) {
+          initialTimeRef.current = 0;
           const nextTime = Math.max(0, vid.currentTime - skip);
           vid.currentTime = nextTime;
           setCurrentTime(nextTime);
@@ -949,6 +953,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
         const skip = details.seekOffset || 10;
         const vid = videoRef.current;
         if (vid) {
+          initialTimeRef.current = 0;
           const dur = Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : duration;
           const nextTime = Math.min(dur || Infinity, vid.currentTime + skip);
           vid.currentTime = nextTime;
@@ -961,6 +966,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
 
       setHandler('seekto', (details) => {
         if (videoRef.current && details.seekTime !== undefined) {
+          initialTimeRef.current = 0;
           videoRef.current.currentTime = details.seekTime;
           setCurrentTime(details.seekTime);
           syncMediaPosition(details.seekTime, videoRef.current.duration, videoRef.current.playbackRate);
@@ -1039,11 +1045,31 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     }
   }, [isAnyMenuOpen, triggerControls]);
 
+  /** Clamp desired resume timestamp to known duration and seek if video is ready and far from target. */
+  const applyPendingInitialSeek = useCallback((video: HTMLVideoElement | null): number | null => {
+    const desired = initialTimeRef.current;
+    if (!video || desired <= 0 || video.readyState < 1 || video.seeking) return null;
+    const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+    const target = dur > 0 ? Math.min(desired, Math.max(0, dur - 2)) : desired;
+    if (Math.abs(video.currentTime - target) <= 3) return target;
+    try {
+      video.currentTime = target;
+      setCurrentTime(target);
+      return target;
+    } catch (_) {
+      return null;
+    }
+  }, []);
+
   useEffect(() => {
     if (initialTime > 0 && Math.abs(currentTime - initialTime) > 3) {
       initialTimeRef.current = initialTime;
+      targetSeekRetriesRef.current = 0;
+      if (videoRef.current && videoRef.current.currentTime < 5) {
+        applyPendingInitialSeek(videoRef.current);
+      }
     }
-  }, [initialTime]);
+  }, [initialTime, applyPendingInitialSeek]);
 
   const networkRetryCountRef = useRef(0);
 
@@ -1087,6 +1113,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     const video = videoRef.current;
     if (!video || !activeStreamUrl) return;
 
+    targetSeekRetriesRef.current = 0;
     setIsLoading(true);
     setErrorMessage(null);
     clearMirrorStallTimer();
@@ -1123,11 +1150,8 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     }
 
     const isHls =
-      activeStreamUrl.includes('.m3u8') ||
-      activeStreamUrl.includes('/playlist/') ||
-      activeStreamUrl.includes('/pl/') ||
-      activeStreamUrl.includes('/hls/') ||
-      activeStreamUrl.includes('/tou/bp/');
+      isHlsStreamUrl(activeStreamUrl) ||
+      Boolean(langEntries?.some((l: any) => l.url === activeStreamUrl && l.type === 'hls'));
 
     if (isHls && Hls.isSupported()) {
       const startPos = initialTimeRef.current > 0 ? initialTimeRef.current : -1;
@@ -1208,12 +1232,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
         }
 
         if (initialTimeRef.current > 0) {
-          try {
-            video.currentTime = initialTimeRef.current;
-            setCurrentTime(initialTimeRef.current);
-          } catch (e) {
-            console.warn('[HLS] Failed to set currentTime on manifest parsed:', e);
-          }
+          applyPendingInitialSeek(video);
         }
 
         if (autoPlay) {
@@ -1249,6 +1268,9 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
           if (videoRef.current) {
             syncMediaPosition(videoRef.current.currentTime, data.details.totalduration, videoRef.current.playbackRate);
           }
+        }
+        if (initialTimeRef.current > 0 && videoRef.current) {
+          applyPendingInitialSeek(videoRef.current);
         }
         // Sync HLS internal audio tracks if available
         if (hls.audioTracks && hls.audioTracks.length > 0) {
@@ -1360,10 +1382,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
           }
         }
         if (initialTimeRef.current > 0) {
-          try {
-            video.currentTime = initialTimeRef.current;
-            setCurrentTime(initialTimeRef.current);
-          } catch (_) {}
+          applyPendingInitialSeek(video);
         }
         if (autoPlay) {
           video.play().then(() => setIsPlaying(true)).catch(() => {
@@ -1379,10 +1398,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
 
       const onLoadedMetadata = () => {
         if (initialTimeRef.current > 0) {
-          try {
-            video.currentTime = initialTimeRef.current;
-            setCurrentTime(initialTimeRef.current);
-          } catch (_) {}
+          applyPendingInitialSeek(video);
         }
       };
 
@@ -1452,16 +1468,21 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
 
     const cur = video.currentTime;
 
-    // Guard against browser temporarily resetting currentTime to 0 on initial playback start
-    if (initialTimeRef.current > 5 && cur < 2) {
-      try {
-        video.currentTime = initialTimeRef.current;
-      } catch (_) {}
-      return;
-    }
-
-    if (initialTimeRef.current > 0 && (cur >= initialTimeRef.current - 3 || cur > 5)) {
-      initialTimeRef.current = 0;
+    // Wait until playback reaches the requested resume position; never overwrite saved history
+    // with pre-seek positions (0..5s) or abort early before reaching initialTime.
+    if (initialTimeRef.current > 0) {
+      const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+      const target = dur > 0 ? Math.min(initialTimeRef.current, Math.max(0, dur - 2)) : initialTimeRef.current;
+      if (Math.abs(cur - target) <= 5 || (dur > 0 && target > 5 && cur >= target - 5)) {
+        initialTimeRef.current = 0;
+        targetSeekRetriesRef.current = 0;
+      } else {
+        if (targetSeekRetriesRef.current < 8) {
+          const sought = applyPendingInitialSeek(video);
+          if (sought !== null) targetSeekRetriesRef.current += 1;
+        }
+        return;
+      }
     }
 
     if (isLoading && cur > 0) {
@@ -1521,6 +1542,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   const seek = (seconds: number) => {
     const video = videoRef.current;
     if (!video) return;
+    initialTimeRef.current = 0;
     const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : duration;
     const nextTime = Math.max(0, Math.min(dur || video.currentTime + seconds, video.currentTime + seconds));
     video.currentTime = nextTime;
@@ -1533,6 +1555,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   const setProgressPercent = (percent: number) => {
     const video = videoRef.current;
     if (!video || !video.duration) return;
+    initialTimeRef.current = 0;
     const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : duration;
     if (!dur) return;
     const nextTime = Math.max(0, Math.min(dur, percent * dur));
@@ -1845,6 +1868,9 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
             if (Number.isFinite(vid.duration) && vid.duration > 0) {
               setDuration(vid.duration);
               syncMediaPosition(vid.currentTime, vid.duration, vid.playbackRate);
+            }
+            if (initialTimeRef.current > 0) {
+              applyPendingInitialSeek(vid);
             }
           }
         }}

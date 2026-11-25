@@ -8,7 +8,7 @@
 import { useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useDownloadStore, DownloadItem } from '../../store/downloadStore';
-import { useHistoryStore, historyMatches } from '../../store/historyStore';
+import { useHistoryStore, historyMatches, HistoryItem } from '../../store/historyStore';
 import { removeThen } from '../../utils/downloadsMotion';
 
 // ─── Format helpers ─────────────────────────────────────────────────────────
@@ -45,6 +45,56 @@ export interface WatchProgress {
   finished: boolean;
 }
 
+/** Read raw watch progress & duration for a downloaded item from history or localStorage fallback. */
+export function getSavedWatchProgress(history: HistoryItem[], item: DownloadItem): { progress: number; duration: number } {
+  const match = history.find(h => historyMatches(h, item.tmdbId, item.title, item.media_type));
+
+  let progress = 0;
+  let duration = 0;
+
+  if (item.media_type === 'tv') {
+    const epKey = item.season != null && item.episode != null ? `s${item.season}e${item.episode}` : '';
+    if (epKey && match?.episodes && match.episodes[epKey]) {
+      progress = match.episodes[epKey].progress || 0;
+      duration = match.episodes[epKey].duration || 0;
+    } else if (match && match.seasonNumber === item.season && match.episodeNumber === item.episode) {
+      progress = match.progress || 0;
+      duration = match.duration || 0;
+    }
+    if (progress === 0 && epKey) {
+      try {
+        const stored = localStorage.getItem(`watch_prog_${item.tmdbId}_${epKey}`);
+        if (stored) {
+          const parsed = JSON.parse(stored);
+          if (parsed.progress > 0) {
+            progress = parsed.progress;
+            duration = parsed.duration || 0;
+          }
+        }
+      } catch (e) { /* unreadable entry — treat as no progress */ }
+    }
+  } else {
+    if (match) {
+      progress = match.progress || 0;
+      duration = match.duration || 0;
+    }
+    if (progress === 0) {
+      try {
+        const stored = localStorage.getItem(`watch_prog_${item.tmdbId}_movie`);
+        if (stored) {
+          const parsed = JSON.parse(stored);
+          if (parsed.progress > 0) {
+            progress = parsed.progress;
+            duration = parsed.duration || 0;
+          }
+        }
+      } catch (e) { /* unreadable entry — treat as no progress */ }
+    }
+  }
+
+  return { progress, duration: duration || match?.duration || 0 };
+}
+
 /**
  * How much of this file the user has already watched. The player writes progress to the
  * history store, and older sessions wrote it straight to localStorage, so both are read.
@@ -52,56 +102,12 @@ export interface WatchProgress {
 export function useWatchProgress(item: DownloadItem): WatchProgress | null {
   const history = useHistoryStore(s => s.history);
   return useMemo(() => {
-    const match = history.find(h => historyMatches(h, item.tmdbId, item.title, item.media_type));
-
-    let progress = 0;
-    let duration = 0;
-
-    if (item.media_type === 'tv') {
-      const epKey = item.season != null && item.episode != null ? `s${item.season}e${item.episode}` : '';
-      if (epKey && match?.episodes && match.episodes[epKey]) {
-        progress = match.episodes[epKey].progress || 0;
-        duration = match.episodes[epKey].duration || 0;
-      } else if (match && match.seasonNumber === item.season && match.episodeNumber === item.episode) {
-        progress = match.progress || 0;
-        duration = match.duration || 0;
-      }
-      if (progress === 0 && epKey) {
-        try {
-          const stored = localStorage.getItem(`watch_prog_${item.tmdbId}_${epKey}`);
-          if (stored) {
-            const parsed = JSON.parse(stored);
-            if (parsed.progress > 0) {
-              progress = parsed.progress;
-              duration = parsed.duration || 0;
-            }
-          }
-        } catch (e) { /* unreadable entry — treat as no progress */ }
-      }
-    } else {
-      if (match) {
-        progress = match.progress || 0;
-        duration = match.duration || 0;
-      }
-      if (progress === 0) {
-        try {
-          const stored = localStorage.getItem(`watch_prog_${item.tmdbId}_movie`);
-          if (stored) {
-            const parsed = JSON.parse(stored);
-            if (parsed.progress > 0) {
-              progress = parsed.progress;
-              duration = parsed.duration || 0;
-            }
-          }
-        } catch (e) { /* unreadable entry — treat as no progress */ }
-      }
-    }
-
+    const { progress, duration: savedDuration } = getSavedWatchProgress(history, item);
     if (progress <= 0) return null;
 
+    let duration = savedDuration;
     if (!duration || duration < 10) {
-      if (match?.duration && match.duration > 600) duration = match.duration;
-      else duration = Math.max(progress + 300, 2700);
+      duration = Math.max(progress + 300, 2700);
     }
 
     const pct = Math.round((progress / duration) * 100);
@@ -156,7 +162,7 @@ export function offlineNavigation(item: DownloadItem, resumeSeconds = 0): { path
       quality: item.quality,
       season: item.season,
       episode: item.episode,
-      progress: resumeSeconds,
+      ...(resumeSeconds > 0 ? { progress: resumeSeconds } : {}),
       // The file saved beside the video. The remote url is only a fallback (older downloads).
       subtitlePath: item.subtitleLocalPath || item.subtitleUrl,
       subtitleTracks: item.subtitleTracks,
@@ -192,7 +198,10 @@ export function useDownloadActions() {
 
   const play = (item: DownloadItem) => {
     if (!item.localPath) return;
-    const nav = offlineNavigation(item);
+    const { progress, duration } = getSavedWatchProgress(useHistoryStore.getState().history, item);
+    const finished = duration > 0 && progress / duration >= 0.95;
+    const resumeSec = progress > 5 && !finished ? Math.floor(progress) : 0;
+    const nav = offlineNavigation(item, resumeSec);
     navigate(nav.path, { state: nav.state });
   };
 

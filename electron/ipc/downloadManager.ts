@@ -11,7 +11,7 @@ import { createWriteStream, WriteStream } from 'fs';
 import { spawn, ChildProcess } from 'child_process';
 import axios from 'axios';
 import log from './logger';
-import { downloadHlsParallel } from './hlsParallel';
+import { downloadHlsParallel, downloadVidoraHlsParallel } from './hlsParallel';
 import { headersForUrl, cookieHeaderForUrl } from './streamExtractor';
 
 // ─── Resolve bundled ffmpeg binary ───────────────────────────────────────────
@@ -373,16 +373,19 @@ async function downloadSubtitle(
  * Remux an already-assembled stream into the final MP4. Pure container work: `-c copy` means
  * no decode and no encode, so this is bound by disk, not by CPU or network.
  */
-function remux(inputPath: string, outputPath: string, onCancel: (fn: () => void) => void): Promise<void> {
+function remux(
+  inputPath: string,
+  outputPath: string,
+  onCancel: (fn: () => void) => void,
+  audioPath?: string
+): Promise<void> {
   return new Promise((resolve, reject) => {
-    const proc = spawn(FFMPEG_BIN, [
-      '-y',
-      '-i', inputPath,
-      '-c', 'copy',
-      '-nostats',
-      '-loglevel', 'error',
-      outputPath,
-    ], { stdio: ['ignore', 'ignore', 'pipe'] });
+    const args = ['-y', '-i', inputPath];
+    if (audioPath) {
+      args.push('-i', audioPath, '-map', '0:v:0', '-map', '1:a:0');
+    }
+    args.push('-c', 'copy', '-nostats', '-loglevel', 'error', outputPath);
+    const proc = spawn(FFMPEG_BIN, args, { stdio: ['ignore', 'ignore', 'pipe'] });
 
     const errLines: string[] = [];
     proc.stderr?.on('data', (d: Buffer) => {
@@ -417,6 +420,7 @@ async function downloadHLSParallel(
   referer: string,
   providerName: string,
   onCancel: (fn: () => void) => void,
+  vidoraOpts?: { isVidora: boolean; language?: string },
 ): Promise<void> {
   const tempDir = join(getDownloadsDir(), `.tmp_${downloadKey.replace(/[^a-zA-Z0-9_-]/g, '_')}`);
   let cancelled = false;
@@ -436,31 +440,49 @@ async function downloadHLSParallel(
   const smoothSpeed = createSpeedSmoother();
 
   try {
-    const joinedPath = await downloadHlsParallel({
-      url,
-      tempDir,
-      referer,
-      concurrency: 12,
-      isCancelled: () => cancelled,
-      onProgress: (p) => {
-        sendProgress(downloadKey, {
-          status: 'downloading',
-          // Leave the last 2% for the remux so the bar does not sit at 100% while ffmpeg works.
-          progress: Math.min(p.percent * 0.98, 98),
-          downloadedBytes: p.downloadedBytes,
-          totalBytes: p.totalBytes,
-          speed: p.waitingForNetwork ? 0 : smoothSpeed(p.downloadedBytes),
-          waitingForNetwork: p.waitingForNetwork,
-          providerName,
-        });
-      },
-    });
+    const onProgress = (p: { percent: number; downloadedBytes: number; totalBytes: number; waitingForNetwork: boolean }) => {
+      sendProgress(downloadKey, {
+        status: 'downloading',
+        // Leave the last 2% for the remux so the bar does not sit at 100% while ffmpeg works.
+        progress: Math.min(p.percent * 0.98, 98),
+        downloadedBytes: p.downloadedBytes,
+        totalBytes: p.totalBytes,
+        speed: p.waitingForNetwork ? 0 : smoothSpeed(p.downloadedBytes),
+        waitingForNetwork: p.waitingForNetwork,
+        providerName,
+      });
+    };
+
+    let videoPath: string;
+    let audioPath: string | undefined;
+    if (vidoraOpts?.isVidora) {
+      const tracks = await downloadVidoraHlsParallel({
+        url,
+        tempDir,
+        referer,
+        concurrency: 12,
+        language: vidoraOpts.language,
+        isCancelled: () => cancelled,
+        onProgress,
+      });
+      videoPath = tracks.videoPath;
+      audioPath = tracks.audioPath;
+    } else {
+      videoPath = await downloadHlsParallel({
+        url,
+        tempDir,
+        referer,
+        concurrency: 12,
+        isCancelled: () => cancelled,
+        onProgress,
+      });
+    }
 
     if (cancelled) throw new Error('cancelled');
 
     // All segments are in; ffmpeg is now stitching them into the final MP4.
     sendProgress(downloadKey, { status: 'downloading', progress: 99, finalizing: true, providerName });
-    await remux(joinedPath, partialPath, (fn) => { killRemux = fn; });
+    await remux(videoPath, partialPath, (fn) => { killRemux = fn; }, audioPath);
     if (cancelled) throw new Error('cancelled');
     renameSync(partialPath, outputPath);    // atomic on the same volume; replaces any older copy
   } finally {
@@ -484,16 +506,26 @@ async function startDownload(params: {
   referer?: string;
   filename?: string;
   providerName?: string;
+  language?: string;
 }): Promise<{ success: boolean; localPath?: string; error?: string }> {
   const {
     key, title, streamUrl, subtitleUrl, subtitles, replaces,
     referer = 'https://nextgencloudfabric.com/',
-    filename, providerName = 'Unknown',
+    filename, providerName = 'Unknown', language,
   } = params;
+  const isVidora =
+    providerName.toLowerCase().includes('vidora') ||
+    /totallyacdn\.cc|shegu\.hls\.lol|obj3\.top|obj1\.top|transcode\.cfd|hls\.lol/i.test(streamUrl);
+  const effectiveReferer = isVidora && !params.referer ? 'https://vidora.ac/' : referer;
 
   const downloadsDir = getDownloadsDir();
   const safeTitle = filename || sanitizeFilename(title);
-  const isHLS = streamUrl.includes('.m3u8') || streamUrl.includes('/playlist/') || streamUrl.includes('/hls/');
+  const isHLS =
+    streamUrl.includes('.m3u8') ||
+    streamUrl.includes('/playlist/') ||
+    streamUrl.includes('/hls/') ||
+    streamUrl.includes('/tou/bp/') ||
+    streamUrl.includes('totallyacdn.cc');
   const ext = isHLS ? 'mp4' : (streamUrl.match(/\.(mp4|mkv|webm)/)?.[1] || 'mp4');
   const outputPath = join(downloadsDir, `${safeTitle}.${ext}`);
 
@@ -521,15 +553,23 @@ async function startDownload(params: {
       // Parallel fetcher first; ffmpeg's serial reader is the fallback for playlists it
       // cannot parse (live, SAMPLE-AES, unusual variants).
       try {
-        await downloadHLSParallel(streamUrl, outputPath, key, referer, providerName, (fn) => { cancelFn = fn; });
+        await downloadHLSParallel(
+          streamUrl,
+          outputPath,
+          key,
+          effectiveReferer,
+          providerName,
+          (fn) => { cancelFn = fn; },
+          isVidora ? { isVidora: true, language } : undefined,
+        );
       } catch (err: any) {
         const msg = err?.message ?? String(err);
         if (msg === 'cancelled') throw err;
         log.warn(`[DownloadManager] Parallel HLS failed (${msg}) — falling back to ffmpeg`);
-        await downloadHLS(streamUrl, outputPath, key, referer, providerName, (fn) => { cancelFn = fn; });
+        await downloadHLS(streamUrl, outputPath, key, effectiveReferer, providerName, (fn) => { cancelFn = fn; });
       }
     } else {
-      await downloadDirect(streamUrl, outputPath, key, referer, providerName, (fn) => { cancelFn = fn; });
+      await downloadDirect(streamUrl, outputPath, key, effectiveReferer, providerName, (fn) => { cancelFn = fn; });
     }
 
     // Save every requested subtitle track beside the video. One failing track must not fail the

@@ -224,7 +224,10 @@ export function DownloadsPage() {
         <div className="dl-head-id">
           <span className="dl-head-mark" aria-hidden="true"><Download size={19} /></span>
           <div>
-            <h1>Downloads</h1>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+              <h1>Downloads</h1>
+              <span className="dl-beta-badge">Beta</span>
+            </div>
             <p>
               {downloads.length === 0
                 ? 'Nothing saved for offline yet'

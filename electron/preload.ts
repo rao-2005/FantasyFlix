@@ -104,6 +104,8 @@ const downloadAPI = {
     replaces?: { localPath?: string; subtitlePaths?: string[] };
     referer?: string;
     filename?: string;
+    providerName?: string;
+    language?: string;
   }) => ipcRenderer.invoke('download:start', params),
 
   /** Cancel an active download */

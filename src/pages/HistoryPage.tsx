@@ -20,6 +20,7 @@ import {
 import { useNavigate } from 'react-router-dom';
 import { useHistoryStore, HistoryItem } from '../store/historyStore';
 import { useProviderStore } from '../store/providerStore';
+import { useOfflineFirst } from '../components/downloads/helpers';
 import { buttonPressProps } from '../utils/animations';
 import { useEscapeClose } from '../utils/useEscapeClose';
 
@@ -50,6 +51,7 @@ export function HistoryPage() {
   const clearHistory = useHistoryStore((s) => s.clearHistory);
   const providers = useProviderStore((s) => s.providers);
   const selectProvider = useProviderStore((s) => s.selectProvider);
+  const playOfflineIfAvailable = useOfflineFirst();
 
   const [confirmClear, setConfirmClear] = useState(false);
   useEscapeClose(confirmClear, () => setConfirmClear(false));
@@ -63,7 +65,21 @@ export function HistoryPage() {
     return item.type === filter;
   });
 
-  const resume = (item: HistoryItem) => {
+  const resume = async (item: HistoryItem) => {
+    const finished = item.duration > 0 && item.progress / item.duration >= 0.95;
+    const resumeSec = item.progress > 5 && !finished ? Math.floor(item.progress) : 0;
+
+    // Downloaded local file always takes precedence over online streaming.
+    if (await playOfflineIfAvailable(
+      {
+        ids: [item.id, ...(item.aliases || [])],
+        title: item.title,
+        type: item.type,
+        season: item.type === 'tv' ? (item.seasonNumber || 1) : undefined,
+        episode: item.type === 'tv' ? (item.episodeNumber || 1) : undefined,
+      },
+      resumeSec,
+    )) return;
     const byId = item.selectedProviderId
       ? providers.find((p) => p.id === item.selectedProviderId)
       : undefined;
