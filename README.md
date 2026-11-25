@@ -1,50 +1,119 @@
-# Welcome to your Expo app 👋
+# FantasyFlix — Android TV / Google TV
 
-This is an [Expo](https://expo.dev) project created with [`create-expo-app`](https://www.npmjs.com/package/create-expo-app).
+A Google TV / Android TV build of FantasyFlix that reuses the **exact Flix_Win
+desktop UI** (same React web bundle) inside a native WebView shell, with the
+native pieces (updater, extraction, downloads) re-implemented for Android and a
+D-pad + voice remote layer on top.
 
-## Get started
+## How it works (architecture)
 
-1. Install dependencies
-
-   ```bash
-   npm install
-   ```
-
-2. Start the app
-
-   ```bash
-   npx expo start
-   ```
-
-In the output, you'll find options to open the app in a
-
-- [development build](https://docs.expo.dev/develop/development-builds/introduction/)
-- [Android emulator](https://docs.expo.dev/workflow/android-studio-emulator/)
-- [iOS simulator](https://docs.expo.dev/workflow/ios-simulator/)
-- [Expo Go](https://expo.dev/go), a limited sandbox for trying out app development with Expo
-
-You can start developing by editing the files inside the **app** directory. This project uses [file-based routing](https://docs.expo.dev/router/introduction).
-
-## Get a fresh project
-
-When you're ready, run:
-
-```bash
-npm run reset-project
+```
+┌─────────────────────────── Android TV APK (Kotlin) ───────────────────────────┐
+│ MainActivity  ── WebView (served over https://appassets… = secure origin)      │
+│    │                                                                           │
+│    │ addJavascriptInterface("FlixNative")      shouldInterceptRequest:         │
+│    │                                             • WebViewAssetLoader (www/)   │
+│    ▼                                             • AdBlocker (host blocklist)  │
+│  web-shim/tv-bridge.js  → builds window.electronAPI from FlixNative            │
+│  web-shim/spatial-nav.js → D-pad focus, OK=click, Back, voice search           │
+│    │                                                                           │
+│    ▼                                                                           │
+│  assets/www/  = Flix_Win `vite build` output (THE desktop UI, unchanged)       │
+└────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-This command will move the starter code to the **app-example** directory and create a blank **app** directory where you can start developing.
+- The web app is served from `https://appassets.androidplatform.net/...` (not
+  `file://`) so `crypto.subtle`, `crypto.randomUUID`, and embedded players work
+  (secure-context requirement).
+- `window.electronAPI` is recreated by the shim, so **the renderer runs
+  unchanged**. Stream extraction deliberately uses the renderer's built-in web
+  fallback path (no `electronAPI.stream`), extended by native sniffing later.
 
-## Learn more
+## Build
 
-To learn more about developing your project with Expo, look at the following resources:
+Prerequisites: Android Studio (or Android SDK + JDK 17), Node (for the web build).
 
-- [Expo documentation](https://docs.expo.dev/): Learn fundamentals, or go into advanced topics with our [guides](https://docs.expo.dev/guides).
-- [Learn Expo tutorial](https://docs.expo.dev/tutorial/introduction/): Follow a step-by-step tutorial where you'll create a project that runs on Android, iOS, and the web.
+```bash
+# one-time: generate the Gradle wrapper jar (or just open the folder in Android Studio)
+cd Flix_AndTV
+gradle wrapper --gradle-version 8.9
 
-## Join the community
+# stage the web UI only (copies Flix_Win build into assets, injects shim)
+bash scripts/build-web.sh
 
-Join our community of developers creating universal apps.
+# full release build → per-ABI + universal APKs in ./release/
+bash scripts/build-apk.sh
+```
 
-- [Expo on GitHub](https://github.com/expo/expo): View our open source platform and contribute.
-- [Discord community](https://chat.expo.dev): Chat with Expo users and ask questions.
+Open in Android Studio and Run to deploy to a Google TV emulator or a real box
+over `adb connect <tv-ip>`.
+
+## Updates — separate channel from mobile & desktop
+
+Updates ship as APKs via a **dedicated GitHub Releases repo**
+(`rao-2005/FantasyFlix-TV-Releases`, set in `UpdateManager.kt`). This is fully
+independent from the desktop channel (`FantasyFlix-Releases`) and the mobile
+Expo channel.
+
+In-app flow (native `UpdateManager`, wired to the existing Settings → update UI):
+1. App queries the GitHub `releases/latest` API and compares versions.
+2. If newer, downloads the APK matching the device ABI (streams progress).
+3. Hands it to the Android package installer → **user presses OK once** → the
+   old app is replaced in place and relaunched (app data kept).
+
+First install only: the user must allow "install unknown apps" for FantasyFlix
+once; the app opens that settings screen automatically when needed.
+
+### Publishing an update
+
+One-time setup:
+1. Create the **public** repo `rao-2005/FantasyFlix-TV-Releases` (the app reads
+   `releases/latest` without a login, so it must be public).
+2. Create a release keystore and keep it safe. Every update must be signed with
+   the **same key** as the installed app, or Android refuses the in-place update:
+   ```bash
+   keytool -genkeypair -v -keystore fantasyflix-tv.jks -alias fantasyflix \
+     -keyalg RSA -keysize 2048 -validity 10000
+   ```
+   then create `keystore.properties` (git-ignored) next to `settings.gradle.kts`:
+   ```
+   storeFile=../fantasyflix-tv.jks
+   storePassword=...
+   keyAlias=fantasyflix
+   keyPassword=...
+   ```
+
+Each release:
+```bash
+# bump the version in Flix_AndTV/version.txt (APK versionName/versionCode and the web bundle follow; independent of the desktop version)
+bash scripts/build-apk.sh          # per-ABI + universal APKs -> ./release/
+bash scripts/publish-release.sh    # gh release create v<version> + upload APKs
+```
+Installed TVs pick it up from Settings → Check for updates (or automatically).
+
+## Remote control
+
+- **D-pad**: `web-shim/spatial-nav.js` makes clickable elements focusable and
+  moves a focus ring with arrow keys; **OK/Enter** activates; **Back** uses
+  WebView history (hash routes) then exits.
+- **Voice** ("open FantasyFlix", "search X on FantasyFlix"): the launcher
+  `SEARCH` / `MEDIA_PLAY_FROM_SEARCH` intents are routed into the app via
+  `window.__flixVoiceSearch(query)`, which drives the search page.
+- **Mic/camera** (watch-party WebRTC): granted to the web layer through
+  `WebChromeClient.onPermissionRequest` after the OS runtime permission.
+
+## Status / roadmap
+
+- [x] **Stage 1 (this):** WebView TV shell, secure-origin load, D-pad + voice,
+      adblock, native GitHub-APK self-updater, build pipeline.
+- [ ] **Stage 2:** Stream extraction — port the direct-API + AES-GCM providers
+      from `Flix_Win/electron/ipc/streamExtractor.ts` to in-WebView JS
+      (fetch + WebCrypto); add a native hidden-WebView sniffer bridge for the
+      network-sniffer providers.
+- [ ] **Stage 3:** Downloads — `DownloadBridge` using Android storage +
+      ffmpeg-kit for HLS→mp4, wired to `electronAPI.download`.
+- [ ] **Stage 4:** Continuity LAN server (port 47847) + watch-party call tuning
+      for TV.
+- [ ] **Stage 5:** TV polish — larger focus targets, top-shelf/recommendations
+      channel, leanback banner art, on-screen keyboard ergonomics.
+```
