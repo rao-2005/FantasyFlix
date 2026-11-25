@@ -162,7 +162,7 @@ function DeviceAuthGate({ onAuthorized }) {
       }
 
       const data = result.data;
-      if (data.status === 'allowed') {
+      if (data.status === 'allowed' || data.status === true) {
         onAuthorized();
         return;
       }
