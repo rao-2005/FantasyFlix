@@ -57,3 +57,6 @@ build_sim/
 
 # Screenshots (dropped in repo root / Flix_Win for reference)
 Screenshot *.png
+
+# signing keys (never commit)
+FantasyFlix-TV-Signing/
