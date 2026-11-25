@@ -4,12 +4,19 @@ import android.app.Activity
 import android.util.Base64
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
+import okhttp3.Call
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
+import java.util.Collections
+import java.util.concurrent.Callable
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutorCompletionService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -24,6 +31,10 @@ import java.util.concurrent.TimeUnit
  *                  registry consumed by [StreamProxy]
  *  - sniffEmbed  : hidden-WebView network sniffer ([StreamSniffer]) replacing
  *                  the off-screen BrowserWindow sniffer
+ *  - cancelRun   : abort every in-flight call / sniffer / altcha loop of one extraction
+ *                  "run" (a parallel server race) so losers stop eating CPU and bandwidth
+ *  - probeStream : verify an extraction result is actually playable (playlist + first
+ *                  segment) using the same headers the playback proxy sends
  *
  * All calls are async: JS passes a callback id and receives the result through
  * `window.__flixEmit('x:<id>', payload)` (handled by tv-extract.js).
@@ -38,6 +49,32 @@ class ExtractBridge(
         .readTimeout(30, TimeUnit.SECONDS)
         .followRedirects(true)
         .build() // default TLS validation — never weakened
+
+    // ── Run tracking (parallel server race) ──────────────────────────────────
+    /** In-flight OkHttp calls per runId, so cancelRun can abort them. */
+    private val runCalls = ConcurrentHashMap<String, MutableSet<Call>>()
+
+    /** Runs that were cancelled; late work for them is refused. Bounded. */
+    private val cancelledRuns: MutableSet<String> = Collections.synchronizedSet(
+        Collections.newSetFromMap(object : LinkedHashMap<String, Boolean>() {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?): Boolean = size > 256
+        })
+    )
+
+    private fun isCancelled(runId: String?) = !runId.isNullOrEmpty() && cancelledRuns.contains(runId)
+
+    private fun track(runId: String?, call: Call) {
+        if (runId.isNullOrEmpty()) return
+        runCalls.getOrPut(runId) { Collections.synchronizedSet(HashSet()) }.add(call)
+        if (isCancelled(runId)) call.cancel()          // cancelRun raced with us
+    }
+
+    private fun untrack(runId: String?, call: Call) {
+        if (runId.isNullOrEmpty()) return
+        val set = runCalls[runId] ?: return
+        set.remove(call)
+        if (set.isEmpty()) runCalls.remove(runId, set) // don't accumulate empty sets
+    }
 
     private fun emit(cb: String, payload: JSONObject?) {
         val literal = payload?.toString() ?: "null"
@@ -58,6 +95,8 @@ class ExtractBridge(
             val out = JSONObject()
             try {
                 val req = JSONObject(reqJson)
+                val runId = req.optString("runId").takeIf { it.isNotEmpty() }
+                if (isCancelled(runId)) throw java.io.IOException("cancelled")
                 val url = req.getString("url")
                 val method = req.optString("method", "GET").uppercase()
                 val timeoutMs = req.optLong("timeoutMs", 15000L)
@@ -85,15 +124,21 @@ class ExtractBridge(
                 )
                 b.method(method, if (method == "GET" || method == "HEAD") null else (body ?: "".toRequestBody(null)))
 
-                client.newCall(b.build()).execute().use { resp ->
-                    out.put("ok", resp.isSuccessful)
-                    out.put("status", resp.code)
-                    val h = JSONObject()
-                    for (n in resp.headers.names()) h.put(n.lowercase(), resp.header(n))
-                    out.put("headers", h)
-                    val bytes = resp.body?.bytes() ?: ByteArray(0)
-                    if (binary) out.put("bodyB64", Base64.encodeToString(bytes, Base64.NO_WRAP))
-                    else out.put("body", String(bytes, Charsets.UTF_8))
+                val call = client.newCall(b.build())
+                track(runId, call)
+                try {
+                    call.execute().use { resp ->
+                        out.put("ok", resp.isSuccessful)
+                        out.put("status", resp.code)
+                        val h = JSONObject()
+                        for (n in resp.headers.names()) h.put(n.lowercase(), resp.header(n))
+                        out.put("headers", h)
+                        val bytes = resp.body?.bytes() ?: ByteArray(0)
+                        if (binary) out.put("bodyB64", Base64.encodeToString(bytes, Base64.NO_WRAP))
+                        else out.put("body", String(bytes, Charsets.UTF_8))
+                    }
+                } finally {
+                    untrack(runId, call)
                 }
             } catch (e: Exception) {
                 out.put("ok", false)
@@ -114,6 +159,7 @@ class ExtractBridge(
             val out = JSONObject()
             try {
                 val ch = JSONObject(chJson)
+                val runId = ch.optString("runId").takeIf { it.isNotEmpty() }
                 val max = ch.optLong("maxnumber", 1_000_000L)
                 val salt = ch.getString("salt").toByteArray(Charsets.UTF_8)
                 val target = ch.getString("challenge").lowercase()
@@ -124,6 +170,8 @@ class ExtractBridge(
                 var found = -1L
                 var n = 0L
                 while (n <= max) {
+                    // ~1M hashes of pure CPU: bail out quickly if the race was cancelled.
+                    if ((n and 0x1FFFL) == 0L && isCancelled(runId)) break
                     md.reset()
                     md.update(salt)
                     md.update(n.toString().toByteArray(Charsets.US_ASCII))
@@ -157,11 +205,254 @@ class ExtractBridge(
     }
 
     // ── Sniffer ───────────────────────────────────────────────────────────────
+    // Each sniffer is a hidden 1280x720 WebView loading a full provider embed page: heavy.
+    // Cap how many run at once (extra ones queue); the rest of a parallel race waits its turn
+    // instead of starving the video decoder and the UI thread.
+    private class QueuedSniff(val embedUrl: String, val cb: String, val runId: String?, val priority: Int)
+    private val activeSniffers = ArrayList<StreamSniffer>()      // UI thread only
+    private val sniffQueue = ArrayDeque<QueuedSniff>()           // UI thread only
+
+    private fun pumpSniffQueue() {                               // UI thread
+        while (activeSniffers.size < MAX_CONCURRENT_SNIFFERS && sniffQueue.isNotEmpty()) {
+            val q = takeNextSniff() ?: break
+            if (isCancelled(q.runId)) continue                   // JS already dropped its callback
+            val holder = arrayOfNulls<StreamSniffer>(1)
+            val sn = StreamSniffer(
+                activity, q.embedUrl, q.runId, q.cb,
+                onClosed = {
+                    holder[0]?.let { activeSniffers.remove(it) }
+                    pumpSniffQueue()
+                }
+            ) { res -> emit(q.cb, res) }
+            holder[0] = sn
+            activeSniffers.add(sn)
+            sn.start()
+        }
+    }
+
+    /** Lowest `priority` first; ties (and missing priority = MAX) keep arrival order. */
+    private fun takeNextSniff(): QueuedSniff? {                  // UI thread
+        var best: QueuedSniff? = null
+        for (q in sniffQueue) if (best == null || q.priority < best.priority) best = q   // strict < = stable
+        if (best != null) sniffQueue.remove(best)
+        return best
+    }
+
+    private fun startSniff(embedUrl: String, cb: String, runId: String?, priority: Int = Int.MAX_VALUE) {
+        if (isCancelled(runId)) { emit(cb, null); return }
+        activity.runOnUiThread {
+            sniffQueue.addLast(QueuedSniff(embedUrl, cb, runId, priority))
+            pumpSniffQueue()
+        }
+    }
+
     /** result = {streamUrls:[], subtitles:[]} or null (nothing found / timeout). */
     @JavascriptInterface
-    fun sniffEmbed(embedUrl: String, cb: String) {
+    fun sniffEmbed(embedUrl: String, cb: String) = startSniff(embedUrl, cb, null)
+
+    /** Same as [sniffEmbed] but registered under [runId] so [cancelRun] can stop it. */
+    @JavascriptInterface
+    fun sniffEmbedRun(embedUrl: String, cb: String, runId: String) = startSniff(embedUrl, cb, runId.ifEmpty { null })
+
+    /**
+     * Like [sniffEmbedRun] plus a queue [priority] (0 = highest). When more sniffers are wanted
+     * than slots exist, the lowest priority number starts first. runId may be "" (no run).
+     */
+    @JavascriptInterface
+    fun sniffEmbedPrio(embedUrl: String, cb: String, runId: String, priority: Int) =
+        startSniff(embedUrl, cb, runId.ifEmpty { null }, if (priority < 0) Int.MAX_VALUE else priority)
+
+    /** Drop one sniff by its callback id: removed if still queued, destroyed if running. */
+    @JavascriptInterface
+    fun cancelSniff(cb: String) {
+        if (cb.isEmpty()) return
         activity.runOnUiThread {
-            StreamSniffer(activity, embedUrl) { res -> emit(cb, res) }.start()
+            sniffQueue.removeAll { it.cb == cb }
+            activeSniffers.filter { it.tag == cb }.forEach { it.cancel() }
         }
+    }
+
+    // ── Cancellation ──────────────────────────────────────────────────────────
+    /**
+     * Abort everything registered under [runId]: OkHttp calls, queued + running sniffer WebViews
+     * (destroyed on the UI thread), and Altcha loops. Idempotent; unknown ids are fine. A
+     * cancelled runId refuses any later work (JS gets an immediate "cancelled").
+     */
+    @JavascriptInterface
+    fun cancelRun(runId: String) {
+        if (runId.isBlank()) return
+        cancelledRuns.add(runId)
+        runCalls.remove(runId)?.toList()?.forEach { runCatching { it.cancel() } }
+        activity.runOnUiThread {
+            sniffQueue.removeAll { it.runId == runId }
+            activeSniffers.filter { it.runId == runId }.forEach { it.cancel() }   // copy: cancel() edits the list
+        }
+    }
+
+    // ── Probe ─────────────────────────────────────────────────────────────────
+    private class ProbeResult(val index: Int, val ok: Boolean, val reason: String?)
+    private class Fetched(val code: Int, val bytes: ByteArray)
+
+    /** One bounded GET using the playback header policy (+ extractor headers). */
+    private fun probeGet(
+        url: String, extra: JSONObject?, deadlineNs: Long, range: Boolean, limit: Int,
+        calls: MutableSet<Call>, runId: String?
+    ): Fetched {
+        val remainingMs = (deadlineNs - System.nanoTime()) / 1_000_000L
+        if (remainingMs <= 50) throw java.io.IOException("timeout")
+        val b = Request.Builder().url(url)
+        for ((k, v) in StreamProxy.probeHeaders(url)) b.header(k, v)
+        if (extra != null) for (k in extra.keys()) b.header(k, extra.optString(k))
+        if (range) b.header("Range", "bytes=0-2047")
+        b.header("Accept", "*/*")
+        val call = http.newBuilder().callTimeout(remainingMs, TimeUnit.MILLISECONDS).build().newCall(b.build())
+        calls.add(call)
+        track(runId, call)
+        try {
+            return call.execute().use { resp ->
+                val src = resp.body?.source()
+                val bytes = if (src != null) {
+                    src.request(limit.toLong())        // read at most `limit` bytes, then close
+                    src.buffer.readByteArray(minOf(src.buffer.size, limit.toLong()))
+                } else ByteArray(0)
+                Fetched(resp.code, bytes)
+            }
+        } finally {
+            calls.remove(call)
+            untrack(runId, call)
+        }
+    }
+
+    private fun firstUriLine(text: String): String? =
+        text.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() && !it.startsWith("#") }
+
+    private fun firstUriAfter(text: String, tag: String): String? {
+        var seen = false
+        for (raw in text.lineSequence()) {
+            val l = raw.trim()
+            if (l.startsWith(tag)) { seen = true; continue }
+            if (seen && l.isNotEmpty() && !l.startsWith("#")) return l
+        }
+        return null
+    }
+
+    private fun resolveUrl(base: String, ref: String): String? =
+        runCatching { base.toHttpUrlOrNull()?.resolve(ref)?.toString() }.getOrNull()
+
+    private fun probeOne(
+        index: Int, url: String, extra: JSONObject?, deadlineNs: Long,
+        calls: MutableSet<Call>, runId: String?
+    ): ProbeResult {
+        fun fail(reason: String) = ProbeResult(index, false, reason)
+        try {
+            val path = url.lowercase().substringBefore('?')
+            if (path.endsWith(".mp4") || path.endsWith(".webm") || path.endsWith(".mkv") || path.endsWith(".m4v")) {
+                val r = probeGet(url, extra, deadlineNs, true, 2048, calls, runId)
+                if (r.code != 200 && r.code != 206) return fail("http ${r.code}")
+                return if (r.bytes.isNotEmpty()) ProbeResult(index, true, null) else fail("empty body")
+            }
+
+            // HLS (or unknown): the playlist first.
+            val first = probeGet(url, extra, deadlineNs, false, 512 * 1024, calls, runId)
+            if (first.code !in 200..299) return fail("http ${first.code}")
+            var text = String(first.bytes, Charsets.UTF_8).trimStart('\uFEFF', ' ', '\n', '\r', '\t')
+            if (!text.startsWith("#EXTM3U")) {
+                // Not a playlist: accept real media bytes, reject HTML error/challenge pages.
+                return if (first.bytes.isNotEmpty() && !text.startsWith("<")) ProbeResult(index, true, null)
+                else fail("not a playlist")
+            }
+            var base = url
+            if (text.contains("#EXT-X-STREAM-INF")) {                     // master → first variant
+                val variant = firstUriAfter(text, "#EXT-X-STREAM-INF") ?: return fail("empty master")
+                val vUrl = resolveUrl(base, variant) ?: return fail("bad variant url")
+                val v = probeGet(vUrl, extra, deadlineNs, false, 512 * 1024, calls, runId)
+                if (v.code !in 200..299) return fail("variant http ${v.code}")
+                text = String(v.bytes, Charsets.UTF_8).trimStart('\uFEFF', ' ', '\n', '\r', '\t')
+                if (!text.startsWith("#EXTM3U")) return fail("variant not a playlist")
+                base = vUrl
+            }
+            val segRef = firstUriLine(text)
+            val mapRef = Regex("#EXT-X-MAP:[^\\n]*URI=\"([^\"]+)\"").find(text)?.groupValues?.get(1)
+            val target = segRef ?: mapRef ?: return fail("no segments")
+            val segUrl = resolveUrl(base, target) ?: return fail("bad segment url")
+            val seg = probeGet(segUrl, extra, deadlineNs, true, 2048, calls, runId)
+            if (seg.code != 200 && seg.code != 206) return fail("segment http ${seg.code}")
+            return if (seg.bytes.isNotEmpty()) ProbeResult(index, true, null) else fail("empty segment")
+        } catch (e: java.io.IOException) {
+            val m = e.message ?: ""
+            return fail(
+                if (m.contains("timeout", true) || System.nanoTime() >= deadlineNs) "timeout"
+                else if (m.contains("cancel", true)) "cancelled"
+                else m.take(40).ifEmpty { "network error" }
+            )
+        } catch (e: Exception) {
+            return fail(e.javaClass.simpleName)
+        }
+    }
+
+    /**
+     * req = {urls:[{url, headers?{}}...], timeoutMs?, runId?}. Probes up to 3 mirrors in parallel
+     * and succeeds as soon as ANY one is playable.
+     * result = {ok, index?, reason?, ms}
+     */
+    @JavascriptInterface
+    fun probeStream(reqJson: String, cb: String) {
+        io.execute {
+            val t0 = System.nanoTime()
+            val out = JSONObject()
+            val calls: MutableSet<Call> = Collections.synchronizedSet(HashSet())
+            try {
+                val req = JSONObject(reqJson)
+                val runId = req.optString("runId").takeIf { it.isNotEmpty() }
+                val timeoutMs = req.optLong("timeoutMs", 6000L).coerceIn(500L, 20000L)
+                val urls = req.optJSONArray("urls") ?: JSONArray()
+                val n = minOf(urls.length(), 3)
+                when {
+                    n == 0 -> out.put("ok", false).put("reason", "no stream urls")
+                    isCancelled(runId) -> out.put("ok", false).put("reason", "cancelled")
+                    else -> {
+                        val deadline = t0 + timeoutMs * 1_000_000L
+                        val ecs = ExecutorCompletionService<ProbeResult>(io)
+                        for (i in 0 until n) {
+                            val o = urls.getJSONObject(i)
+                            ecs.submit(Callable {
+                                probeOne(i, o.getString("url"), o.optJSONObject("headers"), deadline, calls, runId)
+                            })
+                        }
+                        var okRes: ProbeResult? = null
+                        var firstReason: String? = null
+                        var failed = 0
+                        var timedOut = false
+                        while (failed < n && okRes == null) {
+                            val remaining = (deadline - System.nanoTime()) / 1_000_000L
+                            if (remaining <= 0) { timedOut = true; break }
+                            val fut = ecs.poll(remaining, TimeUnit.MILLISECONDS)
+                            if (fut == null) { timedOut = true; break }
+                            val r = try { fut.get() } catch (e: Exception) { ProbeResult(-1, false, "probe error") }
+                            if (r.ok) okRes = r else { failed++; if (firstReason == null) firstReason = r.reason }
+                        }
+                        out.put("ok", okRes != null)
+                        if (okRes != null) out.put("index", okRes.index)
+                        else out.put(
+                            "reason",
+                            if (isCancelled(runId)) "cancelled" else if (timedOut) "timeout" else (firstReason ?: "failed")
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                out.put("ok", false)
+                out.put("reason", e.message?.take(40) ?: "probe error")
+            } finally {
+                // Stop the slower mirrors; no need to keep downloading once we know.
+                calls.toList().forEach { runCatching { it.cancel() } }
+            }
+            out.put("ms", (System.nanoTime() - t0) / 1_000_000L)
+            emit(cb, out)
+        }
+    }
+
+    companion object {
+        /** Hidden sniffer WebViews allowed at once; more queue. */
+        private const val MAX_CONCURRENT_SNIFFERS = 2
     }
 }

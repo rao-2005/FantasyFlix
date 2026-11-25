@@ -26,10 +26,17 @@ import java.net.URI
  * subtitles, and auto-clicks play buttons. Resolves with the captured URLs
  * (1.2s after the first hit so mirror manifests can arrive) or null on timeout.
  * Must be constructed/started on the UI thread.
+ *
+ * [cancel] tears the WebView down immediately without reporting a result (used when a
+ * parallel server race has a winner, so losing servers stop consuming CPU/network while
+ * the user's video plays). [onClosed] fires exactly once on any teardown (finish or cancel).
  */
 class StreamSniffer(
     private val activity: Activity,
     private val embedUrl: String,
+    val runId: String? = null,
+    val tag: String? = null,                 // JS callback id; lets one sniff be cancelled individually
+    private val onClosed: (() -> Unit)? = null,
     private val onResult: (JSONObject?) -> Unit
 ) {
     private val main = Handler(Looper.getMainLooper())
@@ -46,6 +53,7 @@ class StreamSniffer(
 
     @SuppressLint("SetJavaScriptEnabled")
     fun start() {
+        if (finished) return                      // cancelled before it ever started
         val wv = WebView(activity)
         webView = wv
         wv.settings.apply {
@@ -81,6 +89,31 @@ class StreamSniffer(
             }
 
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = false
+
+            // Fail fast when the provider page itself is clearly gone, instead of waiting 12s.
+            // Only unambiguous cases: 404/410 and connection/DNS failures on the MAIN frame.
+            // (403/503 are deliberately NOT here: Cloudflare challenge pages use them and the
+            // page script clears the challenge.)
+            override fun onReceivedHttpError(
+                view: WebView, request: WebResourceRequest, errorResponse: WebResourceResponse
+            ) {
+                if (request.isForMainFrame && (errorResponse.statusCode == 404 || errorResponse.statusCode == 410) &&
+                    synchronized(streams) { streams.isEmpty() }
+                ) main.post { finish(false) }
+            }
+
+            override fun onReceivedError(
+                view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError
+            ) {
+                if (!request.isForMainFrame) return
+                when (error.errorCode) {
+                    android.webkit.WebViewClient.ERROR_HOST_LOOKUP,
+                    android.webkit.WebViewClient.ERROR_CONNECT,
+                    android.webkit.WebViewClient.ERROR_BAD_URL,
+                    android.webkit.WebViewClient.ERROR_UNSUPPORTED_SCHEME ->
+                        if (synchronized(streams) { streams.isEmpty() }) main.post { finish(false) }
+                }
+            }
         }
 
         // Provider main-frame loads should look like a normal page.
@@ -178,25 +211,41 @@ class StreamSniffer(
         } catch (_: Exception) { /* ignore malformed probe output */ }
     }
 
-    private fun finish(success: Boolean) {
-        if (finished) return
+    /** Stop everything and release the WebView. Idempotent; returns false if already closed. */
+    private fun teardown(): Boolean {
+        if (finished) return false
         finished = true
-        clickRunnable?.let { main.removeCallbacks(it) }
+        main.removeCallbacksAndMessages(null)          // click loop, 12s timeout, 1.2s settle timers
+        clickRunnable = null
         webView?.let { wv ->
             runCatching {
                 wv.stopLoading()
+                wv.webViewClient = WebViewClient()      // drop our interceptor reference
                 (wv.parent as? ViewGroup)?.removeView(wv)
                 wv.destroy()
             }
         }
         webView = null
-        if (success && streams.isNotEmpty()) {
+        runCatching { onClosed?.invoke() }
+        return true
+    }
+
+    /** Abort without reporting a result. Safe to call from any thread. */
+    fun cancel() {
+        if (Looper.myLooper() == Looper.getMainLooper()) teardown()
+        else main.post { teardown() }
+    }
+
+    private fun finish(success: Boolean) {
+        if (finished) return
+        val snapshot = synchronized(streams) { ArrayList(streams) }
+        val subSnapshot = synchronized(subs) { ArrayList(subs) }
+        if (!teardown()) return
+        if (success && snapshot.isNotEmpty()) {
             val res = JSONObject()
-            res.put("streamUrls", JSONArray(synchronized(streams) { ArrayList(streams) }))
+            res.put("streamUrls", JSONArray(snapshot))
             val sarr = JSONArray()
-            synchronized(subs) {
-                for (s in subs) sarr.put(JSONObject().put("label", "Provider Subtitle").put("lang", "en").put("url", s))
-            }
+            for (s in subSnapshot) sarr.put(JSONObject().put("label", "Provider Subtitle").put("lang", "en").put("url", s))
             res.put("subtitles", sarr)
             onResult(res)
         } else {

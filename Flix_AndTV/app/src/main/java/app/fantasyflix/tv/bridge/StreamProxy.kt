@@ -169,6 +169,22 @@ object StreamProxy {
         return null
     }
 
+    /**
+     * Headers the playback path ([intercept]) would send for [url]: User-Agent plus the
+     * Referer/Origin chosen by the same host policy. Used by the native stream probe so it
+     * checks exactly what hls.js will receive. Hosts without a policy get only the UA.
+     */
+    fun probeHeaders(url: String): Map<String, String> {
+        val out = LinkedHashMap<String, String>()
+        out["User-Agent"] = CHROME_UA
+        val policy = runCatching { policyFor(Uri.parse(url)) }.getOrNull() ?: return out
+        if (!policy.stripReferer) {
+            policy.referer?.let { out["Referer"] = it }
+            policy.origin?.let { out["Origin"] = it }
+        }
+        return out
+    }
+
     fun shouldProxy(uri: Uri): Boolean {
         val scheme = uri.scheme ?: return false
         if (scheme != "http" && scheme != "https") return false
