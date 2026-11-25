@@ -1,21 +1,14 @@
-import React, { useEffect } from 'react';
-import { StyleSheet, View, Text, Dimensions, Modal, Pressable, Platform } from 'react-native';
 import { BlurView } from 'expo-blur';
-import { GestureDetector, Gesture } from 'react-native-gesture-handler';
+import React, { useEffect } from 'react';
+import { Modal, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-gesture-handler';
 import Animated, {
-  useSharedValue,
-  useAnimatedStyle,
-  withSpring,
-  withTiming,
   runOnJS,
-  interpolate,
-  Extrapolation,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
 } from 'react-native-reanimated';
 import { useTheme } from '../../constants/ThemeContext';
-import { SPRING_PRESETS } from '../../utils/animations';
-
-const { height: SCREEN_HEIGHT } = Dimensions.get('window');
-const SHEET_HEIGHT = SCREEN_HEIGHT * 0.55; // 55% of screen height
 
 interface AnimatedBottomSheetProps {
   visible: boolean;
@@ -31,62 +24,63 @@ export const AnimatedBottomSheet: React.FC<AnimatedBottomSheetProps> = ({
   children,
 }) => {
   const theme = useTheme();
-  const translateY = useSharedValue(SCREEN_HEIGHT);
-  const backdropOpacity = useSharedValue(0);
+  // Always read live window dimensions — works in portrait AND landscape/fullscreen
+  const { height: windowHeight } = useWindowDimensions();
+  const SHEET_HEIGHT = windowHeight * 0.55;
 
-  // Sync animation with visible prop
+  const translateY = useSharedValue(windowHeight);
+  const backdropOpacity = useSharedValue(0);
+  // Keep dismiss threshold accessible on the UI thread without stale JS closure
+  const dismissThresholdSV = useSharedValue(SHEET_HEIGHT * 0.4);
+
+  // Keep shared values in sync with window height changes (orientation changes)
+  useEffect(() => {
+    dismissThresholdSV.value = windowHeight * 0.55 * 0.4;
+  }, [windowHeight]);
+
+  // Open / close animations
   useEffect(() => {
     if (visible) {
       translateY.value = withTiming(0, { duration: 250 });
       backdropOpacity.value = withTiming(1, { duration: 250 });
     } else {
-      translateY.value = withTiming(SCREEN_HEIGHT, { duration: 250 });
+      translateY.value = withTiming(windowHeight, { duration: 250 });
       backdropOpacity.value = withTiming(0, { duration: 250 });
     }
-  }, [visible]);
+  }, [visible, windowHeight]);
 
   const handleClose = () => {
     backdropOpacity.value = withTiming(0, { duration: 220 });
-    translateY.value = withTiming(SCREEN_HEIGHT, { duration: 220 }, (finished) => {
+    translateY.value = withTiming(windowHeight, { duration: 220 }, (finished) => {
       if (finished) {
         runOnJS(onClose)();
       }
     });
   };
 
+  // Pan gesture runs on the UI thread — reads dismissThresholdSV directly (no stale closure)
   const panGesture = Gesture.Pan()
     .onChange((event) => {
-      let nextY = event.translationY;
-      if (nextY < 0) {
-        // Rubber-band overdrag: compress movement above the snap point
-        nextY = nextY * 0.2;
-      }
+      const nextY = event.translationY < 0
+        ? event.translationY * 0.2  // rubber-band overdrag
+        : event.translationY;
       translateY.value = nextY;
     })
     .onEnd((event) => {
-      const dragDistance = event.translationY;
-      const velocity = event.velocityY;
-
-      // Dismiss if dragged past 40% of sheet height or swipe velocity is fast
-      if (dragDistance > SHEET_HEIGHT * 0.4 || velocity > 800) {
+      if (event.translationY > dismissThresholdSV.value || event.velocityY > 800) {
         runOnJS(handleClose)();
       } else {
-        // Snap back to open position
         translateY.value = withTiming(0, { duration: 200 });
       }
     });
 
-  const sheetStyle = useAnimatedStyle(() => {
-    return {
-      transform: [{ translateY: translateY.value }],
-    };
-  });
+  const sheetStyle = useAnimatedStyle(() => ({
+    transform: [{ translateY: translateY.value }],
+  }));
 
-  const backdropStyle = useAnimatedStyle(() => {
-    return {
-      opacity: backdropOpacity.value,
-    };
-  });
+  const backdropStyle = useAnimatedStyle(() => ({
+    opacity: backdropOpacity.value,
+  }));
 
   return (
     <Modal
@@ -94,16 +88,23 @@ export const AnimatedBottomSheet: React.FC<AnimatedBottomSheetProps> = ({
       visible={visible}
       animationType="none"
       onRequestClose={handleClose}
+      // Required on iOS so the modal re-orients itself in landscape/fullscreen without crashing
+      supportedOrientations={['portrait', 'portrait-upside-down', 'landscape', 'landscape-left', 'landscape-right']}
     >
-      <View style={styles.container}>
-        {/* Backdrop overlay */}
+      {/*
+        GestureHandlerRootView is required inside a Modal on iOS — without it,
+        react-native-gesture-handler cannot find its root context and crashes
+        when the parent view has a ScreenOrientation lock active (e.g. fullscreen landscape).
+      */}
+      <GestureHandlerRootView style={styles.container}>
+        {/* Blurred backdrop */}
         <Animated.View style={[StyleSheet.absoluteFill, backdropStyle]}>
           <Pressable style={StyleSheet.absoluteFill} onPress={handleClose}>
             <BlurView intensity={25} tint="dark" style={StyleSheet.absoluteFill} />
           </Pressable>
         </Animated.View>
 
-        {/* Bottom Sheet Frame */}
+        {/* Bottom Sheet */}
         <GestureDetector gesture={panGesture}>
           <Animated.View
             style={[
@@ -121,27 +122,30 @@ export const AnimatedBottomSheet: React.FC<AnimatedBottomSheetProps> = ({
               sheetStyle,
             ]}
           >
-            {/* Grab Handle */}
+            {/* Grab handle */}
             <View style={styles.handleContainer}>
               <View style={[styles.handle, { backgroundColor: theme.colors.border }]} />
             </View>
 
-            {/* Optional Title Header */}
+            {/* Title */}
             {title && (
               <View style={styles.header}>
-                <Text style={[styles.titleText, { color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.hero }]}>
+                <Text
+                  style={[
+                    styles.titleText,
+                    { color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.hero },
+                  ]}
+                >
                   {title}
                 </Text>
               </View>
             )}
 
-            {/* Sheet Content Area */}
-            <View style={styles.content}>
-              {children}
-            </View>
+            {/* Content */}
+            <View style={styles.content}>{children}</View>
           </Animated.View>
         </GestureDetector>
-      </View>
+      </GestureHandlerRootView>
     </Modal>
   );
 };

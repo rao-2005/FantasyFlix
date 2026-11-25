@@ -9,8 +9,6 @@ import {
   Platform,
   ActivityIndicator,
   Modal,
-  FlatList,
-  TextInput,
   PanResponder,
   GestureResponderEvent,
   BackHandler,
@@ -23,7 +21,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
 import { SubtitleCue, SubtitleTrack, parseSubtitles, fetchSubtitleContent, resolvePlayerBaseUrl } from '../../api/streamExtraction';
 import { HLS_JS_SOURCE } from '../../constants/hlsScript';
-import { AnimatedBottomSheet } from '../ui/AnimatedBottomSheet';
+import { PlayerSettingsPopup, SubtitlesPopup } from './PlayerSettingsPopup';
 
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
 export const DEFAULT_PLAYER_HEIGHT = Math.round(SCREEN_WIDTH * (9 / 16));
@@ -63,6 +61,7 @@ export interface CustomPhonePlayerProps {
   onMirrorChange?: (index: number) => void;
   onAllMirrorsFailed?: () => void;
   onFullscreenChange?: (isFullscreen: boolean) => void;
+  initialFullscreen?: boolean;
   // Watch Party props
   isWPActive?: boolean;
   isWPHost?: boolean;
@@ -389,6 +388,7 @@ export function CustomPhonePlayer({
   onMirrorChange,
   onAllMirrorsFailed,
   onFullscreenChange,
+  initialFullscreen = false,
   isWPActive = false,
   isWPHost = false,
   targetIsPlaying,
@@ -505,7 +505,14 @@ export function CustomPhonePlayer({
 
   // UI Visibility & Gestures
   const [showControls, setShowControls] = useState(true);
-  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(initialFullscreen);
+
+  // If we mount in fullscreen (e.g. next episode while in landscape), lock orientation immediately
+  useEffect(() => {
+    if (initialFullscreen) {
+      ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.LANDSCAPE).catch(() => {});
+    }
+  }, []);
   const controlsTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastTapRef = useRef<{ time: number; side: 'left' | 'right' } | null>(null);
   const [seekBadge, setSeekBadge] = useState<{ side: 'left' | 'right'; id: number } | null>(null);
@@ -1273,7 +1280,21 @@ export function CustomPhonePlayer({
 
               {/* Next Episode Button */}
               {hasNextEpisode && onNextEpisode && (
-                <TouchableOpacity style={styles.bottomActionBtn} onPress={onNextEpisode}>
+                <TouchableOpacity
+                  style={styles.bottomActionBtn}
+                  onPress={async () => {
+                    // If in fullscreen, re-lock landscape AFTER episode changes
+                    // so the new episode doesn't revert to portrait
+                    if (isFullscreen) {
+                      onNextEpisode();
+                      try {
+                        await ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.LANDSCAPE);
+                      } catch {}
+                    } else {
+                      onNextEpisode();
+                    }
+                  }}
+                >
                   <Text style={[styles.bottomActionText, { color: '#FFF' }]}>Next Ep</Text>
                   <Ionicons name="play-skip-forward" size={15} color="#FFF" />
                 </TouchableOpacity>
@@ -1294,286 +1315,57 @@ export function CustomPhonePlayer({
         </View>
       )}
 
-      {/* ── SETTINGS BOTTOM SHEET ── */}
-      <AnimatedBottomSheet
+      {/* ── SETTINGS POPUP ── */}
+      <PlayerSettingsPopup
         visible={showSettingsSheet}
         onClose={() => setShowSettingsSheet(false)}
-        title="Playback Settings"
-      >
-        <View style={styles.sheetContent}>
-          {/* Tab Bar */}
-          <View style={styles.tabRow}>
-            <TouchableOpacity
-              style={[
-                styles.tabBtn,
-                activeSettingsTab === 'language' && [styles.activeTabBtn, { borderColor: accentColor }],
-              ]}
-              onPress={() => setActiveSettingsTab('language')}
-            >
-              <Text
-                style={[
-                  styles.tabText,
-                  activeSettingsTab === 'language' && { color: accentColor, fontWeight: '700' },
-                ]}
-              >
-                Language
-              </Text>
-            </TouchableOpacity>
+        accentColor={accentColor}
+        activeTab={activeSettingsTab}
+        onTabChange={setActiveSettingsTab}
+        availableLanguages={availableLanguages}
+        currentLanguage={currentLanguage}
+        onSelectLanguage={(item) => handleSelectLanguage(item)}
+        streamUrls={streamUrls}
+        currentMirrorIndex={currentMirrorIndex}
+        onSelectMirror={(idx) => {
+          setCurrentMirrorIndex(idx);
+          onMirrorChange?.(idx);
+          setShowSettingsSheet(false);
+        }}
+        selectedSpeed={selectedSpeed}
+        onSelectSpeed={(s) => {
+          setSelectedSpeed(s);
+          webViewRef.current?.injectJavaScript(`window.__player?.setRate(${s}); true;`);
+          setShowSettingsSheet(false);
+        }}
+        qualities={qualities}
+        selectedQuality={selectedQuality}
+        onSelectQuality={(level) => {
+          setSelectedQuality(level);
+          if (level === 'auto') {
+            webViewRef.current?.injectJavaScript(`window.__player?.setLevel(-1); true;`);
+          } else {
+            webViewRef.current?.injectJavaScript(`window.__player?.setLevel(${level}); true;`);
+          }
+          setShowSettingsSheet(false);
+        }}
+      />
 
-            <TouchableOpacity
-              style={[
-                styles.tabBtn,
-                activeSettingsTab === 'mirror' && [styles.activeTabBtn, { borderColor: accentColor }],
-              ]}
-              onPress={() => setActiveSettingsTab('mirror')}
-            >
-              <Text
-                style={[
-                  styles.tabText,
-                  activeSettingsTab === 'mirror' && { color: accentColor, fontWeight: '700' },
-                ]}
-              >
-                Mirrors
-              </Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={[
-                styles.tabBtn,
-                activeSettingsTab === 'speed' && [styles.activeTabBtn, { borderColor: accentColor }],
-              ]}
-              onPress={() => setActiveSettingsTab('speed')}
-            >
-              <Text
-                style={[
-                  styles.tabText,
-                  activeSettingsTab === 'speed' && { color: accentColor, fontWeight: '700' },
-                ]}
-              >
-                Speed ({selectedSpeed}x)
-              </Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={[
-                styles.tabBtn,
-                activeSettingsTab === 'quality' && [styles.activeTabBtn, { borderColor: accentColor }],
-              ]}
-              onPress={() => setActiveSettingsTab('quality')}
-            >
-              <Text
-                style={[
-                  styles.tabText,
-                  activeSettingsTab === 'quality' && { color: accentColor, fontWeight: '700' },
-                ]}
-              >
-                Quality
-              </Text>
-            </TouchableOpacity>
-          </View>
-
-          {/* Languages Tab */}
-          {activeSettingsTab === 'language' && (
-            <View style={styles.optionsList}>
-              {availableLanguages.length > 0 ? (
-                availableLanguages.map((item: AvailableLanguageItem, idx: number) => {
-                  const isCur = item.label.toLowerCase() === currentLanguage.toLowerCase();
-                  return (
-                    <TouchableOpacity
-                      key={`${item.label}-${idx}`}
-                      style={[styles.sheetOption, isCur && { backgroundColor: `${accentColor}20` }]}
-                      onPress={() => handleSelectLanguage(item)}
-                    >
-                      <Ionicons name="globe-outline" size={18} color={isCur ? accentColor : '#FFF'} />
-                      <Text style={[styles.sheetOptionText, isCur && { color: accentColor, fontWeight: '700' }]}>
-                        {item.label}
-                      </Text>
-                      {isCur && <Ionicons name="checkmark" size={18} color={accentColor} />}
-                    </TouchableOpacity>
-                  );
-                })
-              ) : (
-                <View style={{ paddingVertical: 10, paddingHorizontal: 4 }}>
-                  <TouchableOpacity
-                    style={[styles.sheetOption, { backgroundColor: `${accentColor}20` }]}
-                    activeOpacity={0.8}
-                  >
-                    <Ionicons name="volume-high-outline" size={18} color={accentColor} />
-                    <Text style={[styles.sheetOptionText, { color: accentColor, fontWeight: '700' }]}>
-                      {currentLanguage || 'Default (Original Audio)'}
-                    </Text>
-                    <Ionicons name="checkmark" size={18} color={accentColor} />
-                  </TouchableOpacity>
-                  <Text style={{ color: 'rgba(255,255,255,0.45)', fontSize: 12, marginTop: 12, lineHeight: 18 }}>
-                    Playing default audio track. For multi-language dubs, switch to Viduki or FilmU from the server list below.
-                  </Text>
-                </View>
-              )}
-            </View>
-          )}
-
-          {/* Mirrors Tab */}
-          {activeSettingsTab === 'mirror' && (
-            <View style={styles.optionsList}>
-              {streamUrls.map((_, idx) => {
-                const isCur = idx === currentMirrorIndex;
-                return (
-                  <TouchableOpacity
-                    key={idx}
-                    style={[styles.sheetOption, isCur && { backgroundColor: `${accentColor}20` }]}
-                    onPress={() => {
-                      setCurrentMirrorIndex(idx);
-                      onMirrorChange?.(idx);
-                      setShowSettingsSheet(false);
-                    }}
-                  >
-                    <Ionicons name="server-outline" size={18} color={isCur ? accentColor : '#FFF'} />
-                    <Text style={[styles.sheetOptionText, isCur && { color: accentColor, fontWeight: '700' }]}>
-                      Mirror {idx + 1}
-                    </Text>
-                    {isCur && <Ionicons name="checkmark" size={18} color={accentColor} />}
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-          )}
-
-          {/* Speed Tab */}
-          {activeSettingsTab === 'speed' && (
-            <View style={styles.optionsList}>
-              {SPEED_OPTIONS.map(s => {
-                const isCur = selectedSpeed === s;
-                return (
-                  <TouchableOpacity
-                    key={s}
-                    style={[styles.sheetOption, isCur && { backgroundColor: `${accentColor}20` }]}
-                    onPress={() => {
-                      setSelectedSpeed(s);
-                      webViewRef.current?.injectJavaScript(`window.__player?.setRate(${s}); true;`);
-                      setShowSettingsSheet(false);
-                    }}
-                  >
-                    <Text style={[styles.sheetOptionText, isCur && { color: accentColor, fontWeight: '700' }]}>
-                      {s === 1 ? '1.0x (Normal)' : `${s}x`}
-                    </Text>
-                    {isCur && <Ionicons name="checkmark" size={18} color={accentColor} />}
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-          )}
-
-          {/* Quality Tab */}
-          {activeSettingsTab === 'quality' && (
-            <View style={styles.optionsList}>
-              <TouchableOpacity
-                style={[styles.sheetOption, selectedQuality === 'auto' && { backgroundColor: `${accentColor}20` }]}
-                onPress={() => {
-                  setSelectedQuality('auto');
-                  webViewRef.current?.injectJavaScript(`window.__player?.setLevel(-1); true;`);
-                  setShowSettingsSheet(false);
-                }}
-              >
-                <Text
-                  style={[
-                    styles.sheetOptionText,
-                    selectedQuality === 'auto' && { color: accentColor, fontWeight: '700' },
-                  ]}
-                >
-                  Auto (Adaptive)
-                </Text>
-                {selectedQuality === 'auto' && <Ionicons name="checkmark" size={18} color={accentColor} />}
-              </TouchableOpacity>
-
-              {qualities.map(q => {
-                const isCur = selectedQuality === q.level;
-                return (
-                  <TouchableOpacity
-                    key={q.level}
-                    style={[styles.sheetOption, isCur && { backgroundColor: `${accentColor}20` }]}
-                    onPress={() => {
-                      setSelectedQuality(q.level);
-                      webViewRef.current?.injectJavaScript(`window.__player?.setLevel(${q.level}); true;`);
-                      setShowSettingsSheet(false);
-                    }}
-                  >
-                    <Text style={[styles.sheetOptionText, isCur && { color: accentColor, fontWeight: '700' }]}>
-                      {q.height}p
-                    </Text>
-                    {isCur && <Ionicons name="checkmark" size={18} color={accentColor} />}
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-          )}
-        </View>
-      </AnimatedBottomSheet>
-
-      {/* ── SUBTITLES BOTTOM SHEET ── */}
-      <AnimatedBottomSheet
+      {/* ── SUBTITLES POPUP ── */}
+      <SubtitlesPopup
         visible={showSubtitlesSheet}
         onClose={() => setShowSubtitlesSheet(false)}
-        title="Subtitles / Captions"
-      >
-        <View style={styles.sheetContent}>
-          {subtitles.length > 5 && (
-            <View style={styles.searchBox}>
-              <Ionicons name="search" size={16} color="rgba(255,255,255,0.4)" />
-              <TextInput
-                style={styles.searchInput}
-                placeholder="Search languages…"
-                placeholderTextColor="rgba(255,255,255,0.4)"
-                value={subtitleSearch}
-                onChangeText={setSubtitleSearch}
-              />
-            </View>
-          )}
-
-          <TouchableOpacity
-            style={[styles.sheetOption, selectedSubtitleIndex === -1 && { backgroundColor: `${accentColor}20` }]}
-            onPress={() => {
-              setSelectedSubtitleIndex(-1);
-              setShowSubtitlesSheet(false);
-            }}
-          >
-            <Ionicons name="close-circle-outline" size={18} color={selectedSubtitleIndex === -1 ? accentColor : '#FFF'} />
-            <Text
-              style={[
-                styles.sheetOptionText,
-                selectedSubtitleIndex === -1 && { color: accentColor, fontWeight: '700' },
-              ]}
-            >
-              Off
-            </Text>
-            {selectedSubtitleIndex === -1 && <Ionicons name="checkmark" size={18} color={accentColor} />}
-          </TouchableOpacity>
-
-          <FlatList
-            data={filteredSubtitles}
-            keyExtractor={(_, i) => String(i)}
-            style={{ maxHeight: 280 }}
-            showsVerticalScrollIndicator={false}
-            renderItem={({ item, index }) => {
-              const isCur = selectedSubtitleIndex === index;
-              return (
-                <TouchableOpacity
-                  style={[styles.sheetOption, isCur && { backgroundColor: `${accentColor}20` }]}
-                  onPress={() => {
-                    setSelectedSubtitleIndex(index);
-                    setShowSubtitlesSheet(false);
-                  }}
-                >
-                  <Ionicons name="chatbubble-outline" size={16} color={isCur ? accentColor : '#FFF'} />
-                  <Text style={[styles.sheetOptionText, isCur && { color: accentColor, fontWeight: '700' }]}>
-                    {item.label}
-                  </Text>
-                  {isCur && <Ionicons name="checkmark" size={18} color={accentColor} />}
-                </TouchableOpacity>
-              );
-            }}
-          />
-        </View>
-      </AnimatedBottomSheet>
+        accentColor={accentColor}
+        subtitles={subtitles}
+        filteredSubtitles={filteredSubtitles}
+        selectedSubtitleIndex={selectedSubtitleIndex}
+        subtitleSearch={subtitleSearch}
+        onSearchChange={setSubtitleSearch}
+        onSelectSubtitle={(index) => {
+          setSelectedSubtitleIndex(index);
+          setShowSubtitlesSheet(false);
+        }}
+      />
     </View>
   );
 }

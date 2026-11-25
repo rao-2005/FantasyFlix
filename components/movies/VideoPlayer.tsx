@@ -344,6 +344,7 @@ export function VideoPlayer({
   const initProviders = useProviderStore(s => s.init);
   const addToHistory = useHistoryStore(s => s.addToHistory);
   const getHistoryItem = useHistoryStore(s => s.getHistoryItem);
+  const historyList = useHistoryStore(s => s.history);
 
   // Continuity — cross-device "continue watching here"
   const continuityLinked = useContinuityStore(s => s.isLinked);
@@ -459,6 +460,16 @@ export function VideoPlayer({
       saveProgress(tmdbId, season, episode, resumeProgressProp);
     } else {
       loadProgress(tmdbId, season, episode).then((val) => {
+        // Fall back to unified watch history (covers progress saved while watching offline
+        // or under a different id for the same title)
+        if (!(val > 0)) {
+          const h = getHistoryItem(tmdbId, title);
+          const rec = mediaType === 'tv'
+            ? (h?.episodes?.[`s${season}e${episode}`]
+                ?? (h?.seasonNumber === season && h?.episodeNumber === episode ? h : undefined))
+            : h;
+          if (rec && rec.progress > 5 && !(rec.duration > 0 && rec.progress / rec.duration >= 0.95)) val = rec.progress;
+        }
         setResumeAt(val);
         localProgressRef.current = val;
         saveCurrentProgressRef.current(); // Save immediately on episode/season switch
@@ -667,6 +678,14 @@ export function VideoPlayer({
           label += ` (${epData.air_date})`;
         }
       }
+    }
+    const hItem = historyList.find(h => h.type === mediaType && (String(h.id) === String(tmdbId) || h.aliases?.includes(String(tmdbId)) || h.title === title));
+    const rec = hItem?.episodes?.[`s${season}e${epNum}`]
+      ?? (hItem?.seasonNumber === season && hItem?.episodeNumber === epNum ? hItem : undefined);
+    if (rec && rec.progress > 0) {
+      const done = rec.duration > 0 && rec.progress / rec.duration >= 0.95;
+      const isLast = hItem?.seasonNumber === season && hItem?.episodeNumber === epNum;
+      label += done ? '  ✓ Watched' : isLast ? `  ▶ Continue ${Math.max(1, Math.floor(rec.progress / 60))}m` : `  ${Math.max(1, Math.floor(rec.progress / 60))}m watched`;
     }
     return { label, value: epNum };
   });

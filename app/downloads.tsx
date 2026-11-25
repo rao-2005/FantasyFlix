@@ -57,7 +57,11 @@ export default function DownloadsScreen() {
     if (item.status === 'completed' && item.localUri) {
       router.push({
         pathname: '/local-player',
-        params: { filePath: item.localUri, title: item.title }
+        params: {
+          filePath: item.localUri, title: item.title,
+          tmdbId: String(item.tmdbId), mediaType: item.media_type, poster: item.poster_path,
+          ...(item.media_type === 'tv' && { season: String(item.season ?? 1), episode: String(item.episode ?? 1) }),
+        }
       } as any);
     } else if (item.status === 'downloading') {
       Alert.alert('Downloading', 'Please wait for the download to finish.');

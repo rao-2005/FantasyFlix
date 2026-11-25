@@ -1,4 +1,4 @@
-import React, { useRef, useState, useCallback } from 'react';
+import React, { useRef, useState, useCallback, useEffect } from 'react';
 import { View, StyleSheet, TouchableOpacity, Platform, Text } from 'react-native';
 import { VLCPlayer } from 'react-native-vlc-media-player';
 import { useLocalSearchParams, useRouter, useFocusEffect } from 'expo-router';
@@ -6,6 +6,7 @@ import * as ScreenOrientation from 'expo-screen-orientation';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from '../constants/ThemeContext';
 import { StatusBar } from 'expo-status-bar';
+import { useHistoryStore } from '../store/historyStore';
 
 const isIOS = Platform.OS === 'ios';
 
@@ -18,12 +19,66 @@ const isIOS = Platform.OS === 'ios';
  *   - .mp4 / .mkv / .ts — VLC decodes all of these reliably on both OS.
  */
 export default function LocalPlayerScreen() {
-  const { filePath, title } = useLocalSearchParams();
+  const { filePath, title, tmdbId, mediaType, season, episode, poster } = useLocalSearchParams<{
+    filePath?: string; title?: string; tmdbId?: string; mediaType?: string;
+    season?: string; episode?: string; poster?: string;
+  }>();
   const router = useRouter();
   const theme = useTheme();
 
   const vlcRef = useRef<any>(null);
   const [orientationReady, setOrientationReady] = useState(false);
+
+  // ── Unified watch history: offline plays read/write the same entry as online ──
+  const addToHistory = useHistoryStore(s => s.addToHistory);
+  const getHistoryItem = useHistoryStore(s => s.getHistoryItem);
+  const type: 'movie' | 'tv' = mediaType === 'tv' ? 'tv' : 'movie';
+  const sNum = season ? parseInt(season, 10) : undefined;
+  const eNum = episode ? parseInt(episode, 10) : undefined;
+  const trackable = !!tmdbId;
+  const lastSavedRef = useRef(0);
+  const progressRef = useRef({ t: 0, d: 0 });
+  const seekedRef = useRef(false);
+  const [seekFraction, setSeekFraction] = useState<number | undefined>(undefined);
+
+  const saveHistory = useCallback(() => {
+    if (!trackable) return;
+    const { t, d } = progressRef.current;
+    if (t < 1) return;
+    addToHistory({
+      id: String(tmdbId), type,
+      title: String(title || ''),
+      thumbnail: String(poster || ''),
+      progress: Math.floor(t), duration: Math.floor(d),
+      seasonNumber: type === 'tv' ? sNum : undefined,
+      episodeNumber: type === 'tv' ? eNum : undefined,
+    });
+  }, [trackable, tmdbId, type, title, poster, sNum, eNum, addToHistory]);
+
+  const handleProgress = useCallback((e: any) => {
+    const cur = (e?.currentTime ?? 0) / 1000;
+    const dur = (e?.duration ?? 0) / 1000;
+    if (dur > 0) progressRef.current.d = dur;
+    // Resume from saved position once duration is known
+    if (!seekedRef.current && dur > 0) {
+      seekedRef.current = true;
+      const h = trackable ? getHistoryItem(String(tmdbId), String(title || '')) : undefined;
+      const rec = type === 'tv'
+        ? (h?.episodes?.[`s${sNum}e${eNum}`] ?? (h?.seasonNumber === sNum && h?.episodeNumber === eNum ? h : undefined))
+        : h;
+      if (rec && rec.progress > 5 && rec.progress < dur * 0.95) setSeekFraction(rec.progress / dur);
+      return;
+    }
+    if (!seekedRef.current) return;
+    progressRef.current.t = cur;
+    if (Date.now() - lastSavedRef.current > 5000) {
+      lastSavedRef.current = Date.now();
+      saveHistory();
+    }
+  }, [trackable, tmdbId, title, type, sNum, eNum, getHistoryItem, saveHistory]);
+
+  // Final save on leave
+  useEffect(() => () => { saveHistory(); }, [saveHistory]);
 
   // Lock orientation to landscape on mount, restore on unmount
   useFocusEffect(
@@ -75,6 +130,8 @@ export default function LocalPlayerScreen() {
           style={StyleSheet.absoluteFill}
           resizeMode="contain"
           source={{ uri: sourceUri }}
+          seek={seekFraction}
+          onProgress={handleProgress}
           // @ts-ignore
           options={['--avcodec-hw=any', '--avcodec-fast']}
         />

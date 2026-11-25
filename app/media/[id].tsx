@@ -36,6 +36,7 @@ import { Skeleton } from '../../components/ui/Skeleton';
 import { Theme } from '../../constants/theme';
 import { useTheme } from '../../constants/ThemeContext';
 import { useAppStore } from '../../store/appStore';
+import { useHistoryStore, historyMatches } from '../../store/historyStore';
 import { useDownloadStore, buildDownloadKey, DownloadItem } from '../../store/downloadStore';
 import { startDownload } from '../../store/downloadService';
 
@@ -96,6 +97,7 @@ export default function MediaDetailsScreen() {
     resumeProviderIndex,
   } = useLocalSearchParams();
   
+  const historyList = useHistoryStore(s => s.history);
   const [season, setSeason] = useState(initialSeason ? parseInt(initialSeason as string) : 1);
   const [episode, setEpisode] = useState(initialEpisode ? parseInt(initialEpisode as string) : 1);
   
@@ -130,6 +132,43 @@ export default function MediaDetailsScreen() {
 
   const hasDownload = useDownloadStore(state => state.hasDownload);
   const downloads = useDownloadStore(state => state.downloads);
+
+  // ── Unified watch history (online + offline plays share one entry) ──
+  const histItem = useMemo(() => {
+    const mt = type === 'tv' ? 'tv' : 'movie';
+    const title = movie?.title || movie?.name;
+    return historyList.find(h => historyMatches(h, String(id), title, mt));
+  }, [historyList, id, movie, type]);
+
+  // Restore last watched season/episode once per title (unless a deep link specified one)
+  const restoredRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!histItem || type !== 'tv' || initialSeason || initialEpisode) return;
+    if (restoredRef.current === String(id)) return;
+    restoredRef.current = String(id);
+    if (histItem.seasonNumber != null && histItem.episodeNumber != null) {
+      setSeason(histItem.seasonNumber);
+      setEpisode(histItem.episodeNumber);
+    }
+  }, [histItem, type, id, initialSeason, initialEpisode]);
+
+  const savedNow = useMemo(() => {
+    if (!histItem) return null;
+    const rec = type === 'tv'
+      ? (histItem.episodes?.[`s${season}e${episode}`]
+          ?? (histItem.seasonNumber === season && histItem.episodeNumber === episode ? histItem : undefined))
+      : histItem;
+    return rec && rec.progress > 0 ? rec : null;
+  }, [histItem, type, season, episode]);
+  const finishedNow = !!savedNow && savedNow.duration > 0 && savedNow.progress / savedNow.duration >= 0.95;
+  const canContinue = !!savedNow && savedNow.progress >= 10 && !finishedNow;
+  const fmtResume = (sec: number) => {
+    const m = Math.floor(sec / 60);
+    return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : m >= 1 ? `${m} min` : `${Math.floor(sec)}s`;
+  };
+  const playLabel = canContinue
+    ? (type === 'tv' ? `Continue S${season}:E${episode} · ${fmtResume(savedNow!.progress)}` : `Continue from ${fmtResume(savedNow!.progress)}`)
+    : finishedNow ? 'Watch Again' : (type === 'tv' ? `Play S${season}:E${episode}` : 'Play');
 
   // Track download state for the current media
   const downloadKey = useMemo(() => {
@@ -544,7 +583,7 @@ export default function MediaDetailsScreen() {
                   style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: theme.colors.accent, paddingHorizontal: 36, paddingVertical: 14, borderRadius: 30, gap: 8 }}
                 >
                   <Ionicons name="play" size={20} color="#FFF" />
-                  <Text style={{ color: '#FFF', fontFamily: theme.typography.fontFamily.bodyBold, fontSize: 16 }}>Play</Text>
+                  <Text style={{ color: '#FFF', fontFamily: theme.typography.fontFamily.bodyBold, fontSize: 16 }}>{playLabel}</Text>
                 </TouchableOpacity>
               )}
             </View>
