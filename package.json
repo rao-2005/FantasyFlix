@@ -166,7 +166,14 @@
         }
       ],
       "category": "AudioVideo",
+      "icon": "build/icon.png",
       "executableName": "fantasyflix",
+      "desktop": {
+        "Name": "FantasyFlix",
+        "StartupWMClass": "FantasyFlix",
+        "Icon": "fantasyflix",
+        "Categories": "AudioVideo;Video;Player;"
+      },
       "maintainer": "FantasyFlix <contact@fantasyflix.app>",
       "artifactName": "FantasyFlix-${version}-linux-${arch}.${ext}",
       "synopsis": "FantasyFlix Desktop",

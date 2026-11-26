@@ -3,20 +3,25 @@
 // before any module that computes a userData path at its top level.
 import { isDev } from './devUserData';
 
-import { app, BrowserWindow, session, ipcMain, shell, Menu } from 'electron'
+import { app, BrowserWindow, session, ipcMain, shell, Menu, nativeImage } from 'electron'
 import { join } from 'path'
 import { createServer, IncomingMessage, ServerResponse } from 'http'
+import { homedir } from 'os'
 
 // Ensure application name is consistently FantasyFlix across all platforms & menus
 app.name = 'FantasyFlix'
 app.setName('FantasyFlix')
 // Stable Windows taskbar identity (grouping, pinned icon) — matches build.appId.
 if (process.platform === 'win32') app.setAppUserModelId('com.flix.win')
+// Stable Linux desktop/Wayland app_id so GNOME/Zorin/KDE match fantasyflix.desktop.
+if (process.platform === 'linux' && typeof (app as any).setDesktopName === 'function') {
+  (app as any).setDesktopName('fantasyflix.desktop')
+}
 
 import log from './ipc/logger'
 import { ElectronBlocker } from '@ghostery/adblocker-electron'
 import fetch from 'cross-fetch'
-import { existsSync } from 'fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
 import { setupUpdaterIPC, handleBeforeQuit, teardownUpdater } from './ipc/updater'
 import { setupStreamExtractorIPC } from './ipc/streamExtractor'
 import { setupDownloadManagerIPC } from './ipc/downloadManager'
@@ -132,6 +137,47 @@ const appIconPath = [
   join(APP_ROOT, 'public', 'icon.png'),
 ].find((p) => existsSync(p)) ?? join(APP_ROOT, 'build', 'icon.png');
 
+function getWindowIcon(): Electron.NativeImage | string {
+  if (process.platform === 'linux' && existsSync(appIconPath)) {
+    const img = nativeImage.createFromPath(appIconPath)
+    if (!img.isEmpty()) return img.resize({ width: 256, height: 256 })
+  }
+  return appIconPath
+}
+
+function ensureLinuxDesktopEntry(): void {
+  if (process.platform !== 'linux' || !app.isPackaged) return
+  if (existsSync('/usr/share/applications/fantasyflix.desktop')) return
+  if (!existsSync(appIconPath)) return
+  try {
+    const xdgData = process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share')
+    const iconDir = join(xdgData, 'icons', 'hicolor', '512x512', 'apps')
+    const appDir = join(xdgData, 'applications')
+    const iconDest = join(iconDir, 'fantasyflix.png')
+    const desktopDest = join(appDir, 'fantasyflix.desktop')
+    mkdirSync(iconDir, { recursive: true })
+    mkdirSync(appDir, { recursive: true })
+    writeFileSync(iconDest, readFileSync(appIconPath))
+    const execTarget = process.env.APPIMAGE || process.execPath
+    const desktopContent = [
+      '[Desktop Entry]',
+      'Name=FantasyFlix',
+      'Comment=Stream movies and TV shows with real-time watch party and custom video player.',
+      `Exec="${execTarget}" %U`,
+      `Icon=${iconDest}`,
+      'Terminal=false',
+      'Type=Application',
+      'Categories=AudioVideo;Video;Player;',
+      'StartupWMClass=FantasyFlix',
+      'StartupNotify=true',
+      '',
+    ].join('\n')
+    writeFileSync(desktopDest, desktopContent)
+  } catch (err) {
+    log.warn('[Main] Failed to register Linux desktop entry:', err)
+  }
+}
+
 function createWindow() {
   if (!gotSingleInstanceLock) {
     log.warn('[Main] Skipping startup — this is the losing second instance')
@@ -139,7 +185,7 @@ function createWindow() {
   }
 
   win = new BrowserWindow({
-    icon: appIconPath,
+    icon: getWindowIcon(),
     width: 1200,
     height: 800,
     minWidth: 900,
@@ -368,6 +414,7 @@ app.on('child-process-gone', (_e, details) => {
 
 app.whenReady().then(() => {
   log.info('[Main] app.whenReady fired')
+  ensureLinuxDesktopEntry()
   setTimeout(async () => {
     try {
       const info: any = await app.getGPUInfo('basic')
