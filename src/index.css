@@ -2584,3 +2584,54 @@ html[data-gpu="software"] [style*="boxShadow"] {
 html[data-gpu="software"] [style*="blur("] {
   filter: none !important;
 }
+
+/* ─── Native select popups ───────────────────────────────────────────────────
+   Windows and Linux draw the option list with light system colours unless told
+   otherwise, which left the app's light text unreadable on white. */
+select { color-scheme: dark; }
+select option {
+  background-color: #15121F;
+  color: #F3F1FA;
+}
+
+/* ─── Animations & Effects off (Settings) ────────────────────────────────────
+   For low-end graphics. html[data-fx="off"] is set by store/effectsStore.ts.
+   Durations collapse instead of animations being removed, so anything that ends
+   on its last keyframe still gets there. */
+html[data-fx="off"] *,
+html[data-fx="off"] *::before,
+html[data-fx="off"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-delay: 0s !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0s !important;
+  transition-delay: 0s !important;
+  scroll-behavior: auto !important;
+}
+/* The brightness control is built on a backdrop filter, so it is left working. */
+html[data-fx="off"] *:not(.app-brightness-filter),
+html[data-fx="off"] *::before,
+html[data-fx="off"] *::after {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+html[data-fx="off"] [style*="box-shadow"] {
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45) !important;
+}
+html[data-fx="off"] [style*="blur("]:not(.app-brightness-filter) {
+  filter: none !important;
+}
+/* Player menus and submenus: solid black instead of frosted glass. */
+html[data-fx="off"] .player-dropdown-glass,
+html[data-fx="off"] .ff-solid-menu,
+html[data-fx="off"] .skip-seg-btn {
+  background: #000 !important;
+}
+/* Loading spinners keep turning: a frozen one reads as a hung app. */
+html[data-fx="off"] .animate-spin,
+html[data-fx="off"] .spin,
+html[data-fx="off"] .ss-spin,
+html[data-fx="off"] [style*="animation: spin"] {
+  animation-duration: 0.9s !important;
+  animation-iteration-count: infinite !important;
+}

@@ -6,7 +6,9 @@ import { app } from 'electron';
 log.transports.file.level = 'info';
 log.transports.file.maxSize = 5 * 1024 * 1024; // 5 MB rotating
 log.transports.file.format = '[{y}-{m}-{d} {h}:{i}:{s}.{ms}] [{level}] {text}';
-log.transports.console.level = 'debug';
+// Installed builds log to the file only: a copy started from a terminal (Linux tar.gz) must not
+// print developer output there.
+log.transports.console.level = app.isPackaged ? false : 'debug';
 log.transports.console.format = '[{h}:{i}:{s}] [{level}] {text}';
 
 // electron-log keys its file on the app name, not on userData, so the dev

@@ -9,6 +9,7 @@ import { useOfflineFirst } from './downloads/helpers';
 import { FavoriteHeartBadge } from './ui/FavoriteHeartBadge';
 import { fetchMovieDetails } from '../api/tmdb';
 import { EASE_OUT_EXPO } from '../utils/animations';
+import { scrollBehavior } from '../store/effectsStore';
 
 interface ContinueWatchingCardProps {
   item: HistoryItem;
@@ -201,7 +202,7 @@ export function ContinueWatchingRow() {
     if (scrollRef.current) {
       const { clientWidth } = scrollRef.current;
       const scrollAmount = direction === 'left' ? -clientWidth + 140 : clientWidth - 140;
-      scrollRef.current.scrollBy({ left: scrollAmount, behavior: 'smooth' });
+      scrollRef.current.scrollBy({ left: scrollAmount, behavior: scrollBehavior() });
     }
   };
 

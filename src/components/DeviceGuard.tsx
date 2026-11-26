@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useRef } from 'react';
 import appLogo from '../assets/app-logo.png';
-import { getDocument, setDocument, mergeDocument, queryDocuments } from '../utils/firestoreRest';
+import { getDocument, setDocument, mergeDocument, commitDocuments } from '../utils/firestoreRest';
 import { Clock, Clapperboard, Send } from 'lucide-react';
 
 // ─── Platform Detection ───────────────────────────────────────────────────────
@@ -48,11 +48,40 @@ function getModel(): string {
   return 'Unknown';
 }
 
+/**
+ * Model and OS version as stored in Firebase. Linux reports neither in the user-agent, so the
+ * main process reads them from the system.
+ */
+async function getDeviceDetails(): Promise<{ model: string; osVersion: string }> {
+  if (getOS() === 'desktop') {
+    try {
+      const info = await (window as any).electronAPI?.device?.linuxInfo?.();
+      if (info?.model && info?.osVersion) return { model: info.model, osVersion: info.osVersion };
+    } catch { /* fall back to the user-agent */ }
+  }
+  const model = getModel();
+  return { model, osVersion: model };
+}
+
+/** Desktop computers are let in as soon as they give a name; the admin can still block them. */
+function isAutoApproved(): boolean {
+  return getOS() !== 'androidtv';
+}
+
+/** "rakshak" on a Mac registers as "rakshak mac" (likewise "windows" and "linux"). */
+function withOSSuffix(name: string): string {
+  const os = getOS();
+  if (os === 'androidtv') return name;
+  const suffix = os === 'mac' ? 'mac' : os === 'win' ? 'windows' : 'linux';
+  // Do not double it when the person already typed it.
+  const base = name.replace(new RegExp(`[\\s_-]+${suffix}$`, 'i'), '').trim();
+  return `${base || name} ${suffix}`;
+}
+
 // ─── Storage Keys ─────────────────────────────────────────────────────────────
 
 const STORAGE_ID     = 'auth_device_id';
 const STORAGE_STATUS = 'auth_device_status';
-const STORAGE_CONFIRMED = 'auth_device_id_confirmed';
 // Firestore document id of this device's registration. Devices registered before
 // name-based ids existed have no value here and use their device id (see docKey).
 const STORAGE_DOC_ID = 'auth_device_doc_id';
@@ -101,6 +130,70 @@ function getOrCreateDeviceId(): string {
 
 const APP_VERSION: string = (import.meta as any).env?.VITE_APP_VERSION ?? '1.0.0';
 
+// ─── One Computer, One Entry ──────────────────────────────────────────────────
+// deviceMachines/<machine id> = { docId } names the single `devices` entry of a computer. Every
+// installation on that computer (reinstall, wiped data, second user account) uses that entry, so
+// no duplicates appear and a block cannot be shed. The entry and its link are written in one
+// atomic commit, and firestore.rules refuses a second link. To block someone, set status to false
+// in Firebase; deleting the entry lifts the block.
+
+const MACHINES = 'deviceMachines';
+
+type DeviceRecord = { id: string; data: Record<string, any> | null };
+
+interface MachineLink {
+  /** A link document is stored, even if the entry it names has since been deleted. */
+  linked: boolean;
+  record: DeviceRecord | null;
+}
+
+async function getMachineId(): Promise<string | null> {
+  try {
+    return (await (window as any).electronAPI?.device?.machineId?.()) || null;
+  } catch {
+    return null;
+  }
+}
+
+/** This computer's entry. Throws if the server cannot be asked. */
+async function findMachineLink(machineId: string | null): Promise<MachineLink> {
+  if (!machineId) return { linked: false, record: null };
+  const link = await getDocument(MACHINES, machineId);
+  if (link.networkError) throw new Error('Could not reach the server');
+  if (!link.exists) return { linked: false, record: null };
+  const docId = String(link.data?.docId ?? '');
+  const entry = await getDocument('devices', docId);
+  if (entry.networkError) throw new Error('Could not reach the server');
+  return { linked: true, record: entry.exists ? { id: docId, data: entry.data } : null };
+}
+
+/** Link an entry made before machine links existed. Failure is harmless: retried next launch. */
+function linkExistingRecord(docId: string, machineId: string, linked: boolean) {
+  return commitDocuments([
+    { collection: 'devices', docId, data: { machineId }, exists: true, merge: true },
+    { collection: MACHINES, docId: machineId, data: { docId }, exists: linked },
+  ]);
+}
+
+const isBlocked = (record: DeviceRecord) => normalizeStatus(record.data?.status, 'blocked') === 'blocked';
+
+/**
+ * Which entry this installation should use: the computer's linked one, else its own. The one
+ * exception: an installation that is itself blocked never moves to an allowed entry.
+ */
+function chooseRecord(own: DeviceRecord | null, link: MachineLink): DeviceRecord | null {
+  if (!link.record) return own;
+  if (own && isBlocked(own) && !isBlocked(link.record)) return own;
+  return link.record;
+}
+
+// ─── Status Checks ────────────────────────────────────────────────────────────
+// Every check is a billed Firestore read. An open app notices a block within five minutes; a
+// device waiting on the gate screen is checked often, so being let in feels immediate.
+
+const ALLOWED_CHECK_MS = 5 * 60_000;
+const BLOCKED_CHECK_MS = 30_000;
+
 // ─── Component ────────────────────────────────────────────────────────────────
 
 export default function DeviceGuard({ children }: { children: React.ReactNode }) {
@@ -110,11 +203,33 @@ export default function DeviceGuard({ children }: { children: React.ReactNode })
   const [isReady,    setIsReady]        = useState(false);
   const [inputName,  setInputName]      = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitError,  setSubmitError]  = useState('');
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   useEffect(() => {
     return () => { if (pollRef.current) clearInterval(pollRef.current); };
   }, []);
+
+  /** Make `record` this installation's registration and apply its status. */
+  const applyRecord = async (record: DeviceRecord) => {
+    const status = normalizeStatus(record.data?.status, 'blocked');
+    const recordDeviceId = (record.data?.id as string) || record.id;
+    localStorage.setItem(STORAGE_ID,     recordDeviceId);
+    localStorage.setItem(STORAGE_DOC_ID, record.id);
+    localStorage.setItem(STORAGE_STATUS, status);
+    setDeviceId(recordDeviceId);
+    setDocId(record.id);
+    setDeviceData({ ...record.data, status });
+    await mergeDocument('devices', record.id, {
+      lastActive: new Date().toISOString(),
+      appVersion: APP_VERSION,
+      // Refresh platform identity so a device that first registered under a
+      // stale user-agent (e.g. TV shell seen as Windows) self-corrects.
+      os: getOS(),
+      brand: getBrand(),
+      ...(await getDeviceDetails()),
+    });
+  };
 
   // ── Main init ────────────────────────────────────────────────────────────────
   useEffect(() => {
@@ -128,81 +243,40 @@ export default function DeviceGuard({ children }: { children: React.ReactNode })
         if (mounted) setIsReady(true);
 
         // Step 2: Get or create device ID
-        const dId         = getOrCreateDeviceId();
-        const isReinstall = !localStorage.getItem(STORAGE_CONFIRMED);
+        const dId = getOrCreateDeviceId();
         if (mounted) setDeviceId(dId);
 
         // Firestore doc id: name-based for new registrations, device id for legacy ones.
         const docKey = localStorage.getItem(STORAGE_DOC_ID) || dId;
         if (mounted) setDocId(docKey);
 
-        const currentOS      = getOS();
-        const currentBrand   = getBrand();
-        const currentModel   = getModel();
-        const currentVersion = APP_VERSION;
-
         // Step 3: Fetch device doc
         const docResult = await getDocument('devices', docKey);
         if (!mounted) return;
 
-        // Step 3a: Reinstall fingerprint matching
-        if (!docResult.exists && isReinstall) {
-          const matches = await queryDocuments('devices', [
-            { field: 'brand', op: 'EQUAL', value: currentBrand },
-            { field: 'model', op: 'EQUAL', value: currentModel },
-            { field: 'os',    op: 'EQUAL', value: currentOS    },
-          ]);
-          if (!mounted) return;
-
-          if (matches.length > 0) {
-            const match          = matches[0];
-            const relinkedId     = match.id;                        // Firestore doc id
-            const relinkedDevice = (match.data?.id as string) || match.id;  // device id
-            const relinkedStatus = normalizeStatus(match.data?.status, 'blocked');
-
-            localStorage.setItem(STORAGE_ID,        relinkedDevice);
-            localStorage.setItem(STORAGE_DOC_ID,    relinkedId);
-            localStorage.setItem(STORAGE_STATUS,    relinkedStatus);
-            localStorage.setItem(STORAGE_CONFIRMED, '1');
-
-            if (mounted) {
-              setDeviceId(relinkedDevice);
-              setDocId(relinkedId);
-              setDeviceData({ ...match.data, status: relinkedStatus });
-            }
-
-            await mergeDocument('devices', relinkedId, {
-              lastActive: new Date().toISOString(),
-              appVersion: currentVersion,
-            });
-            return;
-          }
+        // Offline or server error: the doc may well exist. Keep a cached approval; otherwise ask
+        // for the name (submitting needs the server anyway).
+        if (docResult.networkError) {
+          setDeviceData((prev: any) => prev ?? { status: 'blocked', name: '' });
+          return;
         }
 
-        localStorage.setItem(STORAGE_CONFIRMED, '1');
+        // Step 4: Find this computer's single entry.
+        const machineId = await getMachineId();
+        const link = await findMachineLink(machineId);
+        if (!mounted) return;
+        const own = docResult.exists ? { id: docKey, data: docResult.data } : null;
+        const record = chooseRecord(own, link);
 
-        // Step 4: Update the device doc, or - for a brand-new device - wait for the user to
-        // enter a name. The request document is created on name submit (handleSubmitName),
-        // with the name in its document id, so no nameless/ID-only documents are written.
-        if (!docResult.exists) {
-          const defaultStatus = 'blocked';
-          setDeviceData({ status: defaultStatus, name: '' });
-          localStorage.setItem(STORAGE_STATUS, defaultStatus);
+        // Step 5: Use that entry, or - for a brand-new computer - wait for the user to enter a
+        // name. The document is created on name submit (handleSubmitName), with the name in
+        // its document id, so no nameless/ID-only documents are written.
+        if (record) {
+          if (machineId && !link.record) await linkExistingRecord(record.id, machineId, link.linked);
+          await applyRecord(record);
         } else {
-          await mergeDocument('devices', docKey, {
-            lastActive: new Date().toISOString(),
-            appVersion: currentVersion,
-            // Refresh platform identity so a device that first registered under a
-            // stale user-agent (e.g. TV shell seen as Windows) self-corrects.
-            os: currentOS,
-            brand: currentBrand,
-            model: currentModel,
-            osVersion: currentModel,
-          });
-          if (!mounted) return;
-          const status = normalizeStatus(docResult.data?.status, 'blocked');
-          setDeviceData({ ...docResult.data, status });
-          localStorage.setItem(STORAGE_STATUS, status);
+          setDeviceData({ status: 'blocked', name: '' });
+          localStorage.setItem(STORAGE_STATUS, 'blocked');
         }
       } catch (err) {
         console.error('[DeviceGuard] init error:', err);
@@ -218,7 +292,8 @@ export default function DeviceGuard({ children }: { children: React.ReactNode })
     return () => { mounted = false; };
   }, []);
 
-  // ── Poll every 30s to detect admin approval ───────────────────────────────
+  // ── Watch for the admin changing this device's status ─────────────────────
+  const allowed = deviceData?.status === 'allowed';
   useEffect(() => {
     if (!deviceId || !isReady) return;
 
@@ -240,63 +315,89 @@ export default function DeviceGuard({ children }: { children: React.ReactNode })
       }
     };
 
-    pollRef.current = setInterval(poll, 30_000);
+    pollRef.current = setInterval(poll, allowed ? ALLOWED_CHECK_MS : BLOCKED_CHECK_MS);
     return () => { if (pollRef.current) clearInterval(pollRef.current); };
-  }, [deviceId, docId, isReady]);
+  }, [deviceId, docId, isReady, allowed]);
 
   // ── Name submission ───────────────────────────────────────────────────────
   const handleSubmitName = async () => {
-    const trimmed = inputName.trim();
-    if (!trimmed || !deviceId) return;
+    const entered = inputName.trim();
+    if (!entered || !deviceId || isSubmitting) return;
+    const name = withOSSuffix(entered);
     setIsSubmitting(true);
+    setSubmitError('');
     try {
       const current = docId ?? deviceId;
       const existing = await getDocument('devices', current);
       if (existing.networkError) throw new Error('Could not reach the server');
 
-      if (existing.exists) {
-        // Registered before name-based ids (doc id == device id): keep that document.
-        await mergeDocument('devices', current, { name: trimmed });
-      } else {
-        // Document id = the entered name. Only if a DIFFERENT device already has that exact
-        // name do we add a number, so one device can never overwrite another's request.
-        const baseId = cleanDeviceName(trimmed);
-        let newDocId = baseId;
-        for (let n = 2; ; n++) {
-          const clash = await getDocument('devices', newDocId);
-          if (clash.networkError) throw new Error('Could not reach the server');
-          if (!clash.exists) {
-          const now = new Date().toISOString();
-          const model = getModel();
-            const ok = await setDocument('devices', newDocId, {
-            id:         deviceId,
-            status:     false,   // boolean: false = pending, true = allowed
-            name:       trimmed,
-            os:         getOS(),
-            osVersion:  model,
-            brand:      getBrand(),
-            model,
-            appVersion: APP_VERSION,
-            firstSeen:  now,
-            lastActive: now,
-            });
-            if (!ok) throw new Error('Could not send the request');
-            break;
-          }
-          if (clash.data?.id === deviceId) {
-            // Already registered by this device: keep its status, just refresh the name.
-            await mergeDocument('devices', newDocId, { name: trimmed });
-            break;
-          }
-          if (n > 50) throw new Error('Too many devices with this name');
-          newDocId = `${baseId} ${n}`;
-        }
-        localStorage.setItem(STORAGE_DOC_ID, newDocId);
-        setDocId(newDocId);
+      // Looked up again here: the lookup at startup may have failed for lack of a connection.
+      const machineId = await getMachineId();
+      const link = await findMachineLink(machineId);
+      const own = existing.exists ? { id: current, data: existing.data } : null;
+
+      if (link.record) {
+        await applyRecord(chooseRecord(own, link)!);
+        return;
       }
-      setDeviceData((prev: any) => ({ ...prev, name: trimmed }));
-    } catch (err) {
+
+      if (own) {
+        // Registered before name-based ids (doc id == device id): keep that document and
+        // whatever status it already has.
+        if (!(await mergeDocument('devices', own.id, { name }))) throw new Error('Could not save your name');
+        if (machineId) await linkExistingRecord(own.id, machineId, link.linked);
+        await applyRecord({ id: own.id, data: { ...own.data, name } });
+        return;
+      }
+
+      // Document id = the name. Only if a DIFFERENT device already has that exact name do we
+      // add a number, so one device can never overwrite another's registration.
+      const baseId = cleanDeviceName(name);
+      let newDocId = baseId;
+      for (let n = 2; ; n++) {
+        const clash = await getDocument('devices', newDocId);
+        if (clash.networkError) throw new Error('Could not reach the server');
+        if (!clash.exists) break;
+        if (n > 50) throw new Error('Too many devices with this name');
+        newDocId = `${baseId} ${n}`;
+      }
+
+      const now = new Date().toISOString();
+      const data = {
+        id:         deviceId,
+        // boolean: false = blocked, true = allowed. Without a machine id a block could not be
+        // enforced, so the admin decides.
+        status:     isAutoApproved() && !!machineId,
+        name,
+        os:         getOS(),
+        brand:      getBrand(),
+        ...(await getDeviceDetails()),
+        appVersion: APP_VERSION,
+        firstSeen:  now,
+        lastActive: now,
+        ...(machineId ? { machineId } : {}),
+      };
+      const saved = machineId
+        ? await commitDocuments([
+            { collection: 'devices', docId: newDocId, data, exists: false },
+            { collection: MACHINES, docId: machineId, data: { docId: newDocId }, exists: link.linked },
+          ])
+        : await setDocument('devices', newDocId, data);
+
+      if (!saved) {
+        // Another window on this computer may have registered in the meantime.
+        const other = (await findMachineLink(machineId)).record;
+        if (!other) throw new Error('Could not save your name');
+        await applyRecord(other);
+        return;
+      }
+      localStorage.setItem(STORAGE_DOC_ID, newDocId);
+      localStorage.setItem(STORAGE_STATUS, normalizeStatus(data.status, 'blocked'));
+      setDocId(newDocId);
+      setDeviceData({ ...data, status: normalizeStatus(data.status, 'blocked') });
+    } catch (err: any) {
       console.error('[DeviceGuard] name update failed:', err);
+      setSubmitError(`${err?.message || 'Something went wrong'}. Check your connection and try again.`);
     } finally {
       setIsSubmitting(false);
     }
@@ -328,8 +429,9 @@ export default function DeviceGuard({ children }: { children: React.ReactNode })
             </GateIconBadge>
             <GateTitle>Welcome to FantasyFlix</GateTitle>
             <GateSubtitle>
-              This app requires admin approval.<br />
-              Enter your name to request access.
+              {isAutoApproved() ? 'Enter your name to get started.' : (
+                <>This app requires admin approval.<br />Enter your name to request access.</>
+              )}
             </GateSubtitle>
 
             <div style={{ width: '100%', marginTop: 28 }}>
@@ -352,8 +454,15 @@ export default function DeviceGuard({ children }: { children: React.ReactNode })
                 disabled={!inputName.trim() || isSubmitting}
               >
                 <Send size={16} style={{ marginRight: 8, verticalAlign: 'middle', display: 'inline' }} />
-                {isSubmitting ? 'Sending request…' : 'Request Access'}
+                {isAutoApproved()
+                  ? (isSubmitting ? 'Saving…' : 'Continue')
+                  : (isSubmitting ? 'Sending request…' : 'Request Access')}
               </button>
+              {submitError && (
+                <p role="alert" style={{ margin: '12px 0 0', fontSize: 13, lineHeight: 1.5, color: '#f87171' }}>
+                  {submitError}
+                </p>
+              )}
             </div>
           </GateCard>
         </GateScreen>

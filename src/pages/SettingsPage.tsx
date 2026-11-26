@@ -20,6 +20,7 @@ import {
   Link2Off,
   Wifi,
   ShieldCheck,
+  Gauge,
 } from 'lucide-react';
 import { useUpdateStore } from '../store/updateStore';
 import { useContinuityStore } from '../store/continuityStore';
@@ -30,6 +31,7 @@ import type { UpdateState } from '../types/electron';
 import { buttonPressProps } from '../utils/animations';
 import { PermissionsPanel } from '../components/settings/PermissionsPanel';
 import { RegionControl } from '../components/settings/RegionControl';
+import { EffectsControl } from '../components/settings/EffectsControl';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -664,6 +666,11 @@ export function SettingsPage() {
       {/* ─── Permissions Section ─── */}
       <Section title="Permissions" icon={<ShieldCheck size={16} />}>
         <PermissionsPanel />
+      </Section>
+
+      {/* ─── App Animations & Effects Section ─── */}
+      <Section title="App Animations & Effects" icon={<Gauge size={16} />}>
+        <EffectsControl />
       </Section>
 
       {/* ─── Linked Devices & Continuity Section ─── */}

@@ -74,6 +74,7 @@ export function AppBrightnessOverlay() {
       {filterStyle && (
         <div
           aria-hidden="true"
+          className="app-brightness-filter"
           style={{
             position: 'fixed',
             inset: 0,

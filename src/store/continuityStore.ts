@@ -21,6 +21,7 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import { getDocument, setDocument, mergeDocument, deleteDocument } from '../utils/firestoreRest';
+import { LINK_DEVICES_ENABLED } from '../constants/features';
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
@@ -508,6 +509,7 @@ export const useContinuityStore = create<ContinuityState>()(
       // ── BROADCASTING ──────────────────────────────────────────────────
 
       startBroadcasting: (playback: PlaybackState) => {
+        if (!LINK_DEVICES_ENABLED) return;
         const { deviceGroupId, deviceId, deviceName } = get();
         if (!deviceGroupId) return;
 
@@ -646,6 +648,7 @@ export const useContinuityStore = create<ContinuityState>()(
       },
 
       stopBroadcasting: () => {
+        if (!LINK_DEVICES_ENABLED) return;
         stopHeartbeat();
         stopTakeoverWatch();
 
@@ -681,6 +684,7 @@ export const useContinuityStore = create<ContinuityState>()(
       // ── POLLING ───────────────────────────────────────────────────────
 
       startPolling: () => {
+        if (!LINK_DEVICES_ENABLED) return;
         const { deviceGroupId } = get();
         console.log('[Continuity] startPolling called, groupId:', deviceGroupId);
         if (!deviceGroupId) return;
@@ -905,7 +909,8 @@ export const useContinuityStore = create<ContinuityState>()(
         deviceGroupId: state.deviceGroupId,
       }),
       onRehydrateStorage: () => (state: ContinuityState | undefined) => {
-        if (state) {
+        // Released builds treat a saved pairing as inactive: no polling, LAN server or database.
+        if (state && LINK_DEVICES_ENABLED) {
           const groupId = state.deviceGroupId;
           console.log('[Continuity] Rehydrated — deviceGroupId:', groupId, 'deviceId:', state.deviceId);
 

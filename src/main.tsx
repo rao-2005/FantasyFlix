@@ -3,6 +3,7 @@ import ReactDOM from 'react-dom/client'
 import App from './App.tsx'
 import DeviceGuard from './components/DeviceGuard.tsx'
 import './index.css'
+import './store/effectsStore'
 
 // If Chromium has no GPU compositing (e.g. a VM without a graphics driver), flag it so the CSS
 // can drop backdrop blur. With a working GPU nothing changes.

@@ -16,6 +16,10 @@ import { useContinuityStore } from '../../store/continuityStore';
 import { useModalStore } from '../../store/modalStore';
 import { buttonPressProps } from '../../utils/animations';
 import { useEscapeClose } from '../../utils/useEscapeClose';
+import { modalBackdrop } from '../../utils/modalBackdrop';
+import { LINK_DEVICES_ENABLED } from '../../constants/features';
+
+const COMING_SOON = !LINK_DEVICES_ENABLED;
 
 export function LinkDevicesModal() {
   const activeModal = useModalStore((s) => s.activeModal);
@@ -101,8 +105,7 @@ export function LinkDevicesModal() {
             position: 'fixed',
             inset: 0,
             zIndex: 99990,
-            background: 'rgba(5, 4, 10, 0.82)',
-            backdropFilter: 'blur(20px)',
+            ...modalBackdrop,
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
@@ -174,8 +177,36 @@ export function LinkDevicesModal() {
               <X size={16} />
             </button>
 
-            {/* ── Mode 1: Already Linked ── */}
-            {isLinked ? (
+            {COMING_SOON ? (
+              <div style={{ textAlign: 'center' }}>
+                <div
+                  style={{
+                    width: 54, height: 54, borderRadius: 16,
+                    background: 'rgba(139, 92, 247, 0.14)',
+                    border: '1px solid rgba(139, 92, 247, 0.3)',
+                    display: 'flex', alignItems: 'center', justifyContent: 'center',
+                    margin: '0 auto 16px auto', color: 'var(--accent)',
+                  }}
+                >
+                  <MonitorSmartphone size={26} />
+                </div>
+                <h2 style={{ fontSize: '1.5rem', fontWeight: 800, marginBottom: 6, color: 'var(--text)' }}>
+                  Coming soon
+                </h2>
+                <p style={{ color: 'var(--muted)', fontSize: 13.5, lineHeight: 1.5, marginBottom: 24 }}>
+                  Link Devices will arrive when the FantasyFlix app is released for Android and iOS.
+                </p>
+                <motion.button
+                  {...buttonPressProps}
+                  onClick={closeModal}
+                  className="btn-primary"
+                  style={{ width: '100%', padding: '13px 20px', borderRadius: 14, fontSize: 14.5, justifyContent: 'center' }}
+                >
+                  Got it
+                </motion.button>
+              </div>
+            ) : /* ── Mode 1: Already Linked ── */
+            isLinked ? (
               <div>
                 <div style={{ textAlign: 'center', marginBottom: 24 }}>
                   <div

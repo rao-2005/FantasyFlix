@@ -10,6 +10,7 @@
  *  - reduced-motion users, and the Android TV build (for now), skip all of it.
  */
 import { gsap } from 'gsap';
+import { effectsOn } from '../../store/effectsStore';
 
 /** Android TV shell. The Projector UI is desktop-only until it is approved for the TV. */
 export const IS_TV = typeof window !== 'undefined' && !!(window as any).electronAPI?.isTV;
@@ -19,7 +20,7 @@ const reducedMotion = (): boolean =>
   typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
 /** True when animations should actually run. */
-export const motionOn = (): boolean => PROJECTOR_UI && !reducedMotion();
+export const motionOn = (): boolean => PROJECTOR_UI && effectsOn() && !reducedMotion();
 
 export const EASE = {
   out: 'power3.out',

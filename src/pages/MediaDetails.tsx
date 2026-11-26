@@ -28,6 +28,7 @@ import { EASE_OUT_EXPO, popoverVariants, buttonPressProps } from '../utils/anima
 import { useEscapeClose } from '../utils/useEscapeClose';
 import { useOfflineFirst } from '../components/downloads/helpers';
 import { normalizeServer } from '../constants/providers';
+import { fxDelay, scrollBehavior } from '../store/effectsStore';
 
 function CastCard({ person }: { person: any }) {
   const [imgError, setImgError] = useState(false);
@@ -171,7 +172,7 @@ function MoreLikeThisSection({ id, mediaType }: { id: number | string; mediaType
   const scroll = (dir: 'left' | 'right') => {
     if (!scrollRef.current) return;
     const amt = dir === 'left' ? -scrollRef.current.clientWidth + 120 : scrollRef.current.clientWidth - 120;
-    scrollRef.current.scrollBy({ left: amt, behavior: 'smooth' });
+    scrollRef.current.scrollBy({ left: amt, behavior: scrollBehavior() });
   };
 
   if (!loading && items.length === 0) return null;
@@ -180,7 +181,7 @@ function MoreLikeThisSection({ id, mediaType }: { id: number | string; mediaType
     <motion.div
       initial={{ opacity: 0, y: 24 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.5, delay: 0.35, ease: EASE_OUT_EXPO }}
+      transition={{ duration: 0.5, delay: fxDelay(0.35), ease: EASE_OUT_EXPO }}
       style={{ padding: '0 48px 80px 84px', position: 'relative', zIndex: 15 }}
     >
       <h2 style={{
@@ -371,7 +372,7 @@ export function MediaDetails() {
       const scrollAmount = 480;
       castScrollRef.current.scrollBy({
         left: direction === 'left' ? -scrollAmount : scrollAmount,
-        behavior: 'smooth',
+        behavior: scrollBehavior(),
       });
     }
   };
@@ -673,7 +674,7 @@ export function MediaDetails() {
         <motion.div
           initial={{ opacity: 0, y: 24, scale: 0.96 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
-          transition={{ duration: 0.6, delay: 0.15, ease: EASE_OUT_EXPO }}
+          transition={{ duration: 0.6, delay: fxDelay(0.15), ease: EASE_OUT_EXPO }}
           whileHover={{ y: -6, rotateY: 3, rotateX: 2 }}
           style={{
             width: 270,
@@ -708,7 +709,7 @@ export function MediaDetails() {
         <motion.div
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.55, delay: 0.22, ease: EASE_OUT_EXPO }}
+          transition={{ duration: 0.55, delay: fxDelay(0.22), ease: EASE_OUT_EXPO }}
           style={{ flex: 1, paddingTop: 32 }}
         >
           {/* Title */}
@@ -1063,7 +1064,7 @@ export function MediaDetails() {
         <motion.div
           initial={{ opacity: 0, y: 24 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.55, delay: 0.28, ease: EASE_OUT_EXPO }}
+          transition={{ duration: 0.55, delay: fxDelay(0.28), ease: EASE_OUT_EXPO }}
           style={{
             padding: '0 48px 80px 84px',
             position: 'relative',

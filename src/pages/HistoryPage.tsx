@@ -23,6 +23,7 @@ import { useProviderStore } from '../store/providerStore';
 import { useOfflineFirst } from '../components/downloads/helpers';
 import { buttonPressProps } from '../utils/animations';
 import { useEscapeClose } from '../utils/useEscapeClose';
+import { fxDelay } from '../store/effectsStore';
 
 const formatTime = (seconds: number) => {
   if (!seconds || seconds <= 0) return '0m';
@@ -477,7 +478,7 @@ export function HistoryPage() {
                   initial={{ opacity: 0, y: 12 }}
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, scale: 0.96, transition: { duration: 0.2 } }}
-                  transition={{ duration: 0.25, delay: Math.min(index * 0.025, 0.2) }}
+                  transition={{ duration: 0.25, delay: fxDelay(Math.min(index * 0.025, 0.2)) }}
                   onClick={() => navigate(`/media/${item.type}/${item.id}`)}
                   style={{
                     display: 'flex',

@@ -185,7 +185,9 @@ export const ScrubPreview: React.FC<Props> = ({ src, duration }) => {
       timeEl.textContent = fmt(t);
       const hr = host.getBoundingClientRect();
       root.style.bottom = `${Math.round(hr.bottom - rect.top + 14)}px`;
-      xTo(rect.left - hr.left + Math.min(Math.max(pct * rect.width - TIP_W / 2, 0), Math.max(0, rect.width - TIP_W)));
+      const x = rect.left - hr.left + Math.min(Math.max(pct * rect.width - TIP_W / 2, 0), Math.max(0, rect.width - TIP_W));
+      if (motionOn()) xTo(x);
+      else gsap.set(root, { x });
 
       if (failed) return;
       const b = Math.round(t / BUCKET_S) * BUCKET_S;

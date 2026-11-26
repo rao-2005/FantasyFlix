@@ -1532,6 +1532,7 @@ export function Player() {
                 animate={PROJECTOR_UI ? undefined : { opacity: 1, y: 0, scale: 1 }}
                 exit={{ opacity: 0, y: -8, scale: 0.97 }}
                 transition={{ duration: 0.15 }}
+                className="ff-solid-menu"
                 style={DROPDOWN}
               >
                 {isOfflineMode && offlineSeasonEpisodes
@@ -1577,6 +1578,7 @@ export function Player() {
                 animate={PROJECTOR_UI ? undefined : { opacity: 1, y: 0, scale: 1 }}
                 exit={{ opacity: 0, y: -8, scale: 0.97 }}
                 transition={{ duration: 0.15 }}
+                className="ff-solid-menu"
                 style={DROPDOWN}
               >
                 {isOfflineMode && offlineSeasonEpisodes
@@ -1665,6 +1667,7 @@ export function Player() {
                 animate={PROJECTOR_UI ? undefined : { opacity: 1, y: 0, scale: 1 }}
                 exit={{ opacity: 0, y: -8, scale: 0.97 }}
                 transition={{ duration: 0.15 }}
+                className="ff-solid-menu"
                 style={DROPDOWN}
               >
                 {providers.map(p => (

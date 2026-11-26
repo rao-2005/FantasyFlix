@@ -1,0 +1,132 @@
+// Firestore security rules for the `audio-midas` project, shared by every FantasyFlix platform
+// (desktop, Android TV, phone, PWA). The apps have no sign-in: they call the REST API with a key
+// that ships inside them, so these rules limit WHAT can be written, not WHO writes it.
+//
+// Admin work (approving, blocking, deleting, editing config) is done in the Firebase console,
+// which is not subject to these rules.
+//
+// Publish: Firebase console > Firestore Database > Rules.
+
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ─── Device registrations ─────────────────────────────────────────────
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function changedFields() {
+      return request.resource.data.diff(resource.data).affectedKeys();
+    }
+
+    // After this write, the machine's link names this very device entry.
+    function linkedToMachine(docId) {
+      return incoming().machineId is string
+        && getAfter(/databases/$(database)/documents/deviceMachines/$(incoming().machineId)).data.docId == docId;
+    }
+
+    match /devices/{docId} {
+      allow get, list: if true;
+
+      allow create: if
+        // Phone, Android TV, PWA and older desktop builds wait for approval ('blocked' is what
+        // the earliest releases write). New desktop builds start allowed, and must claim their
+        // machine in the same write.
+        ('status' in incoming()
+          && (incoming().status in [false, 'pending', 'blocked']
+              || (incoming().status == true
+                  && incoming().os in ['mac', 'win', 'desktop']
+                  && 'machineId' in incoming())))
+        && (!('machineId' in incoming()) || linkedToMachine(docId));
+
+      // Only the admin changes `status`. `machineId` can be added once and never altered, so a
+      // blocked entry cannot be detached from its computer.
+      allow update: if
+        !changedFields().hasAny(['status', 'id'])
+        && (!changedFields().hasAny(['machineId'])
+            || (!('machineId' in resource.data) && 'machineId' in incoming() && linkedToMachine(docId)));
+
+      allow delete: if false;
+    }
+
+    // ─── One computer, one entry ──────────────────────────────────────────
+
+    function validMachineLink(machineId) {
+      return incoming().keys().hasOnly(['docId'])
+        && incoming().docId is string
+        && getAfter(/databases/$(database)/documents/devices/$(incoming().docId)).data.machineId == machineId;
+    }
+
+    match /deviceMachines/{machineId} {
+      allow get: if true;
+      allow create: if validMachineLink(machineId);
+      // A link moves only after the admin has deleted the entry it named.
+      allow update: if
+        !exists(/databases/$(database)/documents/devices/$(resource.data.docId))
+        && validMachineLink(machineId);
+      allow list, delete: if false;
+    }
+
+    // ─── App configuration: read-only for the apps ────────────────────────
+
+    match /config/{docId} {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // ─── Daily usage totals ───────────────────────────────────────────────
+    // usage/<date>: apps may only add to the counters, in limited steps. When the totals are
+    // high the desktop app pauses watch party (src/utils/usageBudget.ts).
+
+    function counterStep(name, before) {
+      return incoming()[name] is int && incoming()[name] >= before && incoming()[name] - before <= 5000;
+    }
+
+    function onlyCounters() {
+      return incoming().keys().hasOnly(['reads', 'writes', 'deletes']);
+    }
+
+    match /usage/{day} {
+      allow get: if true;
+      allow create: if onlyCounters()
+        && counterStep('reads', 0) && counterStep('writes', 0) && counterStep('deletes', 0);
+      allow update: if onlyCounters()
+        && counterStep('reads', resource.data.reads)
+        && counterStep('writes', resource.data.writes)
+        && counterStep('deletes', resource.data.deletes);
+      allow list, delete: if false;
+    }
+
+    // ─── Watch party, calls, linked devices ───────────────────────────────
+    // Short-lived session data that any participant creates and removes. Listing is closed
+    // wherever the apps only ever fetch by code or id.
+
+    // Listing shows only parties idle for over a day, so apps can delete dead ones while the
+    // codes of live parties stay private.
+    match /watchParties/{roomId} {
+      allow get, write: if true;
+      allow list: if resource.data.lastUpdatedAt < request.time.toMillis() - 86400000;
+    }
+
+    match /deviceGroups/{groupId} {
+      allow get, write: if true;
+    }
+
+    match /pairingCodes/{code} {
+      allow get, write: if true;
+    }
+
+    match /callPeers/{peerId} {
+      allow read, write: if true;
+    }
+
+    match /callSignals/{signalId} {
+      allow read, write: if true;
+    }
+
+    // Anything not listed above is denied.
+  }
+}

@@ -12,6 +12,7 @@ import { useSearchHistoryStore } from '../store/searchHistoryStore';
 import { useFavoritesStore } from '../store/favoritesStore';
 import { FavoriteHeartBadge } from '../components/ui/FavoriteHeartBadge';
 import { EASE_OUT_EXPO, buttonPressProps } from '../utils/animations';
+import { fxDelay } from '../store/effectsStore';
 
 // ── Module-level cache so state survives navigation ──────────────────────────
 let cachedQuery = '';
@@ -296,7 +297,7 @@ export function SearchPage() {
                     className="poster-card"
                     initial={{ opacity: 0, y: 16 }}
                     animate={{ opacity: 1, y: 0 }}
-                    transition={{ duration: 0.35, delay: Math.min(i * 0.03, 0.4), ease: EASE_OUT_EXPO }}
+                    transition={{ duration: 0.35, delay: fxDelay(Math.min(i * 0.03, 0.4)), ease: EASE_OUT_EXPO }}
                   >
                     {/* Heart mark badge if added to favourites */}
                     <FavoriteHeartBadge isFavorite={isFavorite(movie.id)} />
@@ -384,7 +385,7 @@ export function SearchPage() {
                       className="poster-card"
                       initial={{ opacity: 0, y: 16 }}
                       animate={{ opacity: 1, y: 0 }}
-                      transition={{ duration: 0.35, delay: Math.min(i * 0.03, 0.4), ease: EASE_OUT_EXPO }}
+                      transition={{ duration: 0.35, delay: fxDelay(Math.min(i * 0.03, 0.4)), ease: EASE_OUT_EXPO }}
                     >
                       {/* Heart mark badge if added to favourites */}
                       <FavoriteHeartBadge isFavorite={isFavorite(movie.id)} />

@@ -83,6 +83,9 @@ cd FantasyFlix-*
 ./fantasyflix
 ```
 
+The app prints nothing in the terminal. To see its output when troubleshooting, start it with
+`FANTASYFLIX_LOGS=1 ./fantasyflix`.
+
 ---
 
 ## Still stuck?

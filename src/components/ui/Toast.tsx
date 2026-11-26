@@ -19,6 +19,7 @@ import { createPortal } from 'react-dom';
 import { usePresence } from 'framer-motion';
 import { gsap } from 'gsap';
 import { X } from 'lucide-react';
+import { effectsOn } from '../../store/effectsStore';
 
 export type ToastTone = 'progress' | 'waiting' | 'success' | 'error';
 
@@ -41,7 +42,7 @@ const RING_R = 17;
 const RING_C = 2 * Math.PI * RING_R;
 
 const reducedMotion = (): boolean =>
-  typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  !effectsOn() || (typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
 
 /** All toasts render into one fixed dock, so a download and an update can never overlap. */
 function dockHost(): HTMLElement {

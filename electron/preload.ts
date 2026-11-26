@@ -93,6 +93,26 @@ const permissionsAPI = {
   openSettings: (kind: 'microphone' | 'camera' | 'localNetwork') => ipcRenderer.invoke('permissions:openSettings', kind),
 }
 
+const watchPartyAPI = {
+  /** Tell main whether this window hosts a party, so closing can wait for the room to be removed */
+  setHosting: (hosting: boolean) => ipcRenderer.send('watchparty:hosting', hosting),
+  /** Main asks for the room to be left before the app closes; returns an unsubscribe function */
+  onLeaveRequest: (leave: () => Promise<void>) => {
+    const handler = async () => {
+      try { await leave() } finally { ipcRenderer.send('watchparty:left') }
+    }
+    ipcRenderer.on('watchparty:leave', handler)
+    return () => ipcRenderer.removeListener('watchparty:leave', handler)
+  },
+}
+
+const deviceAPI = {
+  /** Hashed hardware id, stable across app reinstalls; null if the system will not give one */
+  machineId: (): Promise<string | null> => ipcRenderer.invoke('device:machineId'),
+  /** Hardware model and distribution, Linux only */
+  linuxInfo: (): Promise<{ model: string; osVersion: string }> => ipcRenderer.invoke('device:linuxInfo'),
+}
+
 const downloadAPI = {
   /** Start a download - returns {success, localPath?, error?} */
   start: (params: {
@@ -138,6 +158,8 @@ const downloadAPI = {
   stream: streamAPI,
   download: downloadAPI,
   permissions: permissionsAPI,
+  device: deviceAPI,
+  watchParty: watchPartyAPI,
 }
 ;(window as any).updaterBridge = updatesAPI
 

@@ -12,6 +12,7 @@ import { useHistoryStore, historyMatches } from '../store/historyStore';
 import { useOfflineFirst } from '../components/downloads/helpers';
 import { normalizeServer } from '../constants/providers';
 import { EASE_OUT_EXPO, buttonPressProps } from '../utils/animations';
+import { fxDelay, scrollBehavior, useEffectsStore } from '../store/effectsStore';
 
 // ── Module-level session cache (cleared on hard reload / app restart) ──────────
 const homeCache: {
@@ -112,7 +113,9 @@ export function HomePage() {
       },
     });
   };
-  const prefersReduced = useReducedMotion();
+  const systemReducedMotion = useReducedMotion();
+  const effectsEnabled = useEffectsStore((s) => s.enabled);
+  const prefersReduced = systemReducedMotion || !effectsEnabled;
 
   // Fisher-Yates shuffle
   const shuffle = <T,>(arr: T[]): T[] => {
@@ -328,7 +331,7 @@ export function HomePage() {
                 <motion.div
                   initial={{ opacity: 0, y: 14 }}
                   animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.45, delay: 0.1, ease: EASE_OUT_EXPO }}
+                  transition={{ duration: 0.45, delay: fxDelay(0.1), ease: EASE_OUT_EXPO }}
                   style={{
                     display: 'flex',
                     alignItems: 'center',
@@ -350,7 +353,7 @@ export function HomePage() {
                 <motion.h1
                   initial={{ opacity: 0, y: 18 }}
                   animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.5, delay: 0.18, ease: EASE_OUT_EXPO }}
+                  transition={{ duration: 0.5, delay: fxDelay(0.18), ease: EASE_OUT_EXPO }}
                   style={{
                     fontSize: 'clamp(2.4rem, 4.2vw, 3.8rem)',
                     fontWeight: 700,
@@ -367,7 +370,7 @@ export function HomePage() {
                 <motion.p
                   initial={{ opacity: 0, y: 16 }}
                   animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.5, delay: 0.26, ease: EASE_OUT_EXPO }}
+                  transition={{ duration: 0.5, delay: fxDelay(0.26), ease: EASE_OUT_EXPO }}
                   style={{
                     color: 'var(--muted)',
                     fontSize: '1.05rem',
@@ -387,7 +390,7 @@ export function HomePage() {
                 <motion.div
                   initial={{ opacity: 0, y: 14 }}
                   animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.5, delay: 0.34, ease: EASE_OUT_EXPO }}
+                  transition={{ duration: 0.5, delay: fxDelay(0.34), ease: EASE_OUT_EXPO }}
                   style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}
                 >
                   <motion.button
@@ -591,7 +594,7 @@ function MovieRowInner({
     if (scrollRef.current) {
       const { clientWidth } = scrollRef.current;
       const scrollAmount = direction === 'left' ? -clientWidth + 120 : clientWidth - 120;
-      scrollRef.current.scrollBy({ left: scrollAmount, behavior: 'smooth' });
+      scrollRef.current.scrollBy({ left: scrollAmount, behavior: scrollBehavior() });
     }
   };
 
@@ -599,7 +602,7 @@ function MovieRowInner({
     <motion.div
       initial={{ opacity: 0, y: 20 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.45, delay: 0.1 + index * 0.1, ease: EASE_OUT_EXPO }}
+      transition={{ duration: 0.45, delay: fxDelay(0.1 + index * 0.1), ease: EASE_OUT_EXPO }}
       style={{ marginTop: 36 }}
     >
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>

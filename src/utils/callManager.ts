@@ -28,10 +28,11 @@ const ICE_SERVERS = [
 
 const PEERS_COLLECTION = 'callPeers';
 const SIGNALS_COLLECTION = 'callSignals';
-const HEARTBEAT_MS = 10_000;
-const STALE_MS = 40_000;
+const HEARTBEAT_MS = 30_000;
+const STALE_MS = 75_000;
 const FAST_POLL_MS = 1500;
-const IDLE_POLL_MS = 4000;
+// Once nothing is being negotiated, only a newcomer's offer is awaited.
+const IDLE_POLL_MS = 10_000;
 const FAST_WINDOW_MS = 30_000;
 
 // ─── Types ───────────────────────────────────────────────────────────────────

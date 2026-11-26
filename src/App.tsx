@@ -23,6 +23,9 @@ import { DownloadToast } from './components/ui/DownloadToast';
 import { WatchPartyNotice } from './components/ui/WatchPartyNotice';
 import { useUpdateStore } from './store/updateStore';
 import { useModalStore } from './store/modalStore';
+import { deleteIdleDocuments } from './utils/firestoreRest';
+import { useWatchPartyStore } from './store/watchPartyStore';
+import { reportUsage } from './utils/usageBudget';
 import { useDownloadStore } from './store/downloadStore';
 import appLogo from './assets/app-logo.png';
 import { useSwipeBack } from './utils/useSwipeBack';
@@ -285,7 +288,47 @@ function Layout() {
   );
 }
 
+/** A watch party nobody has touched for a day is over: its room code is removed. */
+const DEAD_PARTY_MS = 24 * 60 * 60 * 1000;
+const PARTY_CLEANUP_EVERY_MS = 6 * 60 * 60 * 1000;
+const USAGE_REPORT_MS = 2 * 60 * 60 * 1000;
+
 export default function App() {
+  // Add this app's database usage to the day's total (a watch party also reports while it runs).
+  useEffect(() => {
+    const first = setTimeout(() => void reportUsage(), 20_000);   // after the launch requests
+    const timer = setInterval(() => void reportUsage(), USAGE_REPORT_MS);
+    return () => {
+      clearTimeout(first);
+      clearInterval(timer);
+    };
+  }, []);
+
+  // Closing the app while hosting removes the room code (see electron/ipc/watchPartyClose.ts).
+  useEffect(() => {
+    const bridge = (window as any).electronAPI?.watchParty;
+    if (!bridge) return;
+    let hosting: boolean | null = null;
+    const report = ({ isHost, roomId }: { isHost: boolean; roomId: string | null }) => {
+      const now = !!(isHost && roomId);
+      if (now !== hosting) bridge.setHosting((hosting = now));
+    };
+    report(useWatchPartyStore.getState());
+    const unsubscribeStore = useWatchPartyStore.subscribe(report);
+    const unsubscribeLeave = bridge.onLeaveRequest(() => useWatchPartyStore.getState().leaveRoom());
+    return () => {
+      unsubscribeStore();
+      unsubscribeLeave();
+    };
+  }, []);
+
+  useEffect(() => {
+    const cleanUp = () => void deleteIdleDocuments('watchParties', 'lastUpdatedAt', DEAD_PARTY_MS);
+    cleanUp();
+    const timer = setInterval(cleanUp, PARTY_CLEANUP_EVERY_MS);
+    return () => clearInterval(timer);
+  }, []);
+
   useEffect(() => {
     // Initial updater snapshot — sync whatever state main already has.
     void useUpdateStore.getState().refresh();

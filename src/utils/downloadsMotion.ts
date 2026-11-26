@@ -9,11 +9,12 @@
  *  - reduced-motion users skip all of it.
  */
 import { gsap } from 'gsap';
+import { effectsOn } from '../store/effectsStore';
 
 const reducedMotion = (): boolean =>
   typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
-export const motionOn = (): boolean => !reducedMotion();
+export const motionOn = (): boolean => effectsOn() && !reducedMotion();
 
 const EASE = {
   out: 'power3.out',

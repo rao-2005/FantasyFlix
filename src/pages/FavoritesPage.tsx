@@ -7,6 +7,7 @@ import { useHistoryStore } from '../store/historyStore';
 import { useOfflineFirst } from '../components/downloads/helpers';
 import { EASE_OUT_EXPO, buttonPressProps } from '../utils/animations';
 import { useEscapeClose } from '../utils/useEscapeClose';
+import { fxDelay } from '../store/effectsStore';
 
 export function FavoritesPage() {
   const navigate = useNavigate();
@@ -173,7 +174,7 @@ export function FavoritesPage() {
         <motion.div
           initial={{ opacity: 0, y: 10 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.35, delay: 0.08, ease: EASE_OUT_EXPO }}
+          transition={{ duration: 0.35, delay: fxDelay(0.08), ease: EASE_OUT_EXPO }}
           style={{
             display: 'flex',
             flexWrap: 'wrap',
@@ -387,7 +388,7 @@ export function FavoritesPage() {
                   initial={{ opacity: 0, y: 16 }}
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, scale: 0.85 }}
-                  transition={{ duration: 0.3, delay: Math.min(index * 0.03, 0.3), ease: EASE_OUT_EXPO }}
+                  transition={{ duration: 0.3, delay: fxDelay(Math.min(index * 0.03, 0.3)), ease: EASE_OUT_EXPO }}
                   style={{ textDecoration: 'none', color: 'inherit', display: 'block', position: 'relative' }}
                 >
                   <div

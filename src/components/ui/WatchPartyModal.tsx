@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { useWatchPartyStore } from '../../store/watchPartyStore';
+import { useUsageBudget, pausedMessage } from '../../utils/usageBudget';
+import { quotaDay } from '../../utils/usageMeter';
 import { useModalStore } from '../../store/modalStore';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Users, LogOut, Radio, Crown, UserCheck, Loader2, X } from 'lucide-react';
 import { buttonPressProps } from '../../utils/animations';
 import { useEscapeClose } from '../../utils/useEscapeClose';
+import { modalBackdrop } from '../../utils/modalBackdrop';
 
 export function WatchPartyModal() {
   const activeModal = useModalStore((s) => s.activeModal);
@@ -17,6 +20,9 @@ export function WatchPartyModal() {
   const [code, setCode] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  // A pause belongs to one quota day; yesterday's no longer applies.
+  const paused = useUsageBudget((s) => s.level !== 'open' && s.day === quotaDay());
+  const canJoin = code.length === 6 && !loading && !paused;
   const navigate = useNavigate();
 
   // Escape closes the pop-up (topmost layer first)
@@ -43,12 +49,12 @@ export function WatchPartyModal() {
   }, [roomId, isHost, tmdbId, mediaType, season, episode, timestamp, closeModal, navigate]);
 
   const handleJoin = async () => {
-    if (code.length !== 6) return;
+    if (!canJoin) return;
     setLoading(true);
     setError('');
     const success = await joinRoom(code);
     setLoading(false);
-    if (!success) {
+    if (!success && useUsageBudget.getState().level === 'open') {
       setError('Invalid or expired room code');
     }
   };
@@ -68,8 +74,7 @@ export function WatchPartyModal() {
             position: 'fixed',
             inset: 0,
             zIndex: 99990,
-            background: 'rgba(5, 4, 10, 0.82)',
-            backdropFilter: 'blur(20px)',
+            ...modalBackdrop,
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
@@ -275,6 +280,7 @@ export function WatchPartyModal() {
                     setCode(e.target.value.replace(/\D/g, ''));
                     if (error) setError('');
                   }}
+                  onKeyDown={(e) => { if (e.key === 'Enter') void handleJoin(); }}
                   maxLength={6}
                   className="tabular-nums"
                   style={{
@@ -298,34 +304,34 @@ export function WatchPartyModal() {
                   onBlur={(e) => (e.target.style.borderColor = error ? '#f87171' : 'rgba(255, 255, 255, 0.12)')}
                 />
 
-                {error && (
-                  <div style={{ color: '#f87171', fontSize: 13, marginBottom: 16 }}>
-                    {error}
+                {(error || paused) && (
+                  <div role="alert" style={{ color: '#f87171', fontSize: 13, lineHeight: 1.5, marginBottom: 16 }}>
+                    {paused ? pausedMessage() : error}
                   </div>
                 )}
 
                 <motion.button
                   {...buttonPressProps}
                   onClick={handleJoin}
-                  disabled={code.length !== 6 || loading}
+                  disabled={!canJoin}
                   style={{
                     width: '100%',
                     padding: '13px 20px',
                     borderRadius: 14,
                     border: 'none',
                     background:
-                      code.length === 6 && !loading
+                      canJoin
                         ? 'linear-gradient(135deg, #8B5CF7 0%, #7C3AED 100%)'
                         : 'rgba(255, 255, 255, 0.06)',
-                    color: code.length === 6 && !loading ? '#ffffff' : 'var(--muted)',
+                    color: canJoin ? '#ffffff' : 'var(--muted)',
                     fontSize: 14.5,
                     fontWeight: 700,
-                    cursor: code.length === 6 && !loading ? 'pointer' : 'not-allowed',
+                    cursor: canJoin ? 'pointer' : 'not-allowed',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
                     gap: 8,
-                    boxShadow: code.length === 6 && !loading ? '0 4px 20px rgba(139, 92, 247, 0.4)' : 'none',
+                    boxShadow: canJoin ? '0 4px 20px rgba(139, 92, 247, 0.4)' : 'none',
                     transition: 'all 0.2s ease',
                   }}
                 >

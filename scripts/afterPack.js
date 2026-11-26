@@ -76,6 +76,29 @@ function installTargetFfmpeg(context) {
 }
 
 /**
+ * Linux: the app is often started from a terminal (tar.gz install), where Chromium, GTK and the
+ * video drivers print developer messages straight to stderr, below anything the app's own logger
+ * controls. The real binary is renamed and a small launcher takes its name and discards that
+ * output. FANTASYFLIX_LOGS=1 shows it again for troubleshooting.
+ */
+function installQuietLinuxLauncher(context) {
+  const name = context.packager.executableName;
+  const launcher = path.join(context.appOutDir, name);
+  fs.renameSync(launcher, `${launcher}.bin`);
+  fs.writeFileSync(launcher, [
+    '#!/bin/sh',
+    'HERE="$(dirname "$(readlink -f "$0")")"',
+    'if [ "$FANTASYFLIX_LOGS" = "1" ]; then',
+    `  exec "$HERE/${name}.bin" "$@"`,
+    'fi',
+    `exec "$HERE/${name}.bin" "$@" >/dev/null 2>&1`,
+    '',
+  ].join('\n'));
+  fs.chmodSync(launcher, 0o755);
+  console.log(`  • afterPack: installed quiet launcher for ${name}`);
+}
+
+/**
  * afterPack hook for electron-builder. The ffmpeg step runs for every platform; quarantine
  * clearing and signing below are macOS only.
  *
@@ -103,6 +126,8 @@ function installTargetFfmpeg(context) {
 exports.default = async function afterPack(context) {
   // Every platform: the right ffmpeg, before anything is signed.
   installTargetFfmpeg(context);
+
+  if (context.electronPlatformName === 'linux') installQuietLinuxLauncher(context);
 
   if (context.electronPlatformName !== 'darwin') return;
 

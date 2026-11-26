@@ -25,6 +25,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
 import { setupUpdaterIPC, handleBeforeQuit, teardownUpdater } from './ipc/updater'
 import { setupStreamExtractorIPC } from './ipc/streamExtractor'
 import { setupDownloadManagerIPC } from './ipc/downloadManager'
+import { setupDeviceInfoIPC } from './ipc/deviceInfo'
+import { setupWatchPartyCloseIPC, holdCloseForWatchParty, holdQuitForWatchParty } from './ipc/watchPartyClose'
 import { installPermissionLockdown, configurePermissionPolicy, setupPermissionsIPC } from './ipc/permissions'
 
 // ─── GPU / Video Performance (critical for smooth playback on Windows) ───────
@@ -158,7 +160,8 @@ function ensureLinuxDesktopEntry(): void {
     mkdirSync(iconDir, { recursive: true })
     mkdirSync(appDir, { recursive: true })
     writeFileSync(iconDest, readFileSync(appIconPath))
-    const execTarget = process.env.APPIMAGE || process.execPath
+    // The tar.gz launches through a wrapper script beside the real binary (scripts/afterPack.js).
+    const execTarget = process.env.APPIMAGE || process.execPath.replace(/\.bin$/, '')
     const desktopContent = [
       '[Desktop Entry]',
       'Name=FantasyFlix',
@@ -219,6 +222,8 @@ function createWindow() {
       webSecurity: false,
     },
   })
+
+  holdCloseForWatchParty(win)
 
   // Ctrl/Cmd+Shift+G opens Chromium's own GPU report (chrome://gpu) for diagnosing lag.
   win.webContents.on('before-input-event', (event, input) => {
@@ -560,6 +565,8 @@ app.whenReady().then(() => {
   setupUpdaterIPC()
   setupStreamExtractorIPC()
   setupDownloadManagerIPC()
+  setupDeviceInfoIPC()
+  setupWatchPartyCloseIPC()
 
   // Permissions: the policy (installed above) refuses every request from web content and lets
   // only the app's own window use the microphone/camera for watch-party calls. This registers
@@ -577,7 +584,9 @@ app.whenReady().then(() => {
 })
 
 // Graceful shutdown
-app.on('before-quit', () => {
+app.on('before-quit', (event) => {
+  // A hosted watch party is closed first; the quit then runs again.
+  if (holdQuitForWatchParty(win, event)) return
   log.info('[Main] App is quitting…')
   // When the user naturally closes the app, trigger the macOS bundle swap so
   // the next launch starts the updated version (install-on-quit path).
