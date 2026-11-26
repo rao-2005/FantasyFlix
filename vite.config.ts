@@ -3,8 +3,14 @@ import react from '@vitejs/plugin-react'
 import electron from 'vite-plugin-electron'
 import renderer from 'vite-plugin-electron-renderer'
 import { resolve } from 'path'
+import { readFileSync } from 'fs'
+
+// The app reports and checks its own version. The Android TV build passes its own number.
+const appVersion: string = process.env.VITE_APP_VERSION
+  || JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version
 
 export default defineConfig({
+  define: { 'import.meta.env.VITE_APP_VERSION': JSON.stringify(appVersion) },
   base: process.env.VERCEL ? '/' : './',
   plugins: [
     react(),

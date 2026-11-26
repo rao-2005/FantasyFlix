@@ -29,6 +29,7 @@ import { clearRecommendationCache } from './HomePage';
 import appLogo from '../assets/app-logo.png';
 import type { UpdateState } from '../types/electron';
 import { buttonPressProps } from '../utils/animations';
+import { openExternal } from '../utils/openExternal';
 import { PermissionsPanel } from '../components/settings/PermissionsPanel';
 import { RegionControl } from '../components/settings/RegionControl';
 import { EffectsControl } from '../components/settings/EffectsControl';
@@ -356,7 +357,7 @@ function StatusCard({
         {s === 'available' && state.installMode === 'manual' && state.releaseUrl && (
           <motion.button
             {...buttonPressProps}
-            onClick={() => window.open(state.releaseUrl!, '_blank')}
+            onClick={() => openExternal(state.releaseUrl!)}
             className="btn-primary"
             style={{
               padding: '8px 18px',

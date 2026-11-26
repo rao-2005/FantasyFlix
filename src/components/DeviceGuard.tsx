@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useRef } from 'react';
 import appLogo from '../assets/app-logo.png';
+import { APP_VERSION } from '../utils/appVersion';
 import { getDocument, setDocument, mergeDocument, commitDocuments } from '../utils/firestoreRest';
 import { Clock, Clapperboard, Send } from 'lucide-react';
 
@@ -128,7 +129,6 @@ function getOrCreateDeviceId(): string {
 
 // ─── App Version ──────────────────────────────────────────────────────────────
 
-const APP_VERSION: string = (import.meta as any).env?.VITE_APP_VERSION ?? '1.0.0';
 
 // ─── One Computer, One Entry ──────────────────────────────────────────────────
 // deviceMachines/<machine id> = { docId } names the single `devices` entry of a computer. Every
