@@ -287,8 +287,19 @@ function Layout() {
 
 export default function App() {
   useEffect(() => {
-    // Initial updater snapshot
+    // Initial updater snapshot — sync whatever state main already has.
     void useUpdateStore.getState().refresh();
+
+    // The main process fires its first check after FIRST_CHECK_DELAY_MS (12 s).
+    // Poll again at 15 s so the renderer reflects the result of that check even
+    // when the Settings tab has never been opened.
+    const t1 = setTimeout(() => void useUpdateStore.getState().refresh(), 15_000);
+    // Second poll at 30 s covers slow networks where the first check is still in-flight.
+    const t2 = setTimeout(() => void useUpdateStore.getState().refresh(), 30_000);
+    return () => {
+      clearTimeout(t1);
+      clearTimeout(t2);
+    };
   }, []);
 
   return (
