@@ -484,14 +484,21 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     skipMode = 'button',
     setSkipMode,
   } = usePlayerPreferencesStore();
+  const [spaceHoldBoost, setSpaceHoldBoost] = useState(false);
+  const spaceHoldActiveRef = useRef(false);
+  const spaceDownRef = useRef(false);
+  const spaceHoldTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const playbackSpeedRef = useRef(playbackSpeed);
+  playbackSpeedRef.current = playbackSpeed;
+  const effectivePlaybackSpeed = spaceHoldBoost ? 2 : playbackSpeed;
   const [activeHlsLevel, setActiveHlsLevel] = useState<number>(-1);
 
-  // Keep video playback rate in sync with persistent playbackSpeed
+  // Keep video playback rate in sync with persistent playbackSpeed (or active Spacebar 2x hold)
   useEffect(() => {
-    if (videoRef.current && videoRef.current.playbackRate !== playbackSpeed) {
-      videoRef.current.playbackRate = playbackSpeed;
+    if (videoRef.current && videoRef.current.playbackRate !== effectivePlaybackSpeed) {
+      videoRef.current.playbackRate = effectivePlaybackSpeed;
     }
-  }, [playbackSpeed]);
+  }, [effectivePlaybackSpeed]);
 
   useEffect(() => {
     const onFsChange = () => {
@@ -1228,7 +1235,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
         }
 
         if (video) {
-          video.playbackRate = playbackSpeed;
+          video.playbackRate = spaceHoldActiveRef.current ? 2 : playbackSpeedRef.current;
         }
 
         if (initialTimeRef.current > 0) {
@@ -1375,7 +1382,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
         setIsLoading(false);
         setErrorMessage(null);
         if (video) {
-          video.playbackRate = playbackSpeed;
+          video.playbackRate = spaceHoldActiveRef.current ? 2 : playbackSpeedRef.current;
           if (Number.isFinite(video.duration) && video.duration > 0) {
             setDuration(video.duration);
             syncMediaPosition(video.currentTime, video.duration, video.playbackRate);
@@ -1618,6 +1625,31 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
 
   // Keyboard Shortcuts
   useEffect(() => {
+    const releaseSpaceHold = (fromKeyUp: boolean) => {
+      if (spaceHoldTimerRef.current) {
+        clearTimeout(spaceHoldTimerRef.current);
+        spaceHoldTimerRef.current = null;
+      }
+      if (!spaceDownRef.current) return;
+      spaceDownRef.current = false;
+
+      if (spaceHoldActiveRef.current) {
+        spaceHoldActiveRef.current = false;
+        setSpaceHoldBoost(false);
+        const vid = videoRef.current;
+        if (vid) {
+          vid.playbackRate = playbackSpeedRef.current;
+        }
+        return;
+      }
+
+      if (fromKeyUp) {
+        togglePlay();
+        const vid = videoRef.current;
+        triggerPlayPauseFeedback(vid && !vid.paused ? 'play' : 'pause');
+      }
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
       // Hitting Escape closes any open menu immediately
       if (e.key === 'Escape') {
@@ -1639,8 +1671,31 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       // Don't intercept if user is typing in an input
       if (['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement)?.tagName)) return;
 
+      // Ignore modified combos (e.g. Option/Alt+ArrowUp/Down handles app brightness globally).
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
+
+      if (e.code === 'Space' || e.key === ' ') {
+        e.preventDefault();
+        if (e.repeat || spaceDownRef.current) return;
+        spaceDownRef.current = true;
+        spaceHoldActiveRef.current = false;
+        spaceHoldTimerRef.current = setTimeout(() => {
+          spaceHoldTimerRef.current = null;
+          if (!spaceDownRef.current) return;
+          spaceHoldActiveRef.current = true;
+          setSpaceHoldBoost(true);
+          const vid = videoRef.current;
+          if (vid) {
+            vid.playbackRate = 2;
+            if (vid.paused) {
+              vid.play().then(() => setIsPlaying(true)).catch(() => {});
+            }
+          }
+        }, 250);
+        return;
+      }
+
       switch (e.key.toLowerCase()) {
-        case ' ':
         case 'k':
           e.preventDefault();
           togglePlay();
@@ -1717,8 +1772,28 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       }
     };
 
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space' || e.key === ' ') {
+        if (!['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement)?.tagName)) {
+          e.preventDefault();
+        }
+        releaseSpaceHold(true);
+      }
+    };
+
+    const onWindowBlur = () => {
+      releaseSpaceHold(false);
+    };
+
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onWindowBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onWindowBlur);
+      releaseSpaceHold(false);
+    };
   }, [volume, isMuted, isPlaying, subtitleSize, subtitles, selectedSubtitle, handleSubtitleOffsetChange, onCloseExternalMenus, triggerControls]);
 
   // Double-click to seek left / right, single click empty space to play/pause
@@ -1862,8 +1937,8 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
         onLoadedMetadata={() => {
           const vid = videoRef.current;
           if (vid) {
-            if (vid.playbackRate !== playbackSpeed) {
-              vid.playbackRate = playbackSpeed;
+            if (vid.playbackRate !== effectivePlaybackSpeed) {
+              vid.playbackRate = effectivePlaybackSpeed;
             }
             if (Number.isFinite(vid.duration) && vid.duration > 0) {
               setDuration(vid.duration);
@@ -1878,8 +1953,8 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
           setErrorMessage(null);
           clearMirrorStallTimer();
           const vid = videoRef.current;
-          if (vid && vid.playbackRate !== playbackSpeed) {
-            vid.playbackRate = playbackSpeed;
+          if (vid && vid.playbackRate !== effectivePlaybackSpeed) {
+            vid.playbackRate = effectivePlaybackSpeed;
           }
           setIsPlaying(true);
           if (vid) {
@@ -2276,6 +2351,49 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
         )}
       </AnimatePresence>
 
+      {/* Hold Spacebar 2x Speed Pill */}
+      <AnimatePresence>
+        {spaceHoldBoost && (
+          <div
+            style={{
+              position: 'absolute',
+              top: isFullscreen ? 18 : 32,
+              left: 0,
+              right: 0,
+              display: 'flex',
+              justifyContent: 'center',
+              zIndex: 31,
+              pointerEvents: 'none',
+            }}
+          >
+            <motion.div
+              initial={{ opacity: 0, y: -6, scale: 0.94 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -6, scale: 0.94 }}
+              transition={{ duration: 0.14 }}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+                padding: '6px 14px',
+                borderRadius: 999,
+                background: 'rgba(15, 15, 22, 0.78)',
+                backdropFilter: 'blur(14px)',
+                WebkitBackdropFilter: 'blur(14px)',
+                border: '1px solid rgba(167, 139, 250, 0.4)',
+                boxShadow: '0 6px 20px rgba(0, 0, 0, 0.5)',
+                color: '#fff',
+                fontSize: 13,
+                fontWeight: 700,
+              }}
+            >
+              <span>2× Speed</span>
+              <FastForward size={14} color="#c4b5fd" />
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
       {/* Central Volume Feedback Overlay — stays mounted, transitions values in-place */}
       <div
         style={{
@@ -2565,7 +2683,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                                 fontSize: 13,
                               }}
                             >
-                              <span>English (Default)</span>
+                              <span>{currentLanguage || 'English (Default)'}</span>
                               <Check size={14} color="var(--accent, #8b5cf6)" />
                             </div>
                           )}
@@ -3232,7 +3350,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                                               fontSize: 12,
                                             }}
                                           >
-                                            <span>English (Default)</span>
+                                            <span>{currentLanguage || 'English (Default)'}</span>
                                             <Check size={13} color={TICK} />
                                           </div>
                                         )}

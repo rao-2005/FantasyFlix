@@ -7,6 +7,8 @@ export interface PlayerPreferencesState {
   preferredQuality: number | 'auto';
   /** Subtitle font size percentage (50% to 200%, default 100) */
   subtitleSize: number;
+  /** App-only brightness multiplier (0.2 to 1.5, default 1.0) */
+  appBrightness: number;
   /** Skip intro / credits: 'off' hides the button, 'button' shows it, 'auto' skips by itself */
   skipMode: 'off' | 'button' | 'auto';
   setSkipMode: (m: 'off' | 'button' | 'auto') => void;
@@ -20,6 +22,7 @@ export interface PlayerPreferencesState {
   setPlaybackSpeed: (speed: number) => void;
   setPreferredQuality: (quality: number | 'auto') => void;
   setSubtitleSize: (size: number) => void;
+  setAppBrightness: (brightness: number) => void;
 }
 
 export const usePlayerPreferencesStore = create<PlayerPreferencesState>()(
@@ -28,6 +31,7 @@ export const usePlayerPreferencesStore = create<PlayerPreferencesState>()(
       playbackSpeed: 1,
       preferredQuality: 'auto',
       subtitleSize: 100,
+      appBrightness: 1,
       skipMode: 'button',
       swappedAudioProviders: {},
       toggleSwappedAudio: (providerId: string) =>
@@ -38,6 +42,8 @@ export const usePlayerPreferencesStore = create<PlayerPreferencesState>()(
       setPlaybackSpeed: (speed: number) => set({ playbackSpeed: speed }),
       setPreferredQuality: (quality: number | 'auto') => set({ preferredQuality: quality }),
       setSubtitleSize: (size: number) => set({ subtitleSize: Math.max(50, Math.min(200, Math.round(size))) }),
+      setAppBrightness: (brightness: number) =>
+        set({ appBrightness: Math.max(0.2, Math.min(1.5, Math.round(brightness * 100) / 100)) }),
     }),
     {
       name: 'fantasyflix_player_preferences',

@@ -893,7 +893,9 @@ export function Player() {
     }
   }, [id, mediaType, season, episode, provider, tryNextProvider, startServerRace, setStatus]);
 
-  // In offline mode: serve the local file directly + load subtitle from local path
+  const allDownloads = useDownloadStore(s => s.downloads);
+
+  // In offline mode: serve the local file directly + load downloaded language & local subtitles
   useEffect(() => {
     if (!isOfflineMode || !localFile) return;
     // Convert local path to a file:// URL that the video element can use
@@ -901,6 +903,22 @@ export function Player() {
     setStreamUrls([fileUrl]);
     setIsExtracting(false);
     setExtractError(null);
+
+    const dlMatch = allDownloads.find(d =>
+      d.status === 'completed' &&
+      ((d.localPath && d.localPath === localFile) ||
+        (String(d.tmdbId) === String(id) &&
+          d.media_type === mediaType &&
+          (mediaType === 'movie' || (d.season === season && d.episode === episode))))
+    );
+    const offlineLang = locationState?.selectedLanguage || locationState?.language || dlMatch?.language || '';
+    if (offlineLang) {
+      setLanguages([{ language: offlineLang, url: fileUrl }]);
+      setSelectedLanguage(offlineLang);
+      selectedLanguageRef.current = offlineLang;
+    } else {
+      setLanguages([]);
+    }
 
     // Load local subtitle file if provided
     const tracks = locationState?.subtitleTracks;
@@ -917,8 +935,10 @@ export function Player() {
       // file:// produced "file://https://…", which neither fetch nor the main process can open.
       const subUrl = /^(https?:|file:)/i.test(subPath) ? subPath : `file://${subPath}`;
       setSubtitles([{ label: 'Subtitles', lang: 'en', url: subUrl }]);
+    } else {
+      setSubtitles([]);
     }
-  }, [isOfflineMode, localFile, locationState?.subtitlePath, locationState?.subtitleTracks]);
+  }, [isOfflineMode, localFile, locationState?.subtitlePath, locationState?.subtitleTracks, locationState?.selectedLanguage, locationState?.language, allDownloads, id, mediaType, season, episode]);
 
   useEffect(() => {
     if (isOfflineMode) return; // skip online extraction for offline content
@@ -1159,7 +1179,6 @@ export function Player() {
 
   // ── Offline season/episode data from download store ───────────────────────
   // When in offline mode, only show seasons/episodes that have been downloaded
-  const allDownloads = useDownloadStore(s => s.downloads);
   const offlineSeasonEpisodes = useMemo(() => {
     if (!isOfflineMode || mediaType !== 'tv') return null;
     // Group completed downloads for this title by season
@@ -1210,7 +1229,15 @@ export function Player() {
     if (!dl?.localPath) return;
     navigate(`/play/tv/${id}?season=${s}&episode=${ep}`, {
       replace: true,
-      state: { ...locationState, localFile: dl.localPath, quality: dl.quality },
+      state: {
+        ...locationState,
+        localFile: dl.localPath,
+        quality: dl.quality,
+        selectedLanguage: dl.language,
+        language: dl.language,
+        subtitlePath: dl.subtitleLocalPath || dl.subtitleUrl,
+        subtitleTracks: dl.subtitleTracks,
+      },
     });
     setShowSeasons(false);
     setShowEpisodes(false);
@@ -1911,8 +1938,8 @@ export function Player() {
               languages={languages}
               selectedLanguage={selectedLanguage}
               onLanguageChange={handleLanguageChange}
-              providerId={provider.id}
-              providerName={provider.name}
+              providerId={isOfflineMode ? 'offline' : provider.id}
+              providerName={isOfflineMode ? 'Offline' : provider.name}
               title={`${movieTitle}${mediaType === 'tv' ? ` — S${season}:E${episode}` : ''}`}
               cleanTitle={movieTitle}
               mediaType={mediaType}

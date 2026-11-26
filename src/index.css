@@ -1729,11 +1729,10 @@ button {
 @media (prefers-reduced-motion: reduce) { .player-ui-projector .pj-seek-num { animation: none; } }
 .player-ui-projector .pj-seek-arrow { width: 15px; height: 15px; margin: 0 -5px; }
 
-/* Volume HUD, vertical: a slim rail on the right edge, level rises from the speaker */
-.player-ui-projector .pj-vhud {
-  position: absolute;
-  top: calc(50% - 84px);
-  right: 40px;
+/* Volume & Brightness HUDs: matching slim vertical rails mirrored on right / left edges */
+.player-ui-projector .pj-vhud,
+.app-bhud {
+  display: flex;
   flex-direction: column;
   align-items: center;
   gap: 10px;
@@ -1741,16 +1740,61 @@ button {
   height: 168px;
   padding: 12px 0;
   border-radius: 20px;
+  background: rgba(20, 16, 31, 0.9);
+  border: 1px solid rgba(243, 241, 250, 0.14);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.5);
+  color: #f3f1fa;
+  font-family: 'Outfit', sans-serif;
+  transform: translateY(6px);
+  transition: opacity 0.22s ease, transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
 }
-.player-ui-projector .pj-vhud-val { min-width: 0; text-align: center; font-size: 12px; }
-.player-ui-projector .pj-vhud-bar {
+.player-ui-projector .pj-vhud {
+  position: absolute;
+  top: calc(50% - 84px);
+  right: 40px;
+}
+.app-bhud {
+  position: fixed;
+  top: calc(50% - 84px);
+  left: 40px;
+  z-index: 2147483645;
+  pointer-events: none;
+  opacity: 0;
+}
+.app-bhud[data-on="true"] {
+  opacity: 1;
+  transform: translateY(0);
+}
+.player-ui-projector .pj-vhud-val,
+.app-bhud-val {
+  min-width: 0;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: #f3f1fa;
+}
+.player-ui-projector .pj-vhud-icon,
+.app-bhud-icon { display: grid; place-items: center; }
+.player-ui-projector .pj-vhud-bar,
+.app-bhud-bar {
   flex: 1;
   width: 4px;
+  border-radius: 2px;
+  background: rgba(243, 241, 250, 0.2);
+  overflow: hidden;
   display: flex;
   align-items: flex-end;
 }
-.player-ui-projector .pj-vhud-bar i { width: 100%; height: 0; }
-.player-ui-projector .pj-vhud-bar i { transition: height 0.1s ease; }
+.player-ui-projector .pj-vhud-bar i,
+.app-bhud-bar i {
+  display: block;
+  width: 100%;
+  height: 0;
+  background: #f3f1fa;
+  border-radius: 2px;
+  transition: height 0.1s ease;
+}
 
 /* Size pass: between the first and the minimal version */
 .player-ui-projector .pj-hud { width: 64px; height: 64px; top: calc(50% - 32px); left: calc(50% - 32px); border-width: 1.5px; }

@@ -442,9 +442,12 @@ app.whenReady().then(() => {
     ]
     Menu.setApplicationMenu(Menu.buildFromTemplate(template))
 
-    if (app.dock) {
+    // Packaged macOS builds already use the rounded bundle Resources/icon.icns; overriding it with
+    // the flat square dist/icon.png turns the Dock icon square. Only set it in unpackaged dev runs.
+    if (!app.isPackaged && app.dock) {
       try {
-        app.dock.setIcon(appIconPath)
+        const devDockIcon = join(APP_ROOT, 'build', 'icon.icns')
+        app.dock.setIcon(existsSync(devDockIcon) ? devDockIcon : appIconPath)
       } catch (err) {
         log.warn('[Main] Failed to set dock icon:', err)
       }

@@ -163,6 +163,7 @@ export function offlineNavigation(item: DownloadItem, resumeSeconds = 0): { path
       season: item.season,
       episode: item.episode,
       ...(resumeSeconds > 0 ? { progress: resumeSeconds } : {}),
+      ...(item.language ? { selectedLanguage: item.language, language: item.language } : {}),
       // The file saved beside the video. The remote url is only a fallback (older downloads).
       subtitlePath: item.subtitleLocalPath || item.subtitleUrl,
       subtitleTracks: item.subtitleTracks,
