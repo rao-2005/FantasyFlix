@@ -268,16 +268,21 @@ function StatusCard({
           {theme.icon}
         </div>
         <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ fontWeight: 600, fontSize: 15, color: 'var(--text)', letterSpacing: '-0.01em' }}>
+          <div
+            className="tabular-nums"
+            style={{ fontWeight: 600, fontSize: 15, color: 'var(--text)', letterSpacing: '-0.01em' }}
+          >
             {headline()}
           </div>
           <AnimatePresence mode="wait">
             {subline() && (
               <motion.div
-                key={subline()}
+                key={s}
                 initial={{ opacity: 0, y: -3 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: 3 }}
+                transition={{ duration: 0.18 }}
+                className="tabular-nums"
                 style={{ fontSize: 13, color: 'var(--muted)', marginTop: 4, lineHeight: 1.45 }}
               >
                 {subline()}
@@ -288,42 +293,39 @@ function StatusCard({
       </div>
 
       {/* Download progress bar */}
-      <AnimatePresence>
-        {(s === 'downloading' || s === 'extracting') && (
-          <motion.div
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: 'auto' }}
-            exit={{ opacity: 0, height: 0 }}
-            style={{ display: 'flex', flexDirection: 'column', gap: 6 }}
-          >
+      {(s === 'downloading' || s === 'extracting') && (() => {
+        const pct = s === 'extracting'
+          ? 100
+          : Math.max(0, Math.min(100, p?.percent ?? 0));
+        return (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             <div
               style={{
                 height: 6,
                 background: 'rgba(255, 255, 255, 0.08)',
-                borderRadius: 4,
+                borderRadius: 999,
                 overflow: 'hidden',
                 position: 'relative',
               }}
             >
-              <motion.div
+              <div
                 style={{
                   height: '100%',
+                  width: `${pct}%`,
                   background: 'linear-gradient(90deg, #8B5CF7 0%, #c4b5fd 100%)',
-                  boxShadow: '0 0 12px var(--accent-glow)',
-                  borderRadius: 4,
+                  boxShadow: '0 0 10px rgba(139, 92, 247, 0.55)',
+                  borderRadius: 999,
+                  transition: 'width 180ms ease-out',
                 }}
-                initial={{ width: '0%' }}
-                animate={{ width: s === 'extracting' ? '100%' : `${p?.percent ?? 0}%` }}
-                transition={{ ease: 'easeOut', duration: 0.3 }}
               />
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: 'var(--muted)' }}>
               <span>{s === 'extracting' ? 'Extracting files…' : 'Downloading…'}</span>
-              <span className="tabular-nums">{p ? `${Math.round(p.percent)}%` : '0%'}</span>
+              <span className="tabular-nums">{s === 'extracting' ? '100%' : `${Math.round(pct)}%`}</span>
             </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+          </div>
+        );
+      })()}
 
       {/* Action buttons */}
       <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
