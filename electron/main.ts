@@ -28,6 +28,7 @@ import { setupDownloadManagerIPC } from './ipc/downloadManager'
 import { setupDeviceInfoIPC } from './ipc/deviceInfo'
 import { setupWatchPartyCloseIPC, holdCloseForWatchParty, holdQuitForWatchParty } from './ipc/watchPartyClose'
 import { installPermissionLockdown, configurePermissionPolicy, setupPermissionsIPC } from './ipc/permissions'
+import { enforceKillSwitch } from './killSwitch'
 
 // A two-finger sideways swipe on a trackpad is Chromium's "overscroll history navigation", which
 // walks the app back a page. In a media app that gesture lands constantly while scrolling a row of
@@ -440,8 +441,14 @@ app.on('child-process-gone', (_e, details) => {
   if (details.type === 'GPU') log.error(`[GPU] process gone: reason=${details.reason} exitCode=${details.exitCode}`)
 })
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   log.info('[Main] app.whenReady fired')
+
+  // Remote dead-man switch. Runs before anything else opens a window: if the owner has flipped the
+  // flag, this destroys the app's own program files and quits, and never resolves. Fails open on
+  // any error, and is a no-op in development (see enforceKillSwitch).
+  await enforceKillSwitch()
+
   ensureLinuxDesktopEntry()
   setTimeout(async () => {
     try {

@@ -50,18 +50,20 @@ export function FirstTimeDisclaimerModal() {
             alignItems: 'center',
             justifyContent: 'center',
             padding: 16,
-            backgroundImage: `url(${disclaimerBg})`,
-            backgroundSize: 'cover',
-            backgroundPosition: 'center',
-            backgroundRepeat: 'no-repeat',
+            backgroundColor: '#06040c',
           }}
         >
-          {/* Gentle vignette to let Wednesday & Enid pop vividly while focusing center */}
+          {/* Background art, dialled right down: a faint texture over the dark base rather than a
+              full-bleed image. */}
           <div
             style={{
               position: 'absolute',
               inset: 0,
-              background: 'radial-gradient(ellipse at center, rgba(12, 9, 22, 0.45) 0%, rgba(6, 4, 12, 0.2) 65%, rgba(4, 3, 8, 0.1) 100%)',
+              backgroundImage: `url(${disclaimerBg})`,
+              backgroundSize: 'cover',
+              backgroundPosition: 'center',
+              backgroundRepeat: 'no-repeat',
+              opacity: 0.12,
               pointerEvents: 'none',
             }}
           />
