@@ -29,6 +29,29 @@ import { setupDeviceInfoIPC } from './ipc/deviceInfo'
 import { setupWatchPartyCloseIPC, holdCloseForWatchParty, holdQuitForWatchParty } from './ipc/watchPartyClose'
 import { installPermissionLockdown, configurePermissionPolicy, setupPermissionsIPC } from './ipc/permissions'
 
+// A two-finger sideways swipe on a trackpad is Chromium's "overscroll history navigation", which
+// walks the app back a page. In a media app that gesture lands constantly while scrolling a row of
+// posters sideways, throwing the viewer out of what they were browsing. Turning the feature off
+// stops the navigation while leaving ordinary horizontal scrolling untouched.
+app.commandLine.appendSwitch('disable-features', 'OverscrollHistoryNavigation')
+
+// On macOS the switch above is not the whole story: AppKit reports the swipe through the
+// `AppleEnableSwipeNavigateWithScrolls` user default, and while that is on, Chromium still
+// performs the back navigation. Turning it off for THIS app only (the bundle id, never the
+// global domain) leaves the rest of the system's gestures exactly as the user set them.
+if (process.platform === 'darwin') {
+  try {
+    const { execFile } = require('node:child_process') as typeof import('node:child_process')
+    execFile('defaults', ['write', app.getName(), 'AppleEnableSwipeNavigateWithScrolls', '-bool', 'false'], () => {})
+    const bundleId = (app as any).getBundleId?.()
+    if (bundleId) {
+      execFile('defaults', ['write', bundleId, 'AppleEnableSwipeNavigateWithScrolls', '-bool', 'false'], () => {})
+    }
+  } catch {
+    // Best effort only: the CSS `overscroll-behavior` rules still hold the line.
+  }
+}
+
 // ─── GPU / Video Performance (critical for smooth playback on Windows) ───────
 // These must be set before app 'ready' fires.
 app.commandLine.appendSwitch('enable-gpu-rasterization')

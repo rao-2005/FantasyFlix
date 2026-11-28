@@ -1,7 +1,27 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 
+/**
+ * How the parallel server search should spend the viewer's time.
+ *
+ *  'speed'    – take the first server that returns a playable stream, full stop.
+ *  'quality'  – try the servers that historically carry the better encodes first
+ *               (see QUALITY_FIRST_SERVERS) and only fall back to the rest if none of them has it.
+ *  'balanced' – give the good servers a short head start, then take the best stream on offer,
+ *               ranked by MEASURED bitrate rather than the manifest's own claims.
+ */
+export type StreamPreference = 'speed' | 'quality' | 'balanced';
+
+/**
+ * The servers tried first in 'quality' mode. Declared resolution cannot be trusted (a manifest can
+ * claim 1080p and deliver far less), so this list is a judgement about the sources themselves.
+ */
+export const QUALITY_FIRST_SERVERS = ['vidfast', 'cinesrc', 'vidora', 'viduki', 'filmu'];
+
 export interface PlayerPreferencesState {
+  /** How the parallel server search trades speed against picture quality. */
+  streamPreference: StreamPreference;
+  setStreamPreference: (p: StreamPreference) => void;
   playbackSpeed: number;
   /** 'auto' or target resolution height (e.g. 1080, 720, 816, 544, 480) */
   preferredQuality: number | 'auto';
@@ -28,6 +48,8 @@ export interface PlayerPreferencesState {
 export const usePlayerPreferencesStore = create<PlayerPreferencesState>()(
   persist(
     (set) => ({
+      streamPreference: 'balanced',
+      setStreamPreference: (p) => set({ streamPreference: p }),
       playbackSpeed: 1,
       preferredQuality: 'auto',
       subtitleSize: 100,

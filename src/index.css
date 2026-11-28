@@ -54,6 +54,10 @@ html, body {
   font-size: 15px;
   line-height: 1.5;
   overflow: hidden;
+  /* Belt and braces with the OverscrollHistoryNavigation switch in main.ts: a sideways swipe must
+     never hand the gesture up to history. Inner rows keep their own horizontal scrolling. */
+  overscroll-behavior-x: none;
+  overscroll-behavior-y: none;
   user-select: none;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
@@ -872,6 +876,48 @@ h3 {
 @keyframes skeleton-sweep {
   0% { transform: translate3d(-100%, 0, 0); }
   100% { transform: translate3d(100%, 0, 0); }
+}
+
+/* ─── In-app brightness boost ─────────────────────────────────────────────────
+   Applied to the picture only. Brightening the whole window (the old full-screen
+   backdrop-filter) also brightened the controls and washed the colours out of the film; see
+   AppBrightnessOverlay for the split between brightness, saturation and contrast. The variables
+   are absent at or below 1, so this is an exact no-op until the viewer boosts. */
+video {
+  filter:
+    brightness(var(--app-video-brightness, 1))
+    saturate(var(--app-video-saturate, 1))
+    contrast(var(--app-video-contrast, 1));
+}
+
+/* ─── Hero skeleton ───────────────────────────────────────────────────────────
+   The banner arrives from the network, and until it did the page simply had no banner: rows
+   started at the top and were shoved down when it landed. This stands in its place at exactly the
+   same height so nothing moves, and carries the same sweep as the poster tiles. */
+.skeleton-bar {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  border-radius: 8px;
+  background: rgba(21, 18, 31, 0.75);
+}
+
+.skeleton-bar::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(110deg,
+    transparent 20%,
+    rgba(139, 92, 247, 0.12) 50%,
+    transparent 80%);
+  transform: translate3d(-100%, 0, 0);
+  will-change: transform;
+  animation: skeleton-sweep 2.2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-tile::after,
+  .skeleton-bar::after { animation: none; }
 }
 
 /* ─── Buttons: Single Primary Accent Rule ─────────────────────────────────── */

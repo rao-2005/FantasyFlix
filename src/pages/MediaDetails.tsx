@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef, useMemo, useCallback } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
-import { fetchMovieDetails, fetchSimilar, Movie } from '../api/tmdb';
+import { fetchMovieDetails, fetchSimilar, fetchSeasonDetails, Movie } from '../api/tmdb';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Play,
@@ -310,6 +310,15 @@ export function MediaDetails() {
   const navigate = useNavigate();
   const [movie, setMovie] = useState<any>(null);
   const [season, setSeason] = useState(1);
+  /**
+   * Per-episode detail for the selected season.
+   *
+   * The title payload only carries season summaries (name, episode_count), never the episodes
+   * themselves, and nothing was fetching them — so the episode picker always fell back to counting
+   * ("Episode 1…N") with no titles and no air dates. TMDB serves them on a season endpoint, so it
+   * is fetched when the chosen season changes.
+   */
+  const [seasonDetail, setSeasonDetail] = useState<any>(null);
   const [episode, setEpisode] = useState(1);
   const [showSeasonPicker, setShowSeasonPicker] = useState(false);
   const [showEpisodePicker, setShowEpisodePicker] = useState(false);
@@ -331,6 +340,16 @@ export function MediaDetails() {
     const title = movie?.title || movie?.name;
     return historyList.find(h => historyMatches(h, id, title, mediaType) || (movie?.id != null && historyMatches(h, movie.id, title, mediaType)));
   }, [historyList, id, movie, mediaType]);
+
+  // Pull the chosen season's episodes (titles + air dates); see seasonDetail above.
+  useEffect(() => {
+    if (mediaType !== 'tv' || !id) { setSeasonDetail(null); return; }
+    const ctl = new AbortController();
+    fetchSeasonDetails(id, season, ctl.signal)
+      .then((d) => { if (d) setSeasonDetail(d); })
+      .catch(() => { /* picker falls back to counting episodes */ });
+    return () => ctl.abort();
+  }, [id, season, mediaType]);
 
   // Jump selection to the last watched season/episode once per title
   const restoredForRef = useRef<string | null>(null);
@@ -460,16 +479,29 @@ export function MediaDetails() {
   const totalSeasons: number = movie.number_of_seasons ?? 1;
 
   // Build episode list for the selected season — rich objects with episode name when available
-  const currentSeasonData = movie.seasons?.find((s: any) => s.season_number === season);
-  interface EpisodeEntry { number: number; name: string }
+  const seasonSummary = movie.seasons?.find((s: any) => s.season_number === season);
+  const currentSeasonData =
+    seasonDetail?.season_number === season && seasonDetail?.episodes?.length
+      ? { ...seasonSummary, ...seasonDetail }
+      : seasonSummary;
+  interface EpisodeEntry { number: number; name: string; airDate?: string }
   const episodes: EpisodeEntry[] = currentSeasonData?.episodes?.length
     ? currentSeasonData.episodes.map((ep: any) => ({
         number: ep.episode_number,
         name: ep.name || `Episode ${ep.episode_number}`,
+        airDate: ep.air_date || undefined,
       }))
     : currentSeasonData?.episode_count
       ? Array.from({ length: currentSeasonData.episode_count }, (_, i) => ({ number: i + 1, name: `Episode ${i + 1}` }))
       : Array.from({ length: 20 }, (_, i) => ({ number: i + 1, name: `Episode ${i + 1}` }));
+
+  /** Air date in a form short enough to sit beside an episode title: "14 Mar 2024". */
+  const fmtAirDate = (iso?: string) => {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+  };
 
   const isLongOverview = (movie.overview || '').length > 200;
 
@@ -493,7 +525,12 @@ export function MediaDetails() {
     const saved = getSavedProgress(season, episode);
 
     const isMatch = hist && (mediaType === 'movie' || !!saved);
-    const targetServer = normalizeServer((isMatch && hist.selectedProviderId) || selectedProviderId);
+    // ONLY this title's own history may pin a server. Falling back to `selectedProviderId` handed
+    // the server from whatever played last to every other title, so one playback silently became
+    // the app-wide default and the "Finding a stream" mode never got to decide. With no history
+    // for this title the server is left unset, and the chosen mode runs the search.
+    const titleServer = isMatch && hist.selectedProviderId ? hist.selectedProviderId : undefined;
+    const targetServer = titleServer ? normalizeServer(titleServer) : undefined;
     const targetMirror = isMatch && hist.selectedMirror !== undefined ? hist.selectedMirror : 0;
     const targetLang = hist?.selectedLanguage;
     const targetProgress = saved && saved.progress > 5 && !(saved.duration > 0 && saved.progress / saved.duration >= 0.95) ? Math.floor(saved.progress) : 0;
@@ -919,11 +956,19 @@ export function MediaDetails() {
                           }}
                         >
                           <span style={{ opacity: 0.6, flexShrink: 0, minWidth: 26 }}>E{ep.number}</span>
-                          <span
-                            title={ep.name}
-                            style={{ flex: 1, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
-                          >
-                            {ep.name}
+                          <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
+                            <span
+                              title={ep.name}
+                              style={{ minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
+                            >
+                              {ep.name}
+                            </span>
+                            {/* Air date: quiet second line, so it never competes with the title. */}
+                            {ep.airDate && (
+                              <span style={{ fontSize: 10.5, fontWeight: 400, color: 'var(--muted)', whiteSpace: 'nowrap' }}>
+                                {fmtAirDate(ep.airDate)}
+                              </span>
+                            )}
                           </span>
                           {(() => {
                             const r = getSavedProgress(season, ep.number);

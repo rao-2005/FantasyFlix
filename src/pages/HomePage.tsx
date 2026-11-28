@@ -173,6 +173,27 @@ export function HomePage() {
   };
 
   const loadRandomData = () => {
+    // The banner is built from the regional picks blended with trending, and those picks are
+    // cached per country — so refreshing trending alone left the banner showing exactly what it
+    // showed before. Drop the regional cache and pull it again for whatever the region setting
+    // currently resolves to (a country, auto-detected, or none), then start the banner over.
+    homeCache.regional = null;
+    const currentRegion = resolveRegion(
+      useRegionStore.getState().mode,
+      useRegionStore.getState().country,
+    );
+    if (currentRegion) {
+      fetchRegionalHero(currentRegion)
+        .then(items => {
+          homeCache.regional = { country: currentRegion, items };
+          setRegional(items);
+        })
+        .catch(() => { /* worldwide picks stay */ });
+    } else {
+      setRegional([]);
+    }
+    setCurrentHeroIndex(0);
+
     fetchTrendingMovies(randPage(15)).then(data => {
       const result = shuffle(data).slice(0, 20);
       homeCache.trending = result;
@@ -255,6 +276,54 @@ export function HomePage() {
   return (
     <div className="page-container">
       {/* ── Full-Bleed Cinematic Hero Section (~70vh) ── */}
+      {/*
+        * Placeholder while the banner is still being fetched. It occupies the hero's exact box, so
+        * the rows below start where they will stay instead of being pushed down when the banner
+        * lands — the jump that made Continue Watching appear at the top and then drop.
+        */}
+      {!heroMovie && (
+        <section
+          aria-hidden="true"
+          style={{
+            position: 'relative',
+            width: '100%',
+            height: '70vh',
+            minHeight: 520,
+            maxHeight: 760,
+            overflow: 'hidden',
+            background: 'linear-gradient(180deg, rgba(21,18,31,0.55) 0%, var(--void) 92%)',
+          }}
+        >
+          <div
+            style={{
+              position: 'absolute',
+              left: 'clamp(24px, 5vw, 76px)',
+              bottom: 'clamp(56px, 9vh, 104px)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 14,
+              maxWidth: 'min(620px, 60vw)',
+              width: '100%',
+            }}
+          >
+            <div className="skeleton-bar" style={{ height: 13, width: 104, borderRadius: 6 }} />
+            <div className="skeleton-bar" style={{ height: 46, width: '78%', borderRadius: 10 }} />
+            <div style={{ display: 'flex', gap: 10 }}>
+              <div className="skeleton-bar" style={{ height: 13, width: 58, borderRadius: 6 }} />
+              <div className="skeleton-bar" style={{ height: 13, width: 42, borderRadius: 6 }} />
+              <div className="skeleton-bar" style={{ height: 13, width: 70, borderRadius: 6 }} />
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 7, marginTop: 2 }}>
+              <div className="skeleton-bar" style={{ height: 11, width: '96%', borderRadius: 6 }} />
+              <div className="skeleton-bar" style={{ height: 11, width: '88%', borderRadius: 6 }} />
+            </div>
+            <div style={{ display: 'flex', gap: 12, marginTop: 10 }}>
+              <div className="skeleton-bar" style={{ height: 44, width: 150, borderRadius: 999 }} />
+              <div className="skeleton-bar" style={{ height: 44, width: 124, borderRadius: 999 }} />
+            </div>
+          </div>
+        </section>
+      )}
       {heroMovie && (
         <section
           onMouseEnter={() => setIsHeroHovered(true)}

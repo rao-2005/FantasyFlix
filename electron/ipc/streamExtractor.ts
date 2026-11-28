@@ -2,6 +2,7 @@ import { ipcMain, session, BrowserWindow } from 'electron';
 import axios, { AxiosInstance } from 'axios';
 import crypto from 'crypto';
 import fs from 'fs';
+import os from 'os';
 import log from './logger';
 import { extractVidukiStreamElectron } from './vidukiExtractor';
 import { extractFilmuStreamElectron } from './filmuExtractor';
@@ -273,7 +274,18 @@ function raceCancel<T>(job: Job, work: Promise<T>, onCancel: () => T): Promise<T
 // Sniffer concurrency: every sniffer is a full Chromium window. Run at most MAX_SNIFFERS at once
 // (the rest wait in line) and reuse a fixed pool of in-memory partitions instead of creating a new
 // session per run, which was never freed.
-const MAX_SNIFFERS = 2;
+//
+// Two slots meant the third and later sniffer providers only started 4-7s into a race, so if the
+// title only played on one of those the user waited for it twice over. A third slot shortens that
+// queue; it is still gated on the machine having cores to spare, because each window costs real
+// CPU and memory and starving the winner would be worse than starting a loser late.
+const MAX_SNIFFERS = (() => {
+  try {
+    return os.cpus().length >= 8 ? 3 : 2;
+  } catch {
+    return 2;
+  }
+})();
 const snifferSlots: boolean[] = new Array(MAX_SNIFFERS).fill(false);
 interface SnifferWaiter { grant: () => boolean; priority: number; job?: Job }
 const snifferWaiters: SnifferWaiter[] = [];
@@ -341,22 +353,50 @@ async function getTmdbId(imdbId: string, type: 'movie' | 'tv', http: AxiosInstan
 }
 
 /**
- * Resolve IMDB ID for a TMDB ID if not already known
+ * Resolve IMDB ID for a TMDB ID if not already known.
+ *
+ * Several providers (Viduki, FilmU and their sniffer fallbacks) ask for this BEFORE they start
+ * their own extraction, so in a parallel race the same title used to be looked up once per
+ * provider — 200-800 ms of dead time each, repeated on every replay of the same title. Resolved
+ * values (including "this title has no IMDb id", stored as '') are cached for the session and
+ * concurrent callers share one in-flight request.
+ *
+ * The shared request deliberately uses the module-level `axios`, not the caller's job-scoped
+ * instance: cancelling one racer's job must not abort a lookup other racers are awaiting. It is
+ * still bounded by the per-request timeouts below.
  */
-async function getImdbId(tmdbId: number, type: 'movie' | 'tv', http: AxiosInstance = axios): Promise<string | undefined> {
-  try {
-    const proxyUrl = `https://tmdb-proxy.rakshakraoemail.workers.dev/3/${type}/${tmdbId}/external_ids?api_key=${TMDB_API_KEY}`;
-    const res = await http.get(proxyUrl, { timeout: 3500 });
-    if (res.data?.imdb_id) return res.data.imdb_id;
-  } catch {}
+const imdbIdByTmdb = new Map<string, string>();
+const imdbIdInFlight = new Map<string, Promise<string>>();
+async function getImdbId(tmdbId: number, type: 'movie' | 'tv', _http: AxiosInstance = axios): Promise<string | undefined> {
+  if (!tmdbId || Number(tmdbId) <= 0) return undefined;
+  const key = `${type}:${tmdbId}`;
+  const cached = imdbIdByTmdb.get(key);
+  if (cached !== undefined) return cached || undefined;
 
-  try {
-    const directUrl = `https://api.themoviedb.org/3/${type}/${tmdbId}/external_ids?api_key=${TMDB_API_KEY}`;
-    const res = await http.get(directUrl, { timeout: 3500 });
-    if (res.data?.imdb_id) return res.data.imdb_id;
-  } catch {}
+  const pending = imdbIdInFlight.get(key);
+  if (pending) return (await pending) || undefined;
 
-  return undefined;
+  const task = (async (): Promise<string> => {
+    for (const url of [
+      `https://tmdb-proxy.rakshakraoemail.workers.dev/3/${type}/${tmdbId}/external_ids?api_key=${TMDB_API_KEY}`,
+      `https://api.themoviedb.org/3/${type}/${tmdbId}/external_ids?api_key=${TMDB_API_KEY}`,
+    ]) {
+      try {
+        const res = await axios.get(url, { timeout: 3500 });
+        if (res.data?.imdb_id) return String(res.data.imdb_id);
+      } catch {}
+    }
+    return '';
+  })();
+
+  imdbIdInFlight.set(key, task);
+  try {
+    const found = await task;
+    imdbIdByTmdb.set(key, found);   // '' caches "no IMDb id" so it is not re-fetched every race
+    return found || undefined;
+  } finally {
+    imdbIdInFlight.delete(key);
+  }
 }
 
 const SUBTITLE_LANGUAGE_MAP: Record<string, string> = {
@@ -811,7 +851,17 @@ function sniffEmbedStreamInner(
         } catch {}
 
         if (!finished) {
-          // Wait 1.2s for any additional mirror/quality manifests, then resolve
+          // Wait for any additional mirror/quality manifests, then resolve. Every capture arms a
+          // timer and the earliest one to fire wins, so this is a window measured from the first
+          // capture.
+          //
+          // A master playlist already lists every variant and bitrate of its stream, and the
+          // player's own HLS layer picks between them — so the extra manifests that arrive after
+          // one are usually just its own children, not independent mirrors. Waiting the full 1.2s
+          // for them added that much to EVERY sniffer provider's time (it was ~25% of the winning
+          // server's extraction in testing). Close the window earlier once a master is in hand,
+          // but not so fast that a genuine second CDN arriving right behind it is lost.
+          const settleMs = /master\.m3u8/i.test(u) ? 600 : 1200;
           setTimeout(() => {
             if (finished) return;
             finished = true;
@@ -820,7 +870,7 @@ function sniffEmbedStreamInner(
               streamUrls: capturedStreams,
               subtitles: capturedSubs,
             });
-          }, 1200);
+          }, settleMs);
         }
       }
 
@@ -1164,8 +1214,27 @@ async function probeOne(url: string, extra: Record<string, any> | undefined, sig
   const hdrs = (u: string, more?: Record<string, any>) =>
     headersForUrl(u, { 'User-Agent': CHROME_UA, Accept: '*/*', ...(extra || {}), ...(more || {}) });
 
+  // How much of each response the probe actually needs to reach its verdict.
+  //
+  // This used to pull 256 KB for every hop, which is work nobody needed: classifying a response as
+  // playlist / HTML / media only takes its first bytes, and finding segment #1 only takes the top of
+  // a media playlist — measured against a real one, that is ~1 KB of a 950 KB file. The probe was
+  // therefore downloading close to a megabyte per server, three candidates at a time, across eleven
+  // servers racing at once — all of it competing for bandwidth with the stream the viewer is waiting
+  // to start. Reading only what the decision needs is the whole fix; the checks are unchanged.
+  const PLAYLIST_BYTES = 32768;  // generous: the first variant/segment line is in the first ~1-4 KB
+  const SNIFF_BYTES = 4096;      // enough to tell media from an HTML error page
+
   const isDirectMedia = /\.(mp4|mkv|webm)(\?|$)/i.test(url);
-  const first = await readFirstBytes(url, hdrs(url, isDirectMedia ? { Range: 'bytes=0-262143' } : undefined), 262144, signal);
+  const firstCap = isDirectMedia ? SNIFF_BYTES : PLAYLIST_BYTES;
+  const first = await readFirstBytes(
+    url,
+    // Only direct media gets a Range header: it is already proven to work there, while some
+    // playlist hosts answer a ranged .m3u8 with 416. The local cap stops the transfer either way.
+    hdrs(url, isDirectMedia ? { Range: `bytes=0-${SNIFF_BYTES - 1}` } : undefined),
+    firstCap,
+    signal,
+  );
   if (first.status >= 400) return fail(`HTTP ${first.status}`);
   const text = first.data.toString('utf8').trimStart();
 
@@ -1178,7 +1247,7 @@ async function probeOne(url: string, extra: Record<string, any> | undefined, sig
       const variant = lines.slice(i + 1).find((l) => l.trim() && !l.startsWith('#'));
       if (!variant) return fail('master playlist without variants');
       mediaUrl = new URL(variant.trim(), url).href;
-      const v = await readFirstBytes(mediaUrl, hdrs(mediaUrl), 262144, signal);
+      const v = await readFirstBytes(mediaUrl, hdrs(mediaUrl), PLAYLIST_BYTES, signal);
       if (v.status >= 400) return fail(`variant HTTP ${v.status}`);
       mediaText = v.data.toString('utf8').trimStart();
       if (!mediaText.startsWith('#EXTM3U')) return fail('variant is not a playlist');
@@ -1244,6 +1313,124 @@ async function probeStream(res: ExtractedStreamResult, timeoutMs = 6000): Promis
   } finally {
     clearTimeout(timer);
   }
+}
+
+// ─── Measured stream quality ───────────────────────────────────────────────────────────────
+export interface StreamQuality {
+  /** Bitrate the server ACTUALLY delivers, bits/sec, averaged over sampled segments. */
+  bitrate: number;
+  width: number;
+  height: number;
+  /** bitrate / (width * height * fps) — how much data backs each pixel. */
+  bpp: number;
+  /** False when the declared resolution is not backed by enough bitrate to be real. */
+  plausible: boolean;
+}
+
+/**
+ * How good a stream really is, measured instead of believed.
+ *
+ * A manifest's RESOLUTION and BANDWIDTH are strings the server writes about itself, and they lie:
+ * one measured here declared 4.48 Mbps at 1920x816 while delivering 2.33 Mbps — 1.9x overstated.
+ * So nothing declared is trusted. Segment SIZES are facts, and a server hands them over in the
+ * Content-Range/Content-Length header without sending the body, so the real delivered bitrate
+ * (bytes / EXTINF seconds) costs three one-byte requests and no download at all.
+ *
+ * Bits-per-pixel then says whether the claimed resolution is backed by real data: a true 1080p
+ * H.264 encode sits around 0.07-0.15 bpp, so a "1080p" arriving at 0.02 is upscaled or overstated.
+ * This deliberately stops there. Proving the picture is not an upscale of a smaller master would
+ * mean decoding frames, which is far more work than the decision is worth.
+ */
+async function measureStreamQuality(
+  url: string,
+  extra: Record<string, any> | undefined,
+  signal: AbortSignal,
+): Promise<StreamQuality | null> {
+  const hdrs = (u: string, more?: Record<string, any>) =>
+    headersForUrl(u, { 'User-Agent': CHROME_UA, Accept: '*/*', ...(extra || {}), ...(more || {}) });
+
+  /** Byte size of a resource without downloading it. */
+  const sizeOf = async (u: string): Promise<number | null> => {
+    try {
+      const r = await axios.get(u, {
+        headers: hdrs(u, { Range: 'bytes=0-0' }),
+        responseType: 'stream',
+        signal,
+        validateStatus: () => true,
+        maxRedirects: 5,
+      });
+      try { (r.data as any)?.destroy?.(); } catch {}
+      if (r.status >= 400) return null;
+      const cr = String(r.headers['content-range'] || '');
+      const m = /\/(\d+)\s*$/.exec(cr);
+      if (m) return Number(m[1]);
+      // Server ignored Range and answered 200: its content-length is the whole segment.
+      if (r.status === 200 && r.headers['content-length']) return Number(r.headers['content-length']);
+      return null;
+    } catch { return null; }
+  };
+
+  try {
+    // A wider window than the probe uses: sampling across the title needs more of the playlist.
+    const QUALITY_PLAYLIST_BYTES = 131072;
+    const first = await readFirstBytes(url, hdrs(url), QUALITY_PLAYLIST_BYTES, signal);
+    if (first.status >= 400) return null;
+    let text = first.data.toString('utf8').trimStart();
+    if (!text.startsWith('#EXTM3U')) return null;
+
+    let width = 0, height = 0, fps = 24, mediaUrl = url;
+    if (/#EXT-X-STREAM-INF/.test(text)) {
+      // Highest declared rendition: the one the player would climb to.
+      const lines = text.split(/\r?\n/);
+      let best = -1;
+      for (let i = 0; i < lines.length; i++) {
+        if (!lines[i].startsWith('#EXT-X-STREAM-INF')) continue;
+        const uri = lines.slice(i + 1).find((l) => l.trim() && !l.startsWith('#'));
+        if (!uri) continue;
+        const res = /RESOLUTION=(\d+)x(\d+)/.exec(lines[i]);
+        const px = res ? Number(res[1]) * Number(res[2]) : 0;
+        if (px >= best) {
+          best = px;
+          if (res) { width = Number(res[1]); height = Number(res[2]); }
+          const f = /FRAME-RATE=([\d.]+)/.exec(lines[i]);
+          if (f) fps = Number(f[1]) || 24;
+          mediaUrl = new URL(uri.trim(), url).href;
+        }
+      }
+      const v = await readFirstBytes(mediaUrl, hdrs(mediaUrl), QUALITY_PLAYLIST_BYTES, signal);
+      if (v.status >= 400) return null;
+      text = v.data.toString('utf8').trimStart();
+    }
+
+    // Segments we can see in the window we read, with their durations.
+    const lines = text.split(/\r?\n/);
+    const segs: Array<{ d: number; u: string }> = [];
+    for (let i = 0; i < lines.length; i++) {
+      const d = /^#EXTINF:([\d.]+)/.exec(lines[i]);
+      const next = lines[i + 1];
+      if (d && next && next.trim() && !next.startsWith('#')) {
+        try { segs.push({ d: Number(d[1]), u: new URL(next.trim(), mediaUrl).href }); } catch {}
+      }
+    }
+    if (segs.length === 0) return null;
+
+    // Spread the samples: the opening segments are often an atypically cheap title card.
+    const picks = [0.15, 0.5, 0.8]
+      .map((f) => segs[Math.min(segs.length - 1, Math.floor(segs.length * f))])
+      .filter(Boolean);
+    let bytes = 0, secs = 0;
+    for (const s of picks) {
+      const n = await sizeOf(s.u);
+      if (n == null) continue;
+      bytes += n; secs += s.d;
+    }
+    if (bytes <= 0 || secs <= 0) return null;
+
+    const bitrate = (bytes * 8) / secs;
+    const bpp = width && height ? bitrate / (width * height * fps) : 0;
+    // 0.04 bpp is the floor where an H.264 encode still looks like its claimed resolution.
+    return { bitrate, width, height, bpp, plausible: bpp === 0 ? true : bpp >= 0.04 };
+  } catch { return null; }
 }
 
 export function setupStreamExtractorIPC() {
@@ -1717,18 +1904,33 @@ export function setupStreamExtractorIPC() {
             urls.push(stream.playlist);
           }
           if (stream?.qualities) {
-            // Prioritize H.264 formats (720, 480, 360) because standard Chromium/Electron cannot decode HEVC/H.265 in software!
-            for (const q of ['720', '480', '360']) {
+            // Standard Chromium/Electron cannot decode HEVC/H.265 in software, so only H.264
+            // renditions are usable. Every rendition is considered (the ladder VidLink returns
+            // varies per title — 2160 is sometimes the ONLY H.264 one), best-but-sane first:
+            // the known ladder in descending order, then anything else (4K and up) last.
+            // `requiresProxy` renditions are served only through VidLink's own proxy: fetched
+            // directly they answer "428 Forbidden" whatever Referer/Origin/UA is sent (with a
+            // Referer they answer 429 instead), so they are not playable here and never were.
+            // Handing one to the race cost an extraction plus a probe that could only fail, and
+            // worse, the "nothing passed the probe, use the best extracted stream" fallback could
+            // hand the player a URL that was guaranteed to 428.
+            const isPlayable = (q: any) =>
+              q?.url && q.codecName !== 'hevc' && q.codecName !== 'h265' && q.requiresProxy !== true;
+            const ladder = ['1080', '720', '480', '360'];
+            const extras = Object.keys(stream.qualities)
+              .filter((k) => !ladder.includes(k))
+              .sort((a, b) => Number(a) - Number(b));
+            for (const q of [...ladder, ...extras]) {
               const qualityObj = stream.qualities[q];
-              if (qualityObj?.url && qualityObj.codecName !== 'hevc' && qualityObj.codecName !== 'h265') {
-                if (!urls.includes(qualityObj.url)) {
-                  urls.push(qualityObj.url);
-                }
+              if (isPlayable(qualityObj) && !urls.includes(qualityObj.url)) {
+                urls.push(qualityObj.url);
               }
             }
-            // If only 1080 was provided, include it as last resort
-            if (urls.length === 0 && stream.qualities['1080']?.url) {
-              urls.push(stream.qualities['1080'].url);
+            // No H.264 rendition at all: every URL here would be HEVC, which this player cannot
+            // decode (and VidLink's HEVC resources are proxy-only and answer 428). Returning one
+            // anyway only bought a guaranteed probe failure, so fail fast and free the race.
+            if (urls.length === 0) {
+              log.info('[StreamExtractor] VidLink has no directly playable rendition for this title (HEVC and/or proxy-only) — skipping');
             }
           }
 
@@ -2119,6 +2321,25 @@ export function setupStreamExtractorIPC() {
   });
 
   // Is this extraction result really playable? (playlist + first segment, same headers as the player)
+  /**
+   * Measured quality of an extracted stream, for the 'quality' and 'balanced' search modes.
+   * Returns null when it cannot be established, which callers treat as "no opinion" rather than
+   * as a bad stream — a server is never rejected just because it would not report its sizes.
+   */
+  ipcMain.handle('stream:quality', async (_event, res: ExtractedStreamResult, timeoutMs?: number) => {
+    const url = res?.streamUrls?.[0] || res?.languages?.[0]?.url;
+    if (!url) return null;
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), Math.max(1000, timeoutMs ?? 5000));
+    try {
+      return await measureStreamQuality(url, res?.languages?.[0]?.headers, ctl.signal);
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
   ipcMain.handle('stream:probe', async (_event, res: ExtractedStreamResult, timeoutMs?: number) => {
     try {
       return await probeStream(res, typeof timeoutMs === 'number' ? timeoutMs : 6000);

@@ -28,7 +28,6 @@ import { useWatchPartyStore } from './store/watchPartyStore';
 import { reportUsage } from './utils/usageBudget';
 import { useDownloadStore } from './store/downloadStore';
 import appLogo from './assets/app-logo.png';
-import { useSwipeBack } from './utils/useSwipeBack';
 
 const NAV_ITEMS: Array<{
   label: string;
@@ -221,7 +220,9 @@ function NetworkStatusGuard({ children }: { children: React.ReactNode }) {
 
 function Layout() {
   const location = useLocation();
-  useSwipeBack();
+  // Two-finger swipe-back removed on request: the gesture fired while scrolling poster rows
+  // sideways and threw the viewer out of what they were browsing. Navigation is by the on-screen
+  // back button only. (The old hook lived in utils/useSwipeBack.ts and has been deleted.)
   const isPlayer = location.pathname.startsWith('/play');
   const prefersReduced = useReducedMotion();
 

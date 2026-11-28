@@ -84,6 +84,32 @@ export async function probeStream(res: ExtractedStreamData, timeoutMs = 6000): P
   }
 }
 
+/** Measured picture quality of a stream — see `measureStreamQuality` in the main process. */
+export interface StreamQuality {
+  /** Bitrate the server ACTUALLY delivers (bits/sec), not the one its manifest claims. */
+  bitrate: number;
+  width: number;
+  height: number;
+  bpp: number;
+  plausible: boolean;
+}
+
+/**
+ * Ask the native layer what a stream's real picture quality is. Resolves null when it cannot be
+ * worked out; callers must read that as "no opinion", never as a bad stream, so a server is not
+ * punished for declining to report its segment sizes.
+ */
+export async function measureStreamQuality(res: ExtractedStreamData, timeoutMs = 5000): Promise<StreamQuality | null> {
+  try {
+    const api = (window as any).electronAPI?.stream;
+    if (typeof api?.quality !== 'function') return null;
+    const out = await api.quality(res, timeoutMs);
+    return out && typeof out.bitrate === 'number' && out.bitrate > 0 ? out : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Subtitles for a title, asked for directly instead of taking whatever the winning server happened
  * to include. Sniffer-based providers return none, which is why the captions list could come up

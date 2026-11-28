@@ -21,7 +21,14 @@ import {
   Wifi,
   ShieldCheck,
   Gauge,
+  ChevronRight,
+  ArrowLeft,
+  Rocket,
+  Gem,
+  Scale,
+  Clapperboard,
 } from 'lucide-react';
+import { gsap } from 'gsap';
 import { useUpdateStore } from '../store/updateStore';
 import { useContinuityStore } from '../store/continuityStore';
 import { useModalStore } from '../store/modalStore';
@@ -33,6 +40,8 @@ import { openExternal } from '../utils/openExternal';
 import { PermissionsPanel } from '../components/settings/PermissionsPanel';
 import { RegionControl } from '../components/settings/RegionControl';
 import { EffectsControl } from '../components/settings/EffectsControl';
+import { usePlayerPreferencesStore, type StreamPreference } from '../store/playerPreferencesStore';
+import { useEffectsStore } from '../store/effectsStore';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -493,6 +502,82 @@ export function SettingsPage() {
 
   const otherDevices = linkedDevices.filter((d) => d.id !== deviceId);
 
+  /**
+   * Settings used to be one long scroll, so anything past the first screen went unseen. It is now a
+   * list of categories that opens one at a time: the landing view shows what each category holds and
+   * what it is currently set to, and choosing one replaces the list with just those settings.
+   */
+  const [activeCat, setActiveCat] = useState<CategoryId | null>(null);
+  const paneRef = useRef<HTMLDivElement | null>(null);
+  const streamPreference = usePlayerPreferencesStore((s) => s.streamPreference);
+  const effectsOn = useEffectsStore((s) => s.enabled);
+
+  // One orchestrated move per navigation: the outgoing pane is already gone when this runs, so the
+  // incoming one is eased in and its rows are staggered just enough to read as a list arriving.
+  useEffect(() => {
+    const el = paneRef.current;
+    if (!el) return;
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      gsap.set(el, { opacity: 1, x: 0 });
+      return;
+    }
+    const ctx = gsap.context(() => {
+      gsap.fromTo(el, { opacity: 0, x: activeCat ? 26 : -18 }, { opacity: 1, x: 0, duration: 0.34, ease: 'power3.out' });
+      const rows = el.querySelectorAll('[data-settings-row]');
+      if (rows.length) {
+        gsap.fromTo(rows, { opacity: 0, y: 10 }, { opacity: 1, y: 0, duration: 0.3, ease: 'power2.out', stagger: 0.035, delay: 0.04 });
+      }
+    }, el);
+    return () => ctx.revert();
+  }, [activeCat]);
+
+  const CATEGORIES: Array<{ id: CategoryId; label: string; desc: string; value: string; icon: React.ReactNode }> = [
+    {
+      id: 'streaming',
+      label: 'Streaming',
+      desc: 'How servers are searched and which picture is chosen',
+      value: STREAM_MODES.find((m) => m.id === streamPreference)?.label ?? 'Balanced',
+      icon: <Clapperboard size={17} />,
+    },
+    {
+      id: 'updates',
+      label: 'Updates',
+      desc: 'Version, release channel and graphics',
+      value: updateState.currentVersion ? `v${String(updateState.currentVersion).replace(/^v/, '')}` : '',
+      icon: <Download size={17} />,
+    },
+    {
+      id: 'permissions',
+      label: 'Permissions',
+      desc: 'Microphone, camera and local network access',
+      value: '',
+      icon: <ShieldCheck size={17} />,
+    },
+    {
+      id: 'effects',
+      label: 'Animations & effects',
+      desc: 'Motion and visual effects across the app',
+      value: effectsOn ? 'On' : 'Off',
+      icon: <Gauge size={17} />,
+    },
+    {
+      id: 'devices',
+      label: 'Linked devices',
+      desc: 'Hand playback between your devices',
+      value: otherDevices.length ? `${otherDevices.length} linked` : 'None linked',
+      icon: <MonitorSmartphone size={17} />,
+    },
+    {
+      id: 'recommendations',
+      label: 'Recommendations',
+      desc: 'Home banner region and personalised picks',
+      value: '',
+      icon: <RefreshCw size={17} />,
+    },
+  ];
+
+  const activeMeta = CATEGORIES.find((c) => c.id === activeCat) ?? null;
+
   const [recResetDone, setRecResetDone] = useState(false);
   const handleResetRecs = () => {
     clearRecommendationCache();
@@ -618,7 +703,95 @@ export function SettingsPage() {
         </div>
       </motion.div>
 
+      {/* Back out of a category. Sits above the pane so it does not animate in with the content. */}
+      {activeMeta && (
+        <button
+          onClick={() => setActiveCat(null)}
+          style={{
+            display: 'flex', alignItems: 'center', gap: 9,
+            background: 'transparent', border: 'none', cursor: 'pointer',
+            color: 'var(--muted)', fontFamily: 'inherit', fontSize: 13,
+            padding: '6px 2px', marginBottom: 14,
+          }}
+        >
+          <ArrowLeft size={16} />
+          All settings
+        </button>
+      )}
+
+      <div ref={paneRef}>
+
+      {/* ─── Category list (landing) ─── */}
+      {!activeCat && (
+        <div
+          style={{
+            background: 'rgba(14, 12, 22, 0.8)',
+            border: '1px solid rgba(255, 255, 255, 0.08)',
+            borderRadius: 18,
+            overflow: 'hidden',
+            boxShadow: '0 8px 30px rgba(0, 0, 0, 0.35)',
+            backdropFilter: 'blur(16px)',
+          }}
+        >
+          {CATEGORIES.map((c, i) => (
+            <button
+              key={c.id}
+              data-settings-row
+              onClick={() => setActiveCat(c.id)}
+              style={{
+                display: 'flex', alignItems: 'center', gap: 14,
+                width: '100%', textAlign: 'left', cursor: 'pointer',
+                padding: '15px 18px',
+                background: 'transparent',
+                border: 'none',
+                borderTop: i === 0 ? 'none' : '1px solid rgba(255,255,255,0.05)',
+                fontFamily: 'inherit',
+              }}
+              onMouseEnter={(e) => { e.currentTarget.style.background = 'rgba(255,255,255,0.035)'; }}
+              onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; }}
+            >
+              <span
+                style={{
+                  width: 34, height: 34, borderRadius: 11, flexShrink: 0,
+                  display: 'flex', alignItems: 'center', justifyContent: 'center',
+                  background: 'var(--accent-soft)', color: 'var(--accent)',
+                }}
+              >
+                {c.icon}
+              </span>
+              <span style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0, flex: 1 }}>
+                <span style={{ fontSize: 14, fontWeight: 600, color: 'var(--text)' }}>{c.label}</span>
+                <span style={{ fontSize: 12, color: 'var(--muted)', lineHeight: 1.45 }}>{c.desc}</span>
+              </span>
+              {/* The current setting, so the list answers "what is this on?" without opening it. */}
+              {c.value && (
+                <span style={{ fontSize: 12, color: 'var(--muted)', whiteSpace: 'nowrap', flexShrink: 0 }}>
+                  {c.value}
+                </span>
+              )}
+              <ChevronRight size={16} style={{ color: 'var(--muted)', flexShrink: 0 }} />
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* ─── Streaming ─── */}
+      {activeCat === 'streaming' && (
+        <Section title="Finding a stream" icon={<Clapperboard size={16} />}>
+          {/* Full width rather than the usual label/value row: these options need room to explain
+              the trade they make, and a narrow label column would squeeze them into slivers. */}
+          <div style={{ padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <p style={{ margin: 0, fontSize: 12.5, color: 'var(--muted)', lineHeight: 1.5, maxWidth: '58ch' }}>
+              Every server is checked at once when a title starts. This decides what happens when more
+              than one of them can play it.
+            </p>
+            <StreamPreferenceControl />
+          </div>
+        </Section>
+      )}
+
       {/* ─── Updates Section ─── */}
+      {activeCat === 'updates' && (
       <Section title="Software Updates & Channel" icon={<Download size={16} />}>
         <Row label="Current installed version">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -663,18 +836,24 @@ export function SettingsPage() {
           />
         </div>
       </Section>
+      )}
 
       {/* ─── Permissions Section ─── */}
+      {activeCat === 'permissions' && (
       <Section title="Permissions" icon={<ShieldCheck size={16} />}>
         <PermissionsPanel />
       </Section>
+      )}
 
       {/* ─── App Animations & Effects Section ─── */}
+      {activeCat === 'effects' && (
       <Section title="App Animations & Effects" icon={<Gauge size={16} />}>
         <EffectsControl />
       </Section>
+      )}
 
       {/* ─── Linked Devices & Continuity Section ─── */}
+      {activeCat === 'devices' && (
       <Section title="Linked Devices & Continuity" icon={<MonitorSmartphone size={16} />}>
         {/* Device identity */}
         <Row label="This device">
@@ -835,7 +1014,9 @@ export function SettingsPage() {
           </div>
         )}
       </Section>
+      )}
       {/* ─── Recommendations Section ─── */}
+      {activeCat === 'recommendations' && (
       <Section title="Recommendations" icon={<RefreshCw size={16} />}>
         <Row label="Home banner region">
           <RegionControl />
@@ -875,6 +1056,9 @@ export function SettingsPage() {
           </div>
         </Row>
       </Section>
+      )}
+
+      </div>{/* end animated pane */}
 
       </div>{/* end scrollable page-content */}
 
@@ -906,6 +1090,78 @@ export function SettingsPage() {
 }
 
 // ─── Layout helpers ───────────────────────────────────────────────────────────
+
+type CategoryId = 'streaming' | 'updates' | 'permissions' | 'effects' | 'devices' | 'recommendations';
+
+/**
+ * How the parallel server search spends the viewer's time. Each option says what it does to the
+ * wait and to the picture, because that is the trade the viewer is actually making.
+ */
+const STREAM_MODES: Array<{ id: StreamPreference; label: string; blurb: string; icon: React.ReactNode }> = [
+  {
+    id: 'speed',
+    label: 'Start fastest',
+    blurb: 'Plays the first server that works. No quality check, so it starts sooner and the picture is whatever that server offers.',
+    icon: <Rocket size={16} />,
+  },
+  {
+    id: 'balanced',
+    label: 'Balanced',
+    blurb: 'Gives the better servers a moment, then takes the best picture on offer — judged on the bitrate a server really delivers, not the one it claims.',
+    icon: <Scale size={16} />,
+  },
+  {
+    id: 'quality',
+    label: 'Best picture',
+    blurb: 'Tries the servers that carry the better encodes first and only falls back to the rest if none of them has the title. Can take longer to start.',
+    icon: <Gem size={16} />,
+  },
+];
+
+/** The three-way choice, as rows so each option can explain its trade-off. */
+function StreamPreferenceControl() {
+  const streamPreference = usePlayerPreferencesStore((s) => s.streamPreference);
+  const setStreamPreference = usePlayerPreferencesStore((s) => s.setStreamPreference);
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 8, width: '100%' }}>
+      {STREAM_MODES.map((m) => {
+        const active = streamPreference === m.id;
+        return (
+          <button
+            key={m.id}
+            onClick={() => setStreamPreference(m.id)}
+            aria-pressed={active}
+            style={{
+              display: 'flex',
+              alignItems: 'flex-start',
+              gap: 12,
+              width: '100%',
+              textAlign: 'left',
+              padding: '12px 14px',
+              borderRadius: 14,
+              cursor: 'pointer',
+              fontFamily: 'inherit',
+              background: active ? 'var(--accent-soft)' : 'rgba(255,255,255,0.025)',
+              border: `1px solid ${active ? 'rgba(139,92,247,0.55)' : 'rgba(255,255,255,0.07)'}`,
+              transition: 'background-color .18s ease, border-color .18s ease',
+            }}
+          >
+            <span style={{ color: active ? 'var(--accent)' : 'var(--muted)', marginTop: 1, flexShrink: 0 }}>
+              {m.icon}
+            </span>
+            <span style={{ display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0 }}>
+              <span style={{ fontSize: 13.5, fontWeight: 600, color: active ? 'var(--accent)' : 'var(--text)' }}>
+                {m.label}
+              </span>
+              <span style={{ fontSize: 12, lineHeight: 1.5, color: 'var(--muted)' }}>{m.blurb}</span>
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
 
 function Section({
   title,

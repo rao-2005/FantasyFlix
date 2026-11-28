@@ -200,6 +200,10 @@ const SEL_FG = PROJECTOR_UI ? '#F3F1FA' : 'var(--accent, #8b5cf6)';
 const UNSEL_FG = PROJECTOR_UI ? 'rgba(255,255,255,0.88)' : '#fff';
 const TICK = PROJECTOR_UI ? '#8B5CF7' : undefined;
 
+/** How long the controls stay up after the last pointer movement, and so how long the mouse counts
+ *  as "in use" when deciding whether a keyboard volume change should wake them. */
+const CONTROLS_HIDE_MS = 2800;
+
 export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   streamUrls,
   languages,
@@ -1036,7 +1040,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       if (videoRef.current && !videoRef.current.paused && !isAnyMenuOpenRef.current && !pointerOverBarsRef.current) {
         setShowControls(false);
       }
-    }, 2800);
+    }, CONTROLS_HIDE_MS);
   }, []);
 
   // When any menu opens or closes, ensure controls remain visible without fading
@@ -1078,7 +1082,33 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     }
   }, [initialTime, applyPendingInitialSeek]);
 
+  /**
+   * When the mouse last MOVED over the player.
+   *
+   * Adjusting volume from the keyboard should surface only the volume preview, not wake the whole
+   * control bar over the picture. "Is the pointer inside" is the wrong test for that: the pointer
+   * sits parked over the player the entire time someone watches, so it is permanently true and the
+   * controls woke on every arrow key. What actually matters is whether the viewer is working the
+   * mouse right now — i.e. whether the controls are up because of recent pointer movement — so the
+   * timestamp is compared against the same 2800 ms window the auto-hide uses.
+   */
+  const lastPointerMoveRef = useRef(0);
+  const pointerIsActive = () => Date.now() - lastPointerMoveRef.current < CONTROLS_HIDE_MS;
+
+  /**
+   * Live playhead, and the source it belongs to.
+   *
+   * Switching mirror / quality / audio track swaps `activeStreamUrl` while this component stays
+   * mounted, and most of those call sites never carried the position across — so the new source
+   * loaded and began at whatever `initialTimeRef` happened to hold, i.e. the start. Rather than
+   * patch each call site (mirror menu, error-screen retry, quality picker, stall failover), the
+   * position is carried here for ANY source change, which is the one place they all pass through.
+   */
+  const lastPositionRef = useRef(0);
+  const lastSourceRef = useRef<string | null>(null);
   const networkRetryCountRef = useRef(0);
+  // Bounds the MEDIA_ERROR recovery attempts below; see the ERROR handler for why it must be capped.
+  const mediaRetryCountRef = useRef(0);
 
   // Progress watchdog. A stream can stall AFTER it started (corrupt segment, dead CDN host) without
   // raising a fatal error, and the one-shot start guard below treats "not paused + has data" as healthy,
@@ -1119,6 +1149,13 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !activeStreamUrl) return;
+
+    // A source swap while we were already playing (mirror, quality, audio track): resume where the
+    // viewer was. A genuinely new source arriving for the first time keeps whatever the caller set.
+    if (lastSourceRef.current && lastSourceRef.current !== activeStreamUrl && lastPositionRef.current > 1) {
+      initialTimeRef.current = lastPositionRef.current;
+    }
+    lastSourceRef.current = activeStreamUrl;
 
     targetSeekRetriesRef.current = 0;
     setIsLoading(true);
@@ -1206,6 +1243,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
         setErrorMessage(null);
         clearMirrorStallTimer();
         networkRetryCountRef.current = 0;
+        mediaRetryCountRef.current = 0;   // fresh source: previous decode failures no longer count
         const mappedQualities = data.levels.map((lvl, index) => ({
           height: lvl.height,
           level: index,
@@ -1354,8 +1392,33 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
               }
               break;
             case Hls.ErrorTypes.MEDIA_ERROR:
-              console.warn('[HLS] Media error encountered, attempting recovery');
-              hls.recoverMediaError();
+              // recoverMediaError() re-arms immediately, so calling it unconditionally turns a
+              // stream the decoder cannot handle into an endless error -> recover -> error storm:
+              // thousands of cycles a second, a pinned core, and a permanently black picture.
+              // The stall guard cannot rescue it either, because audio keeps decoding and
+              // currentTime keeps advancing, so playback still looks healthy from the outside.
+              // Cap the attempts and then treat the mirror as dead, like the network branch above.
+              if (mediaRetryCountRef.current < 2) {
+                mediaRetryCountRef.current++;
+                console.warn(`[HLS] Media error, recovery attempt ${mediaRetryCountRef.current}/2`);
+                // Second try: a mismatched audio codec is the usual cause that swapping can fix.
+                if (mediaRetryCountRef.current === 2) {
+                  try { hls.swapAudioCodec(); } catch {}
+                }
+                hls.recoverMediaError();
+              } else {
+                mediaRetryCountRef.current = 0;
+                console.warn('[HLS] Media error is unrecoverable — this stream cannot be decoded');
+                hls.destroy();
+                if (effectiveStreamUrls.length > currentStreamIndex + 1) {
+                  console.info('[HLS] Switching to next stream mirror after decode failure');
+                  setCurrentStreamIndex((prev) => prev + 1);
+                } else {
+                  setIsLoading(false);
+                  setErrorMessage('This stream could not be decoded. Trying another server…');
+                  onAllMirrorsFailed?.();
+                }
+              }
               break;
             default:
               console.error('[HLS] Fatal unrecoverable error:', data);
@@ -1528,6 +1591,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       }
     }
 
+    if (cur > 0) lastPositionRef.current = cur;
     onTimeUpdate?.(cur, video.duration || 0);
   };
 
@@ -1583,7 +1647,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     triggerControls();
   };
 
-  const changeVolume = (val: number, showFeedback = false) => {
+  const changeVolume = (val: number, showFeedback = false, fromKeyboard = false) => {
     const video = videoRef.current;
     if (!video) return;
     const clamped = Math.max(0, Math.min(1, val));
@@ -1602,7 +1666,8 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     if (showFeedback) {
       triggerVolumeFeedback(clamped, muted);
     }
-    triggerControls();
+    // Keyboard volume while the mouse is idle: show the volume preview only (see lastPointerMoveRef).
+    if (!fromKeyboard || pointerIsActive()) triggerControls();
   };
 
   const toggleFullscreen = () => {
@@ -1671,8 +1736,9 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       // Don't intercept if user is typing in an input
       if (['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement)?.tagName)) return;
 
-      // Ignore modified combos (e.g. Option/Alt+ArrowUp/Down handles app brightness globally).
+      // Ignore modified combos: Alt/Shift + Up/Down are app brightness, handled globally.
       if (e.altKey || e.ctrlKey || e.metaKey) return;
+      if (e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) return;
 
       if (e.code === 'Space' || e.key === ' ') {
         e.preventDefault();
@@ -1720,11 +1786,11 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
           break;
         case 'arrowup':
           e.preventDefault();
-          changeVolume(volume + 0.05, true);
+          changeVolume(volume + 0.05, true, true);
           break;
         case 'arrowdown':
           e.preventDefault();
-          changeVolume(volume - 0.05, true);
+          changeVolume(volume - 0.05, true, true);
           break;
         case 'f':
           e.preventDefault();
@@ -1908,7 +1974,8 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     <div
       ref={containerRef}
       className={PROJECTOR_UI ? 'player-ui-projector' : undefined}
-      onMouseMove={triggerControls}
+      onMouseMove={() => { lastPointerMoveRef.current = Date.now(); triggerControls(); }}
+      onMouseLeave={() => { lastPointerMoveRef.current = 0; }}
       onClick={handleVideoClick}
       style={{
         width: '100%',

@@ -77,6 +77,13 @@ const streamAPI = {
    */
   probe: (res: any, timeoutMs?: number): Promise<{ ok: boolean; reason?: string; ms: number; url?: string }> =>
     ipcRenderer.invoke('stream:probe', res, timeoutMs),
+  /**
+   * Measured picture quality of an extracted stream: the bitrate the server really delivers
+   * (segment sizes / durations), not the figure its manifest claims. Resolves null when it
+   * cannot be established. Used by the 'quality' and 'balanced' server-search modes.
+   */
+  quality: (res: any, timeoutMs?: number): Promise<{ bitrate: number; width: number; height: number; bpp: number; plausible: boolean } | null> =>
+    ipcRenderer.invoke('stream:quality', res, timeoutMs),
   /** Subtitles for a title, independent of the server that produced the stream. */
   subtitles: (params: { tmdbId?: number | string; imdbId?: string; type: 'movie' | 'tv'; season?: number; episode?: number }):
     Promise<Array<{ label: string; lang: string; url: string }>> => ipcRenderer.invoke('stream:subtitles', params),

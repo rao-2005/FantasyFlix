@@ -1,5 +1,5 @@
 import { AnimatePresence, motion } from 'framer-motion';
-import { ArrowLeft, ChevronDown, HardDrive, MonitorSmartphone, Server, SkipForward, Users, LogOut, Loader2, AlertTriangle, RefreshCw, Check, X as XIcon, Minus } from 'lucide-react';
+import { ArrowLeft, ChevronDown, HardDrive, MonitorSmartphone, Server, SkipForward, Users, LogOut, Loader2, RefreshCw, Check, X as XIcon, Minus } from 'lucide-react';
 import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import { useNavigate, useParams, useSearchParams, useLocation } from 'react-router-dom';
 import { fetchMovieDetails, findTmdbByImdbId } from '../api/tmdb';
@@ -10,14 +10,14 @@ import { useContinuityStore } from '../store/continuityStore';
 import { useWatchPartyStore } from '../store/watchPartyStore';
 import { useHistoryStore } from '../store/historyStore';
 import { useDownloadStore } from '../store/downloadStore';
-import { fetchProviderStream, cancelStreamRun, probeStream, applyProbeOrder, fetchSubtitlesForTitle } from '../api/streamApi';
+import { fetchProviderStream, cancelStreamRun, probeStream, applyProbeOrder, fetchSubtitlesForTitle, measureStreamQuality, type StreamQuality } from '../api/streamApi';
 import { PROJECTOR_UI, menuRefTopRight } from '../components/player/playerMotion';
 import { ServerSearchScreen } from '../components/player/ServerSearchScreen';
 import { CustomVideoPlayer } from '../components/player/CustomVideoPlayer';
 import { fetchSegments, type Segments } from '../api/segmentsApi';
 import { RoomChip } from '../components/player/RoomChip';
 import { CallPanel } from '../components/call/CallPanel';
-import { usePlayerPreferencesStore } from '../store/playerPreferencesStore';
+import { usePlayerPreferencesStore, QUALITY_FIRST_SERVERS } from '../store/playerPreferencesStore';
 
 
 // Projector (desktop): colour, border, blur and shadow come from the stylesheet so hover/press states
@@ -83,9 +83,17 @@ type ServerStatus = 'queued' | 'trying' | 'ok' | 'failed';
 const PARALLEL_SERVER_LIMIT = 12;
 /** Resume: how long the saved server gets to itself before the others join the search. */
 const RESUME_SOLO_MS = 15000;
-// A working server that is NOT the highest-priority one (saved/selected first, then list order)
-// only wins after this long without a better server passing; hard cap from race start.
+// A working server that is NOT the highest-priority one only wins after this long without a
+// better server passing; hard cap from race start.
+//
+// How long that wait is worth depends on WHAT is still pending ahead of the winner:
+//  - the server the user actually chose, or the one that played this title last time, is worth
+//    holding a working stream back for — switching away from it is a visible change.
+//  - every other "higher priority" server is just provider list order, which the user never
+//    picked. Waiting the full grace for those meant a server proven playable in 3.3s only
+//    started at 6.5s in testing, and then lost to a slower one anyway.
 const RACE_GRACE_MS = 3500;
+const RACE_LIST_GRACE_MS = 1200;
 const RACE_MAX_WAIT_MS = 12000;
 
 /** Spinner = trying, green check = stream found, red cross = failed, dim dash = queued. */
@@ -96,6 +104,31 @@ function ServerStatusIcon({ status }: { status?: ServerStatus }) {
   if (status === 'ok') return <Check size={15} color="#34d399" strokeWidth={3} style={common} aria-label="Working" />;
   if (status === 'failed') return <XIcon size={15} color="#f87171" strokeWidth={3} style={common} aria-label="Unavailable" />;
   return <Minus size={14} color="rgba(255,255,255,0.35)" style={common} aria-label="Queued" />;
+}
+
+/**
+ * Provider names carry their own parenthetical, e.g. "Viduki(multi-language)". On the recovery
+ * screen that parenthetical is real information about the server, so it is split out and set as a
+ * quiet tag beside the name instead of being repeated inside every row's label.
+ */
+function splitProviderName(raw: string): { name: string; tag: string } {
+  const m = /^(.*?)\s*\(([^)]+)\)\s*$/.exec(raw || '');
+  return m ? { name: m[1].trim(), tag: m[2].trim() } : { name: raw, tag: '' };
+}
+
+/**
+ * What the race already learned about a server, in words the viewer can act on.
+ *
+ * A failure is deliberately NOT red here. On the "no server has this" screen every row has failed,
+ * and eleven red labels turn the list into a wall of alarm that says nothing the heading has not
+ * already said. Dimming the row instead keeps the colour budget for the one state worth spotting
+ * while scanning: a server that is actually available.
+ */
+function serverStateLabel(status?: ServerStatus): { text: string; color: string; dim: boolean } | null {
+  if (status === 'ok') return { text: 'Available', color: '#34d399', dim: false };
+  if (status === 'failed') return { text: 'No stream', color: '#5f5c6b', dim: true };
+  if (status === 'trying') return { text: 'Checking', color: '#a78bfa', dim: false };
+  return null;
 }
 
 export function Player() {
@@ -465,6 +498,11 @@ export function Player() {
   const raceIdRef = useRef(0);                    // bumps to invalidate stale/cancelled races
   const raceRunningRef = useRef(false);
   const resultCacheRef = useRef<Map<string, any>>(new Map());   // providerId -> extracted result
+  const qualityRef = useRef<Map<string, StreamQuality>>(new Map()); // providerId -> MEASURED quality
+  // Read inside the race's async workers, so it must be a ref rather than a captured value.
+  const streamPreference = usePlayerPreferencesStore(s => s.streamPreference);
+  const streamPreferenceRef = useRef(streamPreference);
+  streamPreferenceRef.current = streamPreference;
   const appliedProviderRef = useRef<string | null>(null);       // provider whose stream is applied
   // Synchronous mirror of serverStatus so async race/failover code reads current values.
   const serverStatusRef = useRef<Record<string, ServerStatus>>({});
@@ -525,15 +563,25 @@ export function Player() {
     raceRunningRef.current = false;
     abortInFlight(false);
     resultCacheRef.current.clear();
+    qualityRef.current.clear();
     appliedProviderRef.current = null;
     playbackFailedRef.current.clear();
     waitingFailoverRef.current = false;
     writeStatuses({});
     setRaceProgress(null);
     
-    // Only default to first provider if no specific server was requested in URL/state AND current selection is invalid
+    // The chosen server lives in a GLOBAL store and these refs live for the life of this screen,
+    // but React Router reuses this component across titles, so both used to leak: the server that
+    // won for the LAST title was put first for every title opened afterwards (and, if it had been
+    // picked by hand, held a working server back for the full grace). A manual pick and a restore
+    // belong to the title they were made on, so clear them whenever the title/episode changes.
+    userManuallySelectedRef.current = false;
+    hasRestoredProvider.current = false;
+    // `resumeProviderId`/`resumeProvider` come from THIS title's own history entry (or an explicit
+    // link/hand-off). When they are absent the title has never been played, so nothing deserves to
+    // go first: reset to plain list order and let every server be raced from a clean slate.
     const requestedServer = resumeProviderId || resumeProvider;
-    if (!requestedServer && providers.length > 0 && !providers.some(p => p.id === selectedProviderId)) {
+    if (!requestedServer && providers.length > 0 && selectedProviderId !== providers[0].id) {
       selectProvider(providers[0].id);
     }
   }, [id, mediaType, season, episode]);
@@ -564,6 +612,7 @@ export function Player() {
     stickyUsedRef.current = true;      // retry-all means a full search, not the saved server alone
     cancelRace();
     resultCacheRef.current.clear();
+    qualityRef.current.clear();
     appliedProviderRef.current = null;
     playbackFailedRef.current.clear();
     waitingFailoverRef.current = false;
@@ -655,7 +704,7 @@ export function Player() {
    * for better servers, so the server that used to play for a title is not overtaken by a
    * faster but worse one. On a win, in-flight losers are cancelled natively.
    */
-  const startServerRace = useCallback((preferredId?: string, stickyResume = false) => {
+  const startServerRace = useCallback((preferredId?: string, stickyResume = false, preferredIsExplicit = false) => {
     if (raceRunningRef.current) return;
     const list = providers.filter(p => p.enabled && p.id !== 'vidking');
     if (list.length === 0) {
@@ -667,6 +716,15 @@ export function Player() {
     const nativeRunId = newNativeRunId('race');
     abortInFlight(false);                          // never leave an older run behind
     nativeRunRef.current = nativeRunId;
+    // 'quality': the servers that carry the better encodes go first as a block, so the race only
+    // reaches the rest if none of them has the title at all.
+    if (streamPreferenceRef.current === 'quality') {
+      const rank = (p: any) => {
+        const i = QUALITY_FIRST_SERVERS.indexOf(p.id);
+        return i < 0 ? QUALITY_FIRST_SERVERS.length : i;
+      };
+      list.sort((a, b) => rank(a) - rank(b));
+    }
     const ordered = preferredId
       ? [...list.filter(p => p.id === preferredId), ...list.filter(p => p.id !== preferredId)]
       : list;
@@ -728,13 +786,53 @@ export function Player() {
     // Pick the best probe-passed server now, or wait (bounded) for higher-priority ones.
     const evaluate = () => {
       if (chosen || stale() || passed.size === 0) return;
+
+      // 'speed': the first stream that plays is the answer. Nothing is held back for a server
+      // that might turn out to look slightly better.
+      if (streamPreferenceRef.current === 'speed') {
+        let firstIdx = -1;
+        ordered.forEach((p, i) => { if (firstIdx < 0 && passed.has(p.id)) firstIdx = i; });
+        if (firstIdx >= 0) { choose(firstIdx, 'first playable server (speed preference)'); return; }
+      }
+
       let best = -1;
       ordered.forEach((p, i) => { if (best < 0 && passed.has(p.id)) best = i; });
+
+      // 'balanced': once more than one server has passed, prefer the one that MEASURABLY delivers
+      // the most data per pixel rather than the one that merely got there first. Servers whose
+      // quality could not be measured keep their list position and are never pushed below a
+      // measured one on the strength of a number they never reported.
+      if (streamPreferenceRef.current === 'balanced' && passed.size > 1) {
+        let bestScore = -1, bestQualityIdx = -1;
+        ordered.forEach((p, i) => {
+          if (!passed.has(p.id)) return;
+          const q = qualityRef.current.get(p.id);
+          if (!q || !q.plausible) return;
+          if (q.bitrate > bestScore) { bestScore = q.bitrate; bestQualityIdx = i; }
+        });
+        if (bestQualityIdx >= 0 && bestQualityIdx !== best) {
+          const q = qualityRef.current.get(ordered[bestQualityIdx].id)!;
+          choose(bestQualityIdx, `best measured quality (${(q.bitrate / 1e6).toFixed(1)} Mbps, ${q.height}p)`);
+          return;
+        }
+      }
+
       const betterPending = ordered.slice(0, best).some(p => unresolved(p.id));
       if (!betterPending) { choose(best, 'highest-priority server that works'); return; }
       const now = Date.now();
-      const deadline = Math.min((firstPassAt ?? now) + RACE_GRACE_MS, t0 + RACE_MAX_WAIT_MS);
-      if (now >= deadline) { choose(best, `grace expired waiting for higher-priority servers`); return; }
+      // Hold a working stream back only as long as what is still pending ahead of it deserves:
+      // the user's own saved/selected server (ordered[0]) gets the full grace, bare list order
+      // gets a short one.
+      const waitingForChosenServer =
+        preferredIsExplicit && !!preferredId && best > 0 && unresolved(ordered[0].id);
+      const graceMs = waitingForChosenServer ? RACE_GRACE_MS : RACE_LIST_GRACE_MS;
+      const deadline = Math.min((firstPassAt ?? now) + graceMs, t0 + RACE_MAX_WAIT_MS);
+      if (now >= deadline) {
+        choose(best, waitingForChosenServer
+          ? 'grace expired waiting for the selected server'
+          : 'grace expired waiting for higher-priority servers');
+        return;
+      }
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => { timer = null; evaluate(); }, deadline - now);
     };
@@ -768,6 +866,18 @@ export function Player() {
         passed.set(p.id, res);
         if (firstPassAt === null) firstPassAt = Date.now();
         evaluate();
+        // 'balanced' ranks winners by what they really deliver, so measure in the background and
+        // re-evaluate when the number lands. This runs AFTER evaluate() and never blocks it: if a
+        // decision is already due, quality simply does not get a vote. 'speed' never measures at
+        // all, and 'quality' has already expressed its preference through the server order.
+        if (streamPreferenceRef.current === 'balanced' && !chosen) {
+          measureStreamQuality(res).then((q) => {
+            if (!q || chosen || stale()) return;
+            qualityRef.current.set(p.id, q);
+            console.info(`[ParallelSearch] ${p.name} measured ${(q.bitrate / 1e6).toFixed(2)} Mbps at ${q.width}x${q.height} (bpp ${q.bpp.toFixed(3)}${q.plausible ? '' : ', OVERSTATED'})`);
+            evaluate();
+          }).catch(() => {});
+        }
         return;
       }
       if (passed.size > 0) { evaluate(); return; }   // a rejected higher-priority server may unblock the best one
@@ -824,13 +934,45 @@ export function Player() {
         const saved = !userManuallySelectedRef.current ? resumeMatchRef.current : null;
         const sticky = !!saved && !stickyUsedRef.current;
         stickyUsedRef.current = true;
-        const preferredId = saved ? saved.id : (provider.id === 'vidking' ? undefined : provider.id);
-        startServerRace(preferredId, sticky);
+        // `provider.id` is the app-wide selection, which the last title played set — seeding the
+        // race with it made one title's server the preference for every later title. Only this
+        // title's own saved server, or a server the viewer picked by hand during this playback,
+        // may steer the race; otherwise it starts clean and the mode decides.
+        const preferredId = saved
+          ? saved.id
+          : userManuallySelectedRef.current && provider.id !== 'vidking'
+            ? provider.id
+            : undefined;
+        // Did anyone actually ASK for this server, or is it just providers[0]? Only a resume match
+        // or a manual pick is worth making a proven-working server wait (see RACE_GRACE_MS).
+        const preferredIsExplicit = !!saved || userManuallySelectedRef.current;
+        startServerRace(preferredId, sticky, preferredIsExplicit);
       }
       return;
     }
 
     loadStreamLockRef.current = true;
+
+    /**
+     * A hand-picked server failing is not the end of the road. Only ONE server was ever checked in
+     * that case, so dropping the viewer on the "could not extract" screen hides the ten servers that
+     * were never tried. Fall back into the parallel search instead; the error screen is only right
+     * once the race itself has exhausted every server (`allServersFailed`).
+     */
+    const fallbackToParallelSearch = (message: string) => {
+      const remaining = providers.filter(p => p.enabled && p.id !== 'vidking' && p.id !== provider.id);
+      if (remaining.length === 0) {
+        setExtractError(message);
+        setIsExtracting(false);
+        return;
+      }
+      console.warn(`[Player] ${provider.name} failed after a manual pick — searching the remaining servers`);
+      isAutoFailoverRef.current = true;       // back to auto mode so the race owns the decision
+      userManuallySelectedRef.current = false; // their pick is dead; do not keep privileging it
+      setExtractError(null);
+      setIsExtracting(true);
+      startServerRace(undefined, false, false);
+    };
 
     try {
       setStreamUrls([]);
@@ -844,8 +986,7 @@ export function Player() {
         if (isAutoFailoverRef.current) {
           tryNextProvider();
         } else {
-          setIsExtracting(false);
-          setExtractError(`Server ${provider.name} is currently unavailable.`);
+          fallbackToParallelSearch(`Server ${provider.name} is currently unavailable.`);
         }
         return;
       }
@@ -875,8 +1016,7 @@ export function Player() {
         if (isAutoFailoverRef.current) {
           tryNextProvider();
         } else {
-          setExtractError(res.error || `Failed to extract stream from ${provider.name}.`);
-          setIsExtracting(false);
+          fallbackToParallelSearch(res.error || `Failed to extract stream from ${provider.name}.`);
         }
       }
     } catch (e: any) {
@@ -885,13 +1025,12 @@ export function Player() {
       if (isAutoFailoverRef.current) {
         tryNextProvider();
       } else {
-        setExtractError(e.message || 'Stream extraction error');
-        setIsExtracting(false);
+        fallbackToParallelSearch(e.message || 'Stream extraction error');
       }
     } finally {
       loadStreamLockRef.current = false;
     }
-  }, [id, mediaType, season, episode, provider, tryNextProvider, startServerRace, setStatus]);
+  }, [id, mediaType, season, episode, provider, providers, tryNextProvider, startServerRace, setStatus]);
 
   const allDownloads = useDownloadStore(s => s.downloads);
 
@@ -1790,117 +1929,117 @@ export function Player() {
                 width: '100%',
                 height: '100%',
                 display: 'flex',
-                flexDirection: 'column',
                 alignItems: 'center',
                 justifyContent: 'center',
-                gap: 16,
                 backgroundColor: '#000',
                 padding: 24,
-                textAlign: 'center',
+                overflowY: 'auto',
               }}
             >
-              <AlertTriangle size={48} color="#ef4444" />
-              <div style={{ fontSize: 18, color: '#fff', fontWeight: 600, maxWidth: 520 }}>
-                {`Sorry, this ${mediaType === 'tv' ? 'series / episode' : 'movie'} is not available on any servers.`}
-              </div>
-              <div style={{ fontSize: 14, color: 'rgba(255,255,255,0.6)', maxWidth: 460 }}>
-                All available servers and mirrors were automatically tested.
-              </div>
-              <div style={{ display: 'flex', gap: 12, marginTop: 8 }}>
+              <style>{`
+                .rec-act, .rec-row { transition: background-color .15s ease, border-color .15s ease; }
+                .rec-act:hover { background-color: var(--rec-act-hover) !important; }
+                .rec-row:hover { background-color: rgba(255,255,255,0.055) !important; }
+                .rec-act:focus-visible, .rec-row:focus-visible {
+                  outline: 2px solid #a78bfa; outline-offset: 2px;
+                }
+                @media (prefers-reduced-motion: reduce) {
+                  .rec-act, .rec-row { transition: none; }
+                }
+              `}</style>
+              <div style={{ width: '100%', maxWidth: 420 }}>
+              <h2 style={{ margin: 0, fontSize: 19, fontWeight: 600, color: '#f5f3ff', letterSpacing: '-0.01em' }}>
+                {`No server has this ${mediaType === 'tv' ? 'episode' : 'movie'}`}
+              </h2>
+              <p style={{ margin: '8px 0 0', fontSize: 13.5, lineHeight: 1.55, color: '#8e8a9b', maxWidth: '46ch' }}>
+                Every server and mirror was checked. They sometimes come back, so a retry is worth a try.
+              </p>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 20 }}>
                 <button
+                  className="rec-act"
                   onClick={handleRetryAllServers}
                   style={{
+                    ['--rec-act-hover' as any]: '#7c4ddb',
                     display: 'flex',
                     alignItems: 'center',
-                    gap: 8,
+                    gap: 7,
                     background: 'var(--accent, #8b5cf6)',
                     color: '#fff',
                     border: 'none',
-                    borderRadius: 20,
-                    padding: '10px 22px',
-                    fontSize: 14,
+                    borderRadius: 10,
+                    padding: '10px 16px',
+                    fontSize: 13,
                     fontWeight: 600,
                     cursor: 'pointer',
+                    fontFamily: 'inherit',
                   }}
                 >
-                  <RefreshCw size={15} /> Retry All Servers
+                  <RefreshCw size={14} /> Check all servers
                 </button>
-                {!(window as any).electronAPI?.isTV && (
                 <button
-                  onClick={() => {
-                    const q = encodeURIComponent(`${movieTitle} full movie`);
-                    window.open(`https://www.youtube.com/results?search_query=${q}`, '_blank');
-                  }}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 8,
-                    background: '#dc2626',
-                    color: '#fff',
-                    border: 'none',
-                    borderRadius: 20,
-                    padding: '10px 20px',
-                    fontSize: 14,
-                    fontWeight: 600,
-                    cursor: 'pointer',
-                  }}
-                >
-                  Search on YouTube
-                </button>
-                )}
-                <button
+                  className="rec-act"
                   onClick={handleBack}
                   style={{
+                    ['--rec-act-hover' as any]: 'rgba(255,255,255,0.09)',
                     display: 'flex',
                     alignItems: 'center',
-                    gap: 8,
-                    background: 'rgba(255,255,255,0.12)',
-                    color: '#fff',
-                    border: '1px solid rgba(255,255,255,0.2)',
-                    borderRadius: 20,
-                    padding: '10px 20px',
-                    fontSize: 14,
-                    fontWeight: 600,
+                    gap: 7,
+                    background: 'transparent',
+                    color: '#c9c5d6',
+                    border: '1px solid rgba(255,255,255,0.14)',
+                    borderRadius: 10,
+                    padding: '10px 16px',
+                    fontSize: 13,
+                    fontWeight: 500,
                     cursor: 'pointer',
+                    fontFamily: 'inherit',
                   }}
                 >
-                  <ArrowLeft size={15} /> Back
+                  <ArrowLeft size={14} /> Back
                 </button>
               </div>
 
-              {/* Quick switch to a specific provider manually if desired */}
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'center', maxWidth: 480, marginTop: 14 }}>
+              {/* Any single server can still be forced by hand, with what the race found beside it. */}
+              <div style={{ marginTop: 26, borderTop: '1px solid rgba(255,255,255,0.10)', paddingTop: 14 }}>
+                <div style={{ fontSize: 12.5, fontWeight: 500, color: '#6f6b7d', marginBottom: 6 }}>
+                  Try one server on its own
+                </div>
                 {providers
                   .filter((p) => p.enabled && p.id !== 'vidking')
-                  .map((p) => (
-                    <button
-                      key={p.id}
-                      onClick={() => {
-                        userManuallySelectedRef.current = true;
-                        isAutoFailoverRef.current = false;
-                        cancelRace();
-                        triedProvidersRef.current.clear();
-                        setAllServersFailed(false);
-                        selectProvider(p.id);
-                      }}
-                      style={{
-                        padding: '7px 16px',
-                        borderRadius: 16,
-                        border: '1px solid rgba(255,255,255,0.2)',
-                        background: 'rgba(255,255,255,0.08)',
-                        color: '#fff',
-                        fontSize: 13,
-                        fontWeight: 500,
-                        cursor: 'pointer',
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 6,
-                      }}
-                    >
-                      Try {p.name} manually
-                      <ServerStatusIcon status={serverStatus[p.id]} />
-                    </button>
-                  ))}
+                  .map((p) => {
+                    const { name, tag } = splitProviderName(p.name);
+                    const state = serverStateLabel(serverStatus[p.id]);
+                    return (
+                      <button
+                        key={p.id}
+                        className="rec-row"
+                        onClick={() => {
+                          userManuallySelectedRef.current = true;
+                          isAutoFailoverRef.current = false;
+                          cancelRace();
+                          triedProvidersRef.current.clear();
+                          setAllServersFailed(false);
+                          selectProvider(p.id);
+                        }}
+                        style={{
+                          display: 'flex', alignItems: 'center', gap: 10,
+                          width: '100%', textAlign: 'left',
+                          background: 'transparent', border: 'none',
+                          borderRadius: 8, padding: '9px 10px',
+                          cursor: 'pointer', fontFamily: 'inherit',
+                        }}
+                      >
+                        <span style={{ fontSize: 13.5, fontWeight: 500, color: state?.dim ? '#8a8697' : '#e8e5f2' }}>{name}</span>
+                        {tag && <span style={{ fontSize: 11.5, color: '#6f6b7d' }}>{tag}</span>}
+                        {state && (
+                          <span style={{ marginLeft: 'auto', fontSize: 11.5, color: state.color }}>
+                            {state.text}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+              </div>
               </div>
             </div>
           ) : PROJECTOR_UI && streamUrls.length === 0 && !extractError && (raceProgress || Object.values(serverStatus).includes('ok')) ? (
@@ -1925,14 +2064,44 @@ export function Player() {
                 backgroundColor: '#000',
               }}
             >
-              <Loader2 className="animate-spin" size={44} color="var(--accent, #8b5cf6)" />
-              <span style={{ color: 'rgba(255,255,255,0.7)', fontSize: 14, fontWeight: 500 }}>
-                {raceProgress
-                  ? `Searching servers… (${raceProgress.done}/${raceProgress.total} checked)`
-                  : isAutoFailoverRef.current && triedProvidersRef.current.size > 0
-                    ? `Checking server ${triedProvidersRef.current.size + 1} (${provider.name})…`
-                    : `Extracting stream from ${provider.name}…`}
-              </span>
+              {/*
+                * Deliberately NOT a spinner. The buffering indicator during playback is already a
+                * ring, so reusing one here makes "finding a stream" and "the video is catching up"
+                * look like the same event. A travelling bar reads as progress toward starting,
+                * and the wording says which server is being looked at rather than naming the
+                * internal step ("extracting") that means nothing to the person waiting.
+                */}
+              <style>{`
+                @keyframes sweep { 0% { left: -38%; } 100% { left: 100%; } }
+                .srch-bar::after {
+                  content: ''; position: absolute; top: 0; bottom: 0; width: 38%;
+                  border-radius: 2px; background: var(--accent, #8b5cf6);
+                  animation: sweep 1.15s cubic-bezier(.45,.05,.55,.95) infinite;
+                }
+                @media (prefers-reduced-motion: reduce) {
+                  .srch-bar::after { animation: none; left: 0; width: 100%; opacity: .5; }
+                }
+              `}</style>
+              <div style={{ width: '100%', maxWidth: 420, padding: '0 24px' }}>
+                <div style={{ fontSize: 14.5, fontWeight: 500, color: '#e8e5f2' }}>
+                  {raceProgress
+                    ? 'Finding a server'
+                    : isAutoFailoverRef.current && triedProvidersRef.current.size > 0
+                      ? `Trying ${splitProviderName(provider.name).name}`
+                      : `Starting ${splitProviderName(provider.name).name}`}
+                </div>
+                <div style={{ fontSize: 12.5, color: '#6f6b7d', marginTop: 4, minHeight: 16 }}>
+                  {raceProgress ? `${raceProgress.done} of ${raceProgress.total} checked` : ''}
+                </div>
+                <div
+                  className="srch-bar"
+                  style={{
+                    position: 'relative', overflow: 'hidden',
+                    height: 3, borderRadius: 2, marginTop: 14,
+                    background: 'rgba(255,255,255,0.09)',
+                  }}
+                />
+              </div>
             </div>
           ) : streamUrls.length > 0 ? (
             <CustomVideoPlayer
@@ -1961,7 +2130,15 @@ export function Player() {
                 setShowProviders(false);
                 setShowRoom(false);
               }}
-              initialTime={(isWPActive && !wpStore.isHost && wpStore.timestamp > 0) ? wpStore.timestamp : (resumeProgress > 0 ? resumeProgress : 0)}
+              // Switching server, audio language or mirror empties `streamUrls` for a moment, which
+              // unmounts the player below and destroys the position it was holding. Remounting with
+              // the mount-time `resumeProgress` therefore restarted the title from the beginning (or
+              // from the old resume point). `progressRef` tracks the LIVE playhead and is reset to 0
+              // on every title/episode change, so it is the right thing to come back to: the switch
+              // lands where the viewer actually was, while a genuinely new episode still starts at 0.
+              initialTime={(isWPActive && !wpStore.isHost && wpStore.timestamp > 0)
+                ? wpStore.timestamp
+                : (progressRef.current > 0 ? progressRef.current : (resumeProgress > 0 ? resumeProgress : 0))}
               initialMirror={resumeMirror >= 0 ? resumeMirror : 0}
               autoPlay={isWPActive && !wpStore.isHost ? (wpStore.isPlaying ?? false) : true}
               targetIsPlaying={isWPActive && !wpStore.isHost ? wpStore.isPlaying : undefined}
@@ -2047,100 +2224,120 @@ export function Player() {
               }}
             />
           ) : (
+            /*
+             * Stream recovery. Losing one server is routine and recoverable, so this screen is a
+             * decision point, not an alarm: no warning iconography, no system vocabulary, and the
+             * list of other servers — the actual choice on offer — is the thing that carries weight.
+             * Everything is set on one left rail; the old centred pill wrap read as broken because
+             * eleven ragged centred buttons have no edge for the eye to follow.
+             */
             <div
               style={{
                 width: '100%',
                 height: '100%',
                 display: 'flex',
-                flexDirection: 'column',
                 alignItems: 'center',
                 justifyContent: 'center',
-                gap: 16,
                 backgroundColor: '#000',
                 padding: 24,
-                textAlign: 'center',
+                overflowY: 'auto',
               }}
             >
-              <AlertTriangle size={48} color="#ef4444" />
-              <div style={{ fontSize: 16, color: '#fff', fontWeight: 600 }}>
-                {extractError || `Could not load stream from ${provider.name}`}
-              </div>
-              {provider.id !== 'vidking' && (
-                <div style={{ display: 'flex', gap: 12 }}>
-                  <button
-                    onClick={() => loadStream()}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 8,
-                      background: 'var(--accent, #8b5cf6)',
-                      color: '#fff',
-                      border: 'none',
-                      borderRadius: 20,
-                      padding: '10px 20px',
-                      fontSize: 14,
-                      fontWeight: 600,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    <RefreshCw size={15} /> Retry Extraction
-                  </button>
-                  <button
-                    onClick={() => {
-                      setFallbackToIframe(true);
-                    }}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 8,
-                      background: 'rgba(255,255,255,0.12)',
-                      color: '#fff',
-                      border: '1px solid rgba(255,255,255,0.2)',
-                      borderRadius: 20,
-                      padding: '10px 20px',
-                      fontSize: 14,
-                      fontWeight: 600,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    Use Webview / iFrame
-                  </button>
-                </div>
-              )}
+              <style>{`
+                .rec-act, .rec-row { transition: background-color .15s ease, border-color .15s ease; }
+                .rec-act:hover { background-color: var(--rec-act-hover) !important; }
+                .rec-row:hover { background-color: rgba(255,255,255,0.055) !important; }
+                .rec-act:focus-visible, .rec-row:focus-visible {
+                  outline: 2px solid #a78bfa; outline-offset: 2px;
+                }
+                @media (prefers-reduced-motion: reduce) {
+                  .rec-act, .rec-row { transition: none; }
+                }
+              `}</style>
 
-              {/* Quick switch to another working provider */}
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'center', maxWidth: 460, marginTop: 8 }}>
-                {providers
-                  .filter((p) => p.enabled && p.id !== provider.id && p.id !== 'vidking')
-                  .map((p) => (
+              <div style={{ width: '100%', maxWidth: 420 }}>
+                <h2 style={{ margin: 0, fontSize: 19, fontWeight: 600, color: '#f5f3ff', letterSpacing: '-0.01em' }}>
+                  No stream from {splitProviderName(provider.name).name}
+                </h2>
+                <p style={{ margin: '8px 0 0', fontSize: 13.5, lineHeight: 1.55, color: '#8e8a9b', maxWidth: '46ch' }}>
+                  {extractError
+                    ? `${extractError} Choose another server below, or try this one again.`
+                    : 'Choose another server below, or try this one again.'}
+                </p>
+
+                {provider.id !== 'vidking' && (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 20 }}>
                     <button
-                      key={p.id}
-                      onClick={() => {
-                        userManuallySelectedRef.current = true;
-                        isAutoFailoverRef.current = false;
-                        cancelRace();
-                        triedProvidersRef.current.clear();
-                        setAllServersFailed(false);
-                        selectProvider(p.id);
-                      }}
+                      className="rec-act"
+                      onClick={() => loadStream()}
                       style={{
-                        padding: '7px 16px',
-                        borderRadius: 16,
-                        border: '1px solid rgba(255,255,255,0.2)',
-                        background: 'rgba(255,255,255,0.08)',
-                        color: '#fff',
-                        fontSize: 13,
-                        fontWeight: 500,
-                        cursor: 'pointer',
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 6,
+                        ['--rec-act-hover' as any]: '#7c4ddb',
+                        display: 'flex', alignItems: 'center', gap: 7,
+                        background: 'var(--accent, #8b5cf6)', color: '#fff',
+                        border: 'none', borderRadius: 10, padding: '10px 16px',
+                        fontSize: 13, fontWeight: 600, cursor: 'pointer', fontFamily: 'inherit',
                       }}
                     >
-                      Switch to {p.name}
-                      <ServerStatusIcon status={serverStatus[p.id]} />
+                      <RefreshCw size={14} /> Try {splitProviderName(provider.name).name} again
                     </button>
-                  ))}
+                    <button
+                      className="rec-act"
+                      onClick={() => setFallbackToIframe(true)}
+                      style={{
+                        ['--rec-act-hover' as any]: 'rgba(255,255,255,0.09)',
+                        background: 'transparent', color: '#c9c5d6',
+                        border: '1px solid rgba(255,255,255,0.14)', borderRadius: 10,
+                        padding: '10px 16px', fontSize: 13, fontWeight: 500,
+                        cursor: 'pointer', fontFamily: 'inherit',
+                      }}
+                    >
+                      Open in web player
+                    </button>
+                  </div>
+                )}
+
+                <div style={{ marginTop: 26, borderTop: '1px solid rgba(255,255,255,0.10)', paddingTop: 14 }}>
+                  <div style={{ fontSize: 12.5, fontWeight: 500, color: '#6f6b7d', marginBottom: 6 }}>
+                    Other servers
+                  </div>
+                  {providers
+                    .filter((p) => p.enabled && p.id !== provider.id && p.id !== 'vidking')
+                    .map((p) => {
+                      const { name, tag } = splitProviderName(p.name);
+                      const state = serverStateLabel(serverStatus[p.id]);
+                      return (
+                        <button
+                          key={p.id}
+                          className="rec-row"
+                          onClick={() => {
+                            userManuallySelectedRef.current = true;
+                            isAutoFailoverRef.current = false;
+                            cancelRace();
+                            triedProvidersRef.current.clear();
+                            setAllServersFailed(false);
+                            selectProvider(p.id);
+                          }}
+                          style={{
+                            display: 'flex', alignItems: 'center', gap: 10,
+                            width: '100%', textAlign: 'left',
+                            background: 'transparent', border: 'none',
+                            borderRadius: 8, padding: '9px 10px',
+                            cursor: 'pointer', fontFamily: 'inherit',
+                          }}
+                        >
+                          <span style={{ fontSize: 13.5, fontWeight: 500, color: state?.dim ? '#8a8697' : '#e8e5f2' }}>{name}</span>
+                          {tag && (
+                            <span style={{ fontSize: 11.5, color: '#6f6b7d' }}>{tag}</span>
+                          )}
+                          {state && (
+                            <span style={{ marginLeft: 'auto', fontSize: 11.5, color: state.color }}>
+                              {state.text}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                </div>
               </div>
             </div>
           )
