@@ -1,0 +1,79 @@
+FantasyFlix — Proprietary Freeware License
+Copyright (c) 2026 Fantasy Group. All rights reserved.
+
+FantasyFlix and the FantasyFlix name, logo and source code are the sole and
+exclusive property of Rakshak Rao (GitHub: rao-2005), trading as Fantasy Group.
+
+THIS IS NOT OPEN SOURCE SOFTWARE.
+
+The source code is published for transparency and reference only. Publication
+does not grant any licence to use, copy, modify or redistribute it. No rights
+are granted by implication, estoppel or otherwise, except as stated below.
+
+1. FREEWARE USE
+
+   FantasyFlix is distributed free of charge to end users. You may download,
+   install and use the official released builds of the application, on any
+   number of devices you own or control, for personal, non-commercial purposes,
+   at no cost.
+
+2. RESTRICTIONS
+
+   Except with the prior written permission of the copyright holder, you may
+   NOT:
+
+   a. copy, reproduce, fork, mirror, republish or redistribute the source code
+      or any part of it, in original or modified form;
+   b. create derivative works, ports or adaptations based on the source code;
+   c. use the source code, in whole or in part, in any other project, whether
+      commercial, non-commercial, open source or proprietary;
+   d. sell, licence, sublicence, rent, lease or otherwise commercially exploit
+      the software or the source code;
+   e. use the FantasyFlix name, logo, branding or trade dress, or the Fantasy
+      Group name, for any purpose;
+   f. remove, obscure or alter any copyright, trademark or proprietary notice;
+   g. reverse engineer, decompile or disassemble the released binaries, except
+      to the extent that this restriction is prohibited by applicable law.
+
+   Note on forking: this repository may be hosted on a platform whose terms of
+   service permit other users to fork public repositories through platform
+   features. Any such fork is permitted only to the extent required by that
+   platform's terms, confers no licence under this document, and may not be
+   used, published, modified or distributed for any purpose.
+
+3. NO CONTRIBUTION LICENCE
+
+   Unsolicited contributions are not accepted. Any material submitted to this
+   project is assigned to the copyright holder in full.
+
+4. CONTENT DISCLAIMER
+
+   FantasyFlix does not host, store or distribute any movie, series or other
+   media on its servers or databases. The application locates and plays content
+   that is already publicly available on third-party services on the open web.
+   The copyright holder is not affiliated with, and does not endorse, any such
+   third-party service, and accepts no responsibility for the content, legality
+   or availability of material accessed through them. Users are solely
+   responsible for ensuring their use complies with the laws of their
+   jurisdiction.
+
+5. NO WARRANTY
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+
+6. LIMITATION OF LIABILITY
+
+   IN NO EVENT SHALL THE COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR
+   OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+   ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+   DEALINGS IN THE SOFTWARE.
+
+7. TERMINATION
+
+   Any use in breach of this licence terminates the permissions in section 1
+   immediately and automatically.
+
+For permissions beyond the scope of this licence, contact the copyright holder
+through https://github.com/rao-2005.
