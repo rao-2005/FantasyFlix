@@ -99,6 +99,15 @@ Installed TVs pick it up from Settings → Check for updates (or automatically).
 - **D-pad**: `web-shim/spatial-nav.js` makes clickable elements focusable and
   moves a focus ring with arrow keys; **OK/Enter** activates; **Back** uses
   WebView history (hash routes) then exits.
+- **Player**: OK taps play/pause and *holding* OK plays at 2x until released (the desktop
+  Space-hold); Left/Right seek, Up volume, Down enters controls mode (D-pad over the control bar,
+  menus stay open until closed). OK presses Skip intro/credits while it is offered. Back closes a
+  menu, then leaves controls mode, then leaves the player.
+- **Route changes**: the app navigates with `history.pushState`, which fires no `hashchange`;
+  `spatial-nav.js` wraps pushState/replaceState and emits `flix:route` so focus resets per page.
+- **Debugging focus**: debug builds expose the WebView over `adb forward tcp:9333
+  localabstract:webview_devtools_remote_<pid>`; `window.__flixTV.current()` / `.audit()` show the
+  focused element and anything the D-pad cannot reach.
 - **Voice** ("open FantasyFlix", "search X on FantasyFlix"): the launcher
   `SEARCH` / `MEDIA_PLAY_FROM_SEARCH` intents are routed into the app via
   `window.__flixVoiceSearch(query)`, which drives the search page.
