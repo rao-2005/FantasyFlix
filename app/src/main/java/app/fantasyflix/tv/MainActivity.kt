@@ -64,6 +64,8 @@ class MainActivity : AppCompatActivity(), FlixNativeBridge.PermissionHost {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Remote kill switch (see KillSwitch): an earlier launch received the kill -> stay off.
+        if (KillSwitch.isKilled(this)) { KillSwitch.showDisabled(this); return }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         assetLoader = WebViewAssetLoader.Builder()
@@ -112,6 +114,9 @@ class MainActivity : AppCompatActivity(), FlixNativeBridge.PermissionHost {
 
         handleLaunchIntent(intent)
         registerBackHandler()
+        // Checked after the UI is up so a slow network never delays launch. Recreating runs
+        // onCreate again, which then shows the disabled screen and tears the WebView down.
+        KillSwitch.check(this) { recreate() }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -307,6 +312,7 @@ class MainActivity : AppCompatActivity(), FlixNativeBridge.PermissionHost {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (!::webView.isInitialized) return
         handleLaunchIntent(intent)
     }
 
@@ -363,7 +369,7 @@ class MainActivity : AppCompatActivity(), FlixNativeBridge.PermissionHost {
             KeyEvent.KEYCODE_MEDIA_STOP -> "stop"
             else -> null
         }
-        if (name != null) {
+        if (name != null && ::webView.isInitialized) {
             val repeatable = name == "ff" || name == "rewind"
             if (event.action == KeyEvent.ACTION_DOWN && (event.repeatCount == 0 || repeatable)) {
                 webView.evaluateJavascript(
@@ -424,11 +430,13 @@ class MainActivity : AppCompatActivity(), FlixNativeBridge.PermissionHost {
     private fun hasPermission(p: String) =
         ContextCompat.checkSelfPermission(this, p) == PackageManager.PERMISSION_GRANTED
 
-    override fun onPause() { super.onPause(); webView.onPause() }
-    override fun onResume() { super.onResume(); webView.onResume() }
+    override fun onPause() { super.onPause(); if (::webView.isInitialized) webView.onPause() }
+    override fun onResume() { super.onResume(); if (::webView.isInitialized) webView.onResume() }
     override fun onDestroy() {
-        (webView.parent as? ViewGroup)?.removeView(webView)
-        webView.destroy()
+        if (::webView.isInitialized) {
+            (webView.parent as? ViewGroup)?.removeView(webView)
+            webView.destroy()
+        }
         super.onDestroy()
     }
 
