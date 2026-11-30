@@ -38,10 +38,24 @@
   }
 
   // Synthetic keys are tagged so spatial-nav / this file ignore them.
-  function sendKey(key, keyCode) {
-    var ev = new KeyboardEvent('keydown', { key: key, keyCode: keyCode, bubbles: true, cancelable: true });
+  // `code` matters: the player tests e.code === 'Space' as well as e.key.
+  var CODES = { ' ': 'Space', k: 'KeyK', ArrowLeft: 'ArrowLeft', ArrowRight: 'ArrowRight', ArrowUp: 'ArrowUp', ArrowDown: 'ArrowDown' };
+  function sendKey(key, keyCode, type) {
+    var ev = new KeyboardEvent(type || 'keydown', { key: key, code: CODES[key] || '', keyCode: keyCode, bubbles: true, cancelable: true });
     ev.__flixSynth = true;
     window.dispatchEvent(ev);
+  }
+  TV.sendKey = sendKey;
+
+  // Play/pause as ONE action. The desktop player treats a Space keydown as the start of a
+  // hold (250 ms later: 2x speed) and only toggles on keyup, so a lone Space keydown left the
+  // video stuck at 2x and never paused. 'k' toggles immediately with the same feedback.
+  function togglePlay() { sendKey('k', 75); }
+
+  // The Skip intro / recap / credits button is offered for a few seconds only.
+  function skipButton() {
+    var b = document.querySelector('.skip-seg-btn');
+    return b && b.getClientRects().length ? b : null;
   }
 
   // The player's container listens to onMouseMove to reveal its controls.
@@ -133,11 +147,11 @@
     var v = getVideo();
     switch (name) {
       case 'playpause':
-        sendKey(' ', 32); break;
+        togglePlay(); break;
       case 'play':
-        if (!v || v.paused) sendKey(' ', 32); break;
+        if (!v || v.paused) togglePlay(); break;
       case 'pause':
-        if (v && !v.paused) sendKey(' ', 32); break;
+        if (v && !v.paused) togglePlay(); break;
       case 'ff':
         sendKey('ArrowRight', 39); break;
       case 'rewind':
@@ -174,6 +188,24 @@
     return t && /^(input|textarea|select)$/i.test(t.tagName || '');
   }
 
+  var okDown = false;                        // a synthetic Space is held for the OK key
+  function releaseOk() {
+    if (!okDown) return;
+    okDown = false;
+    sendKey(' ', 32, 'keyup');
+  }
+  window.addEventListener('keyup', function (e) {
+    if (e.__flixSynth) return;
+    if ((e.keyCode === 13 || e.keyCode === 23) && okDown) {
+      e.preventDefault(); e.stopPropagation();
+      releaseOk();
+    }
+  }, true);
+  // Never leave a Space held across a route change or the app going to the background.
+  window.addEventListener('hashchange', releaseOk);
+  window.addEventListener('blur', releaseOk);
+  document.addEventListener('visibilitychange', releaseOk);
+
   window.addEventListener('keydown', function (e) {
     if (e.__flixSynth) return;
 
@@ -188,9 +220,17 @@
     if (!inPlayer() || TV.playerNav || isTyping(e.target)) return;
 
     var k = e.keyCode;
-    if (k === 13 || k === 23) {              // OK / DPAD_CENTER → play/pause
+    if (k === 13 || k === 23) {              // OK / DPAD_CENTER
       e.preventDefault(); e.stopPropagation();
-      sendKey(' ', 32); reveal();
+      if (e.repeat || okDown) return;        // held: the player's own hold timer runs
+      var skip = skipButton();
+      if (skip) { skip.click(); reveal(); return; }
+      // Tap = play/pause, hold = 2x while held — the desktop Space behaviour, so the remote's
+      // OK gets the press-and-hold speed-up too. One press can arrive as keyCode 23 AND 13;
+      // `okDown` keeps that to one Space press.
+      okDown = true;
+      sendKey(' ', 32);
+      reveal();
     } else if (k === 40) {                   // Down → controls mode
       e.preventDefault(); e.stopPropagation();
       enterNav();

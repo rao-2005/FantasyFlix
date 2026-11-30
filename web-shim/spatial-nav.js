@@ -91,8 +91,13 @@
     var cx = Math.min(Math.max(r.left + r.width / 2, 1), window.innerWidth - 1);
     var cy = Math.min(Math.max(r.top + r.height / 2, 1), window.innerHeight - 1);
     var hit = document.elementFromPoint(cx, cy);
-    if (!hit || !(el === hit || el.contains(hit) || hit.contains(el))) return false;
-    return true;
+    if (!hit) return false;
+    if (el === hit || el.contains(hit) || hit.contains(el)) return true;
+    // The sidebar widens over the page only while it holds focus and collapses the moment focus
+    // leaves it, so page content "under" it is still reachable (Right from the rail returns to
+    // the card the user came from, even when the wide rail covers it).
+    if (inRail(hit) && !inRail(el)) return true;
+    return false;
   }
 
   // Collect candidates: explicit focusables + anything the page styles as clickable.
@@ -138,6 +143,11 @@
         isVisible(lastContent) && !inRail(lastContent)) {
       return lastContent;
     }
+
+    // Left inside the sidebar: the rail is the left edge, there is nothing further left. While it
+    // has focus it widens over the page, and its empty area is click-through, so the cards under
+    // it counted as "left of" the focused icon and Left jumped back into the content.
+    if (dir === 'left' && inRail(current)) return null;
 
     var cr = rectOf(current), cc = center(cr);
     var best = null, bestScore = Infinity;
@@ -478,6 +488,25 @@
       var inText = ae && isTextField(ae) && (dir === 'left' || dir === 'right');
       if (inText) return;
 
+      // ARIA slider (the player's volume bar is a <div role="slider">): Left/Right adjust it.
+      // The player's volume keys are Up/Down, so translate; other sliders get the arrow itself.
+      var aria = (current && current.getAttribute && current.getAttribute('role') === 'slider') ? current : null;
+      if (aria && (dir === 'left' || dir === 'right')) {
+        e.preventDefault();
+        e.stopPropagation();
+        var isVolume = /volume/i.test(aria.getAttribute('aria-label') || '');
+        if (isVolume && inPlayer && TV.sendKey) {
+          TV.sendKey(dir === 'right' ? 'ArrowUp' : 'ArrowDown', dir === 'right' ? 38 : 40);
+        } else {
+          var k = dir === 'right' ? 'ArrowRight' : 'ArrowLeft';
+          var ev = new KeyboardEvent('keydown', { key: k, code: k, keyCode: dir === 'right' ? 39 : 37, bubbles: true, cancelable: true });
+          ev.__flixSynth = true;
+          aria.dispatchEvent(ev);
+        }
+        if (TV.revealControls && inPlayer) TV.revealControls();
+        return;
+      }
+
       // Slider (volume, subtitle size...): Left/Right change the value in steps instead of
       // moving focus away or being swallowed; Up/Down still move focus off it.
       var slider = (current && current.tagName === 'INPUT' && current.type === 'range') ? current : null;
@@ -517,7 +546,10 @@
         });
         return;
       }
-      if (inPlayer) { e.preventDefault(); e.stopPropagation(); }
+      // Nowhere to go: stay put. Still consume the key, or the WebView's own built-in spatial
+      // navigation (on by default on TV) moves DOM focus somewhere the ring is not.
+      e.preventDefault();
+      if (inPlayer) e.stopPropagation();
       return;
     }
     if (e.keyCode === 13 || e.keyCode === 23) { // Enter / DPAD_CENTER

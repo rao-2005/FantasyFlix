@@ -17,6 +17,7 @@
  *   - playerMotion.ts: PROJECTOR_UI is forced on. Desktop keeps it off for `isTV` "until it is
  *     approved for the TV"; that approval is this override. `IS_TV` itself is left alone, because
  *     UpdateGate uses it to exempt the TV from the desktop minimum-version gate.
+ *   - CustomVideoPlayer.tsx: ScrubPreview (mouse-hover thumbnails) is not rendered on TV.
  */
 import { createRequire } from 'module';
 import { pathToFileURL } from 'url';
@@ -39,6 +40,15 @@ const OVERRIDES = [
     file: /src[\\/]components[\\/]player[\\/]playerMotion\.ts$/,
     from: 'export const PROJECTOR_UI = !IS_TV;',
     to: 'export const PROJECTOR_UI = true; // TV build override (FantasyFlix-tv scripts/vite.tv.config.mjs)',
+  },
+  {
+    // Scrub preview is a mouse-hover feature (no pointer on a TV) that decodes the stream a second
+    // time in a hidden <video>. Android WebView draws video as overlay surfaces, so that hidden
+    // decoder showed up as stale picture rectangles over the player, and the extra decode is
+    // expensive on TV boxes. Off on TV.
+    file: /src[\\/]components[\\/]player[\\/]CustomVideoPlayer\.tsx$/,
+    from: '{PROJECTOR_UI && <ScrubPreview src={activeStreamUrl} duration={duration} />}',
+    to: '{false && <ScrubPreview src={activeStreamUrl} duration={duration} />}',
   },
 ];
 
