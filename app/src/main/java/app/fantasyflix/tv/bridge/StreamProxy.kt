@@ -29,6 +29,18 @@ object StreamProxy {
             "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
     private const val DEFAULT_REFERER = "https://nextgencloudfabric.com/"
+    private const val VIDORA_REFERER = "https://vidora.ac/"
+
+    /** Vidora's API and CDN hosts (all want the vidora.ac Referer/Origin). */
+    private fun isVidoraHost(host: String) =
+        host.contains("vidora.ac") || host.contains("hls.lol") || host.contains("totallyacdn.cc") ||
+            host.contains("obj3.top") || host.contains("obj1.top") || host.contains("transcode.cfd") ||
+            host.contains("vmpx.online")
+
+    /** Vidora CDNs that serve TS segments labelled as HTML/JS to dodge scrapers. */
+    private fun isVidoraSegmentHost(host: String) =
+        host.contains("totallyacdn.cc") || host.contains("transcode.cfd") ||
+            host.contains("obj3.top") || host.contains("obj1.top")
 
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -50,7 +62,11 @@ object StreamProxy {
             "videasy.to", "player.videasy.to", "api.speedracelight.com",
             "viduki.net", "multilang-api.viduki.net", "luxki440das.com",
             "slast430did.com", "embed.filmu.in", "filmu.in", "img.rousav.tech",
-            "img.animecurx.tech", "box.filmu.in", "wormhole.filmu.in", "api.movy.lol"
+            "img.animecurx.tech", "box.filmu.in", "wormhole.filmu.in", "api.movy.lol",
+            // Vidora (multi-language) API + CDNs
+            "vidora.ac", "cdn.hls.lol", "stream.hls.lol", "shegu.hls.lol", "pal.hls.lol",
+            "it.hls.lol", "totallyacdn.cc", "api.obj3.top", "suzzy.obj1.top",
+            "route.transcode.cfd", "prx-1566-ant-r.vmpx.online"
         )
     )
 
@@ -90,7 +106,18 @@ object StreamProxy {
             "streams.toustream.xyz" to "https://toustream.xyz/tou/movies/550",
             "videasy.to" to "https://player.videasy.to/",
             "player.videasy.to" to "https://player.videasy.to/",
-            "api.speedracelight.com" to "https://player.videasy.to/"
+            "api.speedracelight.com" to "https://player.videasy.to/",
+            "vidora.ac" to VIDORA_REFERER,
+            "cdn.hls.lol" to VIDORA_REFERER,
+            "stream.hls.lol" to VIDORA_REFERER,
+            "shegu.hls.lol" to VIDORA_REFERER,
+            "pal.hls.lol" to VIDORA_REFERER,
+            "it.hls.lol" to VIDORA_REFERER,
+            "totallyacdn.cc" to VIDORA_REFERER,
+            "api.obj3.top" to VIDORA_REFERER,
+            "suzzy.obj1.top" to VIDORA_REFERER,
+            "route.transcode.cfd" to VIDORA_REFERER,
+            "prx-1566-ant-r.vmpx.online" to VIDORA_REFERER
         )
     )
 
@@ -110,6 +137,10 @@ object StreamProxy {
     private fun policyFor(uri: Uri): Policy? {
         val host = uri.host ?: return null
         val path = uri.path ?: ""
+
+        // 0. Vidora. Checked BEFORE the VaPlayer rule: that one claims every "/content/" path,
+        //    and Vidora's cdn.hls.lol serves its API and streams under /content/ too.
+        if (isVidoraHost(host)) return Policy(VIDORA_REFERER, "https://vidora.ac")
 
         // 1. VaPlayer / NextGenCloudFabric
         if (host.contains("vaplayer.ru") || host.contains("nextgencloudfabric.com") ||
@@ -239,7 +270,10 @@ object StreamProxy {
             // Obfuscated segments (.html / image extensions / tos objects) → treat as TS.
             val host = uri.host ?: ""
             val path = uri.path ?: ""
-            if (host.contains("tiktokcdn.com") || host.contains("ibyteimg.com") ||
+            val disguisedVidoraSeg = isVidoraSegmentHost(host) &&
+                Regex("^(text/html|text/javascript|application/javascript)", RegexOption.IGNORE_CASE)
+                    .containsMatchIn(ct)
+            if (disguisedVidoraSeg || host.contains("tiktokcdn.com") || host.contains("ibyteimg.com") ||
                 (path.contains("/content/") && path.endsWith(".html")) ||
                 (path.contains("/hls/") && (path.endsWith(".jpg") || path.endsWith(".png") || path.endsWith(".jpeg"))) ||
                 path.contains("/obj/tos-")

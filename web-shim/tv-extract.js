@@ -56,6 +56,9 @@
 
   // Persistent across runs (cheap to keep, expensive to rebuild).
   var wasm = null; // {exp, fns}
+  var vidoraShared = { wasm: null, session: null, sessionPromise: null };   // Vidora PoW WASM + signed session
+  var imdbCache = Object.create(null);     // 'type:tmdbId' -> imdb id ('' = none), shared by every run
+  var imdbInFlight = Object.create(null);
 
   // ── Runs: one "run" = one parallel server race ───────────────────────────────
   var runs = Object.create(null);          // runId -> [ctx]
@@ -165,7 +168,21 @@
     }
 
     // ── IMDb id ─────────────────────────────────────────────────────────────────
+    // Cached across runs: a parallel race asks for the same id once per server.
     function getImdbId(tmdbId, type) {
+      if (!tmdbId || Number(tmdbId) <= 0) return Promise.resolve(undefined);
+      var key = type + ':' + tmdbId;
+      if (key in imdbCache) return Promise.resolve(imdbCache[key] || undefined);
+      if (!imdbInFlight[key]) {
+        imdbInFlight[key] = fetchImdbId(tmdbId, type).then(function (id) {
+          delete imdbInFlight[key];
+          imdbCache[key] = id || '';      // '' caches "no IMDb id" so it is not re-fetched every race
+          return id || undefined;
+        }, function () { delete imdbInFlight[key]; return undefined; });
+      }
+      return imdbInFlight[key];
+    }
+    function fetchImdbId(tmdbId, type) {
       var q = 'api_key=' + TMDB_API_KEY;
       return httpGet('https://tmdb-proxy.rakshakraoemail.workers.dev/3/' + type + '/' + tmdbId + '/external_ids?' + q, { timeout: 3500 })
         .then(function (r) { if (r.data && r.data.imdb_id) return r.data.imdb_id; throw new Error('none'); })
@@ -564,6 +581,438 @@
       });
     }
 
+    // ── Vidora (multi-language) — port of desktop electron/ipc/vidoraExtractor.ts ─
+    // Five backends queried in parallel; node crypto replaced by WebCrypto, Electron net.fetch by
+    // nativeFetch (Referer/Origin are forbidden headers in a page). The athenaxo PoW WASM and the
+    // signed session live in `vidoraShared` so later runs reuse them.
+    var VIDORA_ORIGIN = 'https://vidora.ac';
+    var VIDORA_REFERER = 'https://vidora.ac/';
+    var VIDORA_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+    var APHRODITE_V2_KEY_HEX = '20c6fd5ae414cb0c22c010749ed5ae50262b4d23608b119f7fbf2fe00295f71e';
+    var VIDORA_LANG = {
+      en: 'English', eng: 'English', english: 'English', hi: 'Hindi', hin: 'Hindi', hindi: 'Hindi',
+      ta: 'Tamil', tam: 'Tamil', tamil: 'Tamil', te: 'Telugu', tel: 'Telugu', telugu: 'Telugu',
+      ml: 'Malayalam', mal: 'Malayalam', malayalam: 'Malayalam', kn: 'Kannada', kan: 'Kannada', kannada: 'Kannada',
+      mr: 'Marathi', mar: 'Marathi', marathi: 'Marathi', bn: 'Bengali', ben: 'Bengali', bengali: 'Bengali',
+      pa: 'Punjabi', pan: 'Punjabi', punjabi: 'Punjabi', ur: 'Urdu', urd: 'Urdu', urdu: 'Urdu',
+      es: 'Spanish', spa: 'Spanish', spanish: 'Spanish', fr: 'French', fra: 'French', fre: 'French', french: 'French',
+      de: 'German', deu: 'German', ger: 'German', german: 'German', it: 'Italian', ita: 'Italian', italian: 'Italian',
+      ja: 'Japanese', jpn: 'Japanese', japanese: 'Japanese', ko: 'Korean', kor: 'Korean', korean: 'Korean',
+      pt: 'Portuguese', por: 'Portuguese', portuguese: 'Portuguese', ru: 'Russian', rus: 'Russian', russian: 'Russian',
+      ar: 'Arabic', ara: 'Arabic', arabic: 'Arabic', zh: 'Chinese', zho: 'Chinese', chi: 'Chinese', chinese: 'Chinese',
+      tr: 'Turkish', tur: 'Turkish', turkish: 'Turkish', id: 'Indonesian', ind: 'Indonesian', indonesian: 'Indonesian',
+      th: 'Thai', tha: 'Thai', thai: 'Thai', vi: 'Vietnamese', vie: 'Vietnamese', vietnamese: 'Vietnamese'
+    };
+
+    function vidoraHeaders(extra) {
+      return Object.assign({
+        Accept: 'application/json, text/plain, */*', Origin: VIDORA_ORIGIN, Referer: VIDORA_REFERER, 'User-Agent': VIDORA_UA
+      }, extra || {});
+    }
+    function vfetch(url, opts, timeoutMs) {
+      return nativeFetch(url, Object.assign({}, opts || {}, { timeout: timeoutMs }));
+    }
+    function bytesToHex(buf) {
+      var a = new Uint8Array(buf), s = '';
+      for (var i = 0; i < a.length; i++) s += ('0' + a[i].toString(16)).slice(-2);
+      return s;
+    }
+    async function hmacSha256(keyBytes, text) {
+      var key = await crypto.subtle.importKey('raw', keyBytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+      return new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(text)));
+    }
+
+    function vidoraLangName(rawName, rawCode) {
+      function tryMatch(val) {
+        if (!val) return '';
+        var cleaned = String(val).trim().toLowerCase()
+          .replace(/\[[^\]]*\]|\([^)]*\)/g, ' ')
+          .replace(/\b(5\.1|7\.1|2\.0|stereo|surround|audio|aac|ac3|eac3|dts|dub|dubbed|original)\b/g, ' ')
+          .replace(/\s+/g, ' ').trim();
+        if (VIDORA_LANG[cleaned]) return VIDORA_LANG[cleaned];
+        var toks = cleaned.split(/[\s_/|,;-]+/);
+        for (var i = 0; i < toks.length; i++) if (VIDORA_LANG[toks[i]]) return VIDORA_LANG[toks[i]];
+        return '';
+      }
+      var r = tryMatch(rawCode) || tryMatch(rawName);
+      if (r) return r;
+      var fb = String(rawName || rawCode || '').trim();
+      return fb ? fb.charAt(0).toUpperCase() + fb.slice(1) : 'English';
+    }
+    function sumPlaylistDuration(text) {
+      var total = 0, re = /#EXTINF:([\d.]+)/g, m;
+      while ((m = re.exec(text)) !== null) { var d = parseFloat(m[1]); if (isFinite(d)) total += d; }
+      return total;
+    }
+
+    /** Fetch a manifest, measure its length (rejects the 64 s "error code 7" decoy), read tracks. */
+    async function vidoraInspect(url) {
+      var none = { valid: false, languages: [], subtitles: [], durationSec: 0 };
+      var M3U = { Accept: 'application/vnd.apple.mpegurl, text/plain, */*' };
+      try {
+        var res = await vfetch(url, { headers: vidoraHeaders(M3U) }, 6500);
+        if (!res.ok) return none;
+        var text = res.text();
+        if (text.replace(/^\s+/, '').indexOf('#EXTM3U') !== 0) return none;
+        var languages = [], subtitles = [];
+        var lines = text.split(/\r?\n/);
+        lines.forEach(function (line) {
+          if (line.indexOf('#EXT-X-MEDIA:') !== 0) return;
+          var name = (line.match(/NAME="([^"]+)"/i) || [])[1];
+          var lang = (line.match(/LANGUAGE="([^"]+)"/i) || [])[1];
+          if (/TYPE=AUDIO/i.test(line)) {
+            var resolved = vidoraLangName(name, lang);
+            if (resolved && !languages.some(function (l) { return l.toLowerCase() === resolved.toLowerCase(); })) languages.push(resolved);
+          } else if (/TYPE=SUBTITLES/i.test(line)) {
+            var uri = (line.match(/URI="([^"]+)"/i) || [])[1];
+            if (!uri) return;
+            try {
+              var subUrl = new URL(uri, url).href;
+              if (/\.(vtt|srt)(\?|$)/i.test(subUrl)) {
+                subtitles.push({ label: name || vidoraLangName(undefined, lang), lang: (lang || 'en').slice(0, 2).toLowerCase(), url: subUrl });
+              }
+            } catch (e) {}
+          }
+        });
+        var durationSec = sumPlaylistDuration(text);
+        if (durationSec === 0 && /#EXT-X-STREAM-INF/i.test(text)) {
+          var idx = -1;
+          for (var i = 0; i < lines.length; i++) if (lines[i].indexOf('#EXT-X-STREAM-INF') === 0) { idx = i; break; }
+          var variant = lines.slice(idx + 1).filter(function (l) { return l.trim() && l.charAt(0) !== '#'; })[0];
+          if (variant) {
+            try {
+              var vUrl = new URL(variant.trim(), url).href;
+              var vRes = await vfetch(vUrl, { headers: vidoraHeaders(M3U) }, 6000);
+              if (vRes.ok) {
+                var vText = vRes.text();
+                if (vText.replace(/^\s+/, '').indexOf('#EXTM3U') === 0) durationSec = sumPlaylistDuration(vText);
+              }
+            } catch (e) {}
+          }
+        }
+        if (url.indexOf('/cdn/hls/') !== -1 && durationSec > 0 && durationSec <= 90) {
+          log.warn('Vidora: rejecting decoy stream (' + Math.round(durationSec) + 's)');
+          return { valid: false, languages: [], subtitles: [], durationSec: durationSec };
+        }
+        return { valid: true, languages: languages, subtitles: subtitles, durationSec: durationSec };
+      } catch (e) { return none; }
+    }
+
+    async function vidoraWasm() {
+      if (vidoraShared.wasm) return vidoraShared.wasm;
+      var H = { headers: { 'User-Agent': VIDORA_UA, Referer: VIDORA_REFERER } };
+      var wasmUrl = VIDORA_ORIGIN + '/player/assets/rt9f2-DVYXAtYK.wasm';
+      try {
+        // Discover the current asset: page -> chunk -> worker -> .wasm (static fallback above).
+        var html = await vfetch(VIDORA_ORIGIN + '/movie/550', H, 6000);
+        var chunk = html.ok && (html.text().match(/href="(\/player\/assets\/chunk-[^"]+\.js)"/i) || [])[1];
+        if (chunk) {
+          var cj = await vfetch(VIDORA_ORIGIN + chunk, H, 6000);
+          var worker = cj.ok && (cj.text().match(/athenaxoWorker-[a-zA-Z0-9_-]+\.js/) || [])[0];
+          if (worker) {
+            var wj = await vfetch(VIDORA_ORIGIN + '/player/assets/' + worker, H, 6000);
+            var w = wj.ok && (wj.text().match(/\/player\/assets\/[a-zA-Z0-9_-]+\.wasm/) || [])[0];
+            if (w) wasmUrl = VIDORA_ORIGIN + w;
+          }
+        }
+      } catch (e) { if (ctx.cancelled) throw e; }
+      var res = await vfetch(wasmUrl, Object.assign({ binary: true }, H), 8000);
+      if (!res.ok) throw new Error('athenaxo WASM ' + res.status);
+      vidoraShared.wasm = res.arrayBuffer();
+      return vidoraShared.wasm;
+    }
+
+    async function vidoraPow(seedHex, diff, mode) {
+      var bytes = await vidoraWasm();
+      var inst = (await WebAssembly.instantiate(bytes, { env: { h0: function () { return Date.now(); } } })).instance;
+      var ex = inst.exports;
+      var ptr = ex.a2();
+      new Uint8Array(ex.memory.buffer).set(hexToBytes(seedHex), ptr);
+      var t0 = Date.now();
+      ex.a0(diff, mode);
+      while (ex.a1(60) === 0) {
+        if (ctx.cancelled) throw new Error('cancelled');
+        if (Date.now() - t0 > 8000) throw new Error('athenaxo PoW timeout');
+        await new Promise(function (r) { setTimeout(r, 0); });
+      }
+      var dv = new DataView(ex.memory.buffer);
+      var nonce;
+      if (typeof dv.getBigUint64 === 'function') nonce = String(dv.getBigUint64(ptr, true));
+      else nonce = String(dv.getUint32(ptr + 4, true) * 4294967296 + dv.getUint32(ptr, true));  // exact below 2^53
+      return { nonce: nonce, ms: Date.now() - t0 };
+    }
+
+    async function vidoraCreateSession() {
+      try {
+        var chRes = await vfetch('https://cdn.hls.lol/content/athenaxo/challenge', {
+          method: 'POST', headers: vidoraHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify({ c: 'a' })
+        }, 6000);
+        if (!chRes.ok) return null;
+        var ch = chRes.json();
+        if (!ch || !ch.seed || !ch.tok) return null;
+        var pow = await vidoraPow(ch.seed, ch.diff, ch.mode);
+        var ts = Math.floor(Date.now() / 1000);
+        var n = randomHex(8);
+        var v2 = hexToBytes(APHRODITE_V2_KEY_HEX);
+        var s = bytesToHex(await hmacSha256(v2, 'v2:a:' + ts + ':' + n));
+        var t = JSON.stringify({ seed: ch.seed, diff: ch.diff, mode: ch.mode, exp: ch.exp, tok: ch.tok, nonce: pow.nonce, ms: pow.ms });
+        var idxRes = await vfetch('https://cdn.hls.lol/content/index', {
+          method: 'POST', headers: vidoraHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ c: 'a', ts: ts, n: n, s: s, t: t, e: '' })
+        }, 7000);
+        if (!idxRes.ok) return null;
+        var d = (idxRes.json() || {}).d;
+        if (!d) return null;
+        var raw = hexToBytes(d);
+        if (raw.length < 28) return null;
+        var sealKey = await crypto.subtle.importKey('raw', await hmacSha256(v2, 'aphrodite-seal-v2|' + ts + '|' + n),
+          { name: 'AES-GCM' }, false, ['decrypt']);
+        // WebCrypto takes ciphertext||tag, which is exactly raw[12:].
+        var plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: raw.slice(0, 12) }, sealKey, raw.slice(12));
+        var parsed = JSON.parse(new TextDecoder().decode(plain));
+        if (!parsed || !parsed.sid || !parsed.skey) return null;
+        var localNow = Math.floor(Date.now() / 1000);
+        return { sid: parsed.sid, skey: hexToBytes(parsed.skey), exp: parsed.exp,
+          clockOffset: typeof parsed.now === 'number' ? parsed.now - localNow : 0 };
+      } catch (e) {
+        log.warn('Vidora athenaxo session error:', e && e.message || e);
+        return null;
+      }
+    }
+
+    async function vidoraSession() {
+      var now = Math.floor(Date.now() / 1000);
+      var c = vidoraShared.session;
+      if (c && c.exp - 60 > now + c.clockOffset) return c;
+      if (!vidoraShared.sessionPromise) {
+        vidoraShared.sessionPromise = vidoraCreateSession().then(function (sess) {
+          vidoraShared.sessionPromise = null;
+          if (sess) vidoraShared.session = sess;
+          return sess;
+        }, function () { vidoraShared.sessionPromise = null; return null; });
+      }
+      return vidoraShared.sessionPromise;
+    }
+
+    async function vidoraSign(sess, apiPath) {
+      var ts = Math.floor(Date.now() / 1000) + sess.clockOffset;
+      var nonce = randomHex(8);
+      var tag = bytesToHex(await hmacSha256(sess.skey, sess.sid + ':' + apiPath + ':' + ts + ':' + nonce));
+      return { 'X-Az-Id': sess.sid, 'X-Az-Ts': String(ts), 'X-Az-Nonce': nonce, 'X-Az-Tag': tag };
+    }
+
+    function qs(obj) {
+      return Object.keys(obj).map(function (k) { return encodeURIComponent(k) + '=' + encodeURIComponent(obj[k]); }).join('&');
+    }
+    function isHttp(u) { return typeof u === 'string' && /^https?:\/\//i.test(u); }
+    function serverResult(server, priority, urls, langs, subs, inspected) {
+      return { server: server, priority: priority, urls: urls,
+        languages: langs.length ? langs : ['English'], subtitles: subs,
+        verified: inspected.valid, durationSec: inspected.durationSec };
+    }
+
+    async function vidoraHarmonia(id, type, season, episode) {
+      try {
+        var q = { tmdbId: id, type: type };
+        if (type === 'tv') { q.season = season; q.episode = episode; }
+        var res = await vfetch('https://stream.hls.lol/play4u?' + qs(q), { headers: vidoraHeaders() }, 8000);
+        if (!res.ok) return null;
+        var data = res.json();
+        if (!data || !isHttp(data.url)) return null;
+        var ins = await vidoraInspect(data.url);
+        var merged = [];
+        (Array.isArray(data.languages) ? data.languages : []).concat(ins.languages).forEach(function (raw) {
+          var nm = vidoraLangName(raw);
+          if (nm && !merged.some(function (l) { return l.toLowerCase() === nm.toLowerCase(); })) merged.push(nm);
+        });
+        return serverResult('Harmonia', 0, [data.url], merged, ins.subtitles, ins);
+      } catch (e) { return null; }
+    }
+
+    async function vidoraAphrodite(id, type, season, episode) {
+      var apiPath = type === 'tv'
+        ? '/content/tv/' + encodeURIComponent(id) + '/' + encodeURIComponent(season) + '/' + encodeURIComponent(episode)
+        : '/content/movie/' + encodeURIComponent(id);
+      for (var attempt = 0; attempt < 2; attempt++) {
+        try {
+          var sess = await vidoraSession();
+          if (!sess) return null;
+          var res = await vfetch('https://cdn.hls.lol' + apiPath, { headers: vidoraHeaders(await vidoraSign(sess, apiPath)) }, 8000);
+          if (res.status === 401 || res.status === 403) { vidoraShared.session = null; continue; }
+          if (!res.ok) return null;
+          var data = res.json();
+          if (data && data.renew) { vidoraShared.session = null; continue; }
+          if (!data || !data.found || !isHttp(data.url)) return null;
+          var ins = await vidoraInspect(data.url);
+          if (!ins.valid && ins.durationSec > 0 && ins.durationSec <= 90) return null;
+          return serverResult('Aphrodite', 1, [data.url], ins.languages, ins.subtitles, ins);
+        } catch (e) { return null; }
+      }
+      return null;
+    }
+
+    async function vidoraArtemis(id, type, season, episode) {
+      try {
+        var ep = type === 'tv'
+          ? 'https://shegu.hls.lol/resolve/tv/' + encodeURIComponent(id) + '/' + encodeURIComponent(season) + '/' + encodeURIComponent(episode)
+          : 'https://shegu.hls.lol/resolve/movie/' + encodeURIComponent(id);
+        var res = await vfetch(ep, { headers: vidoraHeaders() }, 8000);
+        if (!res.ok) return null;
+        var data = res.json();
+        if (!data || !isHttp(data.url)) return null;
+        var ins = await vidoraInspect(data.url);
+        return serverResult('Artemis', 2, [data.url], ins.languages, ins.subtitles, ins);
+      } catch (e) { return null; }
+    }
+
+    async function vidoraSelene(id, type, season, episode) {
+      try {
+        var q = { type: type, tmdb: id };
+        if (type === 'tv') { q.season = season; q.episode = episode; }
+        var res = await vfetch('https://pal.hls.lol/bandit/streams?' + qs(q), { headers: vidoraHeaders() }, 8000);
+        if (!res.ok) return null;
+        var data = res.json();
+        if (!data || !data.found || !Array.isArray(data.servers)) return null;
+        var urls = [], subs = [];
+        data.servers.forEach(function (srv) {
+          (srv && srv.streams || []).forEach(function (st) {
+            if (st && isHttp(st.url) && urls.indexOf(st.url) === -1) urls.push(st.url);
+            (st && st.subtitles || []).forEach(function (sub) {
+              if (sub && isHttp(sub.url)) subs.push({ label: sub.label || sub.lang || 'Subtitles', lang: (sub.lang || 'en').slice(0, 2).toLowerCase(), url: sub.url });
+            });
+          });
+        });
+        if (!urls.length) return null;
+        var ins = await vidoraInspect(urls[0]);
+        return serverResult('Selene', 3, urls, ins.languages, subs.concat(ins.subtitles), ins);
+      } catch (e) { return null; }
+    }
+
+    async function vidoraSilvia(id, type, season, episode) {
+      try {
+        var q = { tmdbId: id, type: type };
+        if (type === 'tv') { q.season = season; q.episode = episode; }
+        var res = await vfetch('https://it.hls.lol/resolve?' + qs(q), { headers: vidoraHeaders() }, 8000);
+        if (!res.ok) return null;
+        var data = res.json();
+        if (!data || !data.found || !data.sources) return null;
+        var urls = [];
+        Object.keys(data.sources).forEach(function (k) {
+          var src = data.sources[k];
+          if (src && isHttp(src.url) && urls.indexOf(src.url) === -1) urls.push(src.url);
+        });
+        if (!urls.length) return null;
+        var ins = await vidoraInspect(urls[0]);
+        return serverResult('Silvia', 4, urls, ins.languages, ins.subtitles, ins);
+      } catch (e) { return null; }
+    }
+
+    async function extractVidora(p) {
+      var id = String(p.tmdbId || '').trim();
+      if (!/^\d+$/.test(id)) return { success: false, providerId: 'vidora', error: 'Vidora requires a numeric TMDB ID' };
+      var type = p.type, season = p.season || 1, episode = p.episode || 1;
+      try {
+        var all = await Promise.all([
+          vidoraHarmonia(id, type, season, episode), vidoraAphrodite(id, type, season, episode),
+          vidoraArtemis(id, type, season, episode), vidoraSelene(id, type, season, episode),
+          vidoraSilvia(id, type, season, episode)
+        ]);
+        var results = all.filter(function (r) { return r && r.urls.length; });
+        // Drop short placeholder/error streams whenever a full-length one exists.
+        if (results.some(function (r) { return r.durationSec >= 180; })) {
+          results = results.filter(function (r) { return !(r.durationSec > 0 && r.durationSec <= 90); });
+        }
+        if (!results.length) return { success: false, providerId: 'vidora', error: 'No direct streams found for Vidora' };
+        results.sort(function (a, b) { return a.verified !== b.verified ? (a.verified ? -1 : 1) : a.priority - b.priority; });
+
+        var streamUrls = [], languages = [], seenLang = {}, subtitles = [], seenSub = {};
+        results.forEach(function (r) {
+          r.urls.forEach(function (u) { if (streamUrls.indexOf(u) === -1) streamUrls.push(u); });
+          r.languages.forEach(function (lang) {
+            var key = lang.toLowerCase();
+            if (seenLang[key]) return;
+            seenLang[key] = 1;
+            languages.push({ language: lang, url: r.urls[0], headers: { Referer: VIDORA_REFERER, Origin: VIDORA_ORIGIN }, type: 'hls' });
+          });
+          r.subtitles.forEach(function (s) { if (s.url && !seenSub[s.url]) { seenSub[s.url] = 1; subtitles.push(s); } });
+        });
+        var eng = languages.filter(function (l) { return l.language.toLowerCase() === 'english'; })[0];
+        log.info('Vidora: ' + streamUrls.length + ' stream(s) from [' + results.map(function (r) {
+          return r.server + (r.verified ? '' : '(unverified)');
+        }).join(', ') + '] languages: ' + languages.map(function (l) { return l.language; }).join(', '));
+        return {
+          success: true, providerId: 'vidora', title: type === 'tv' ? 'Episode ' + episode : undefined,
+          streamUrls: streamUrls, languages: languages,
+          selectedLanguage: (eng || languages[0] || { language: 'English' }).language, subtitles: subtitles
+        };
+      } catch (e) {
+        return { success: false, providerId: 'vidora', error: (e && e.message) || 'Failed to extract stream from Vidora' };
+      }
+    }
+
+    // ── Measured picture quality — port of desktop measureStreamQuality ──────────
+    /** What the server REALLY delivers: segment byte sizes over their durations, at the best
+     *  variant's resolution. null when it cannot be established ("no opinion"). */
+    async function measureQuality(url, extra) {
+      function hdrs(more) { return Object.assign({ 'User-Agent': CHROME_UA, Accept: '*/*' }, extra || {}, more || {}); }
+      async function sizeOf(u) {
+        try {
+          var r = await nativeFetch(u, { headers: hdrs({ Range: 'bytes=0-0' }), timeout: 4000, binary: true });
+          if (r.status >= 400) return null;
+          var m = /\/(\d+)\s*$/.exec(String(r.headers['content-range'] || ''));
+          if (m) return Number(m[1]);
+          if (r.status === 200 && r.headers['content-length']) return Number(r.headers['content-length']);
+          return null;
+        } catch (e) { return null; }
+      }
+      try {
+        var first = await nativeFetch(url, { headers: hdrs(), timeout: 5000 });
+        if (first.status >= 400) return null;
+        var text = first.text().replace(/^\s+/, '');
+        if (text.indexOf('#EXTM3U') !== 0) return null;
+        var width = 0, height = 0, fps = 24, mediaUrl = url;
+        if (/#EXT-X-STREAM-INF/.test(text)) {
+          var lines = text.split(/\r?\n/), best = -1;
+          for (var i = 0; i < lines.length; i++) {
+            if (lines[i].indexOf('#EXT-X-STREAM-INF') !== 0) continue;
+            var uri = lines.slice(i + 1).filter(function (l) { return l.trim() && l.charAt(0) !== '#'; })[0];
+            if (!uri) continue;
+            var res = /RESOLUTION=(\d+)x(\d+)/.exec(lines[i]);
+            var px = res ? Number(res[1]) * Number(res[2]) : 0;
+            if (px >= best) {
+              best = px;
+              if (res) { width = Number(res[1]); height = Number(res[2]); }
+              var f = /FRAME-RATE=([\d.]+)/.exec(lines[i]);
+              if (f) fps = Number(f[1]) || 24;
+              mediaUrl = new URL(uri.trim(), url).href;
+            }
+          }
+          var v = await nativeFetch(mediaUrl, { headers: hdrs(), timeout: 5000 });
+          if (v.status >= 400) return null;
+          text = v.text().replace(/^\s+/, '');
+        }
+        var ls = text.split(/\r?\n/), segs = [];
+        for (var j = 0; j < ls.length; j++) {
+          var d = /^#EXTINF:([\d.]+)/.exec(ls[j]), next = ls[j + 1];
+          if (d && next && next.trim() && next.charAt(0) !== '#') {
+            try { segs.push({ d: Number(d[1]), u: new URL(next.trim(), mediaUrl).href }); } catch (e) {}
+          }
+        }
+        if (!segs.length) return null;
+        var picks = [0.15, 0.5, 0.8].map(function (fr) { return segs[Math.min(segs.length - 1, Math.floor(segs.length * fr))]; });
+        var bytes = 0, secs = 0;
+        for (var k = 0; k < picks.length; k++) {
+          var n = await sizeOf(picks[k].u);
+          if (n == null) continue;
+          bytes += n; secs += picks[k].d;
+        }
+        if (bytes <= 0 || secs <= 0) return null;
+        var bitrate = (bytes * 8) / secs;
+        var bpp = width && height ? bitrate / (width * height * fps) : 0;
+        return { bitrate: bitrate, width: width, height: height, bpp: bpp, plausible: bpp === 0 ? true : bpp >= 0.04 };
+      } catch (e) { return null; }
+    }
+
     // ── Main extraction (port of handleStreamExtraction) ────────────────────────
     function handleStreamExtraction(params) {
       var providerId = params.providerId || 'vaplayer';
@@ -622,6 +1071,28 @@
         });
       }
 
+      // A4: Vidora (multi-language) direct API
+      if (providerId === 'vidora') {
+        strategies = strategies.then(function (prev) {
+          if (prev) return prev;
+          return extractVidora({ tmdbId: tmdbId, type: type, season: season, episode: episode }).then(function (res) {
+            if (!(res.success && res.streamUrls && res.streamUrls.length)) {
+              log.warn('Vidora direct returned no streams, sniffer next', res.error || ''); return null;
+            }
+            res.streamUrls.forEach(function (u) { regUrlHost(u, 'https://vidora.ac/'); });
+            (res.languages || []).forEach(function (it) {
+              if (it.url) regUrlHost(it.url, (it.headers && (it.headers.Referer || it.headers.referer)) || 'https://vidora.ac/');
+            });
+            return fetchSubtitlesForTitle({ tmdbId: tmdbId, imdbId: imdbId, type: type, season: season, episode: episode })
+              .catch(function () { return []; }).then(function (extra) {
+                return { success: true, providerId: 'vidora', title: res.title, streamUrls: res.streamUrls,
+                  languages: res.languages, selectedLanguage: res.selectedLanguage,
+                  subtitles: (res.subtitles || []).concat(extra) };
+              });
+          }).catch(function (err) { log.warn('Vidora direct failed:', err && err.message); return null; });
+        });
+      }
+
       // B: VidLink via enc-dec.app
       if (providerId === 'vidlink') {
         strategies = strategies.then(function (prev) {
@@ -638,12 +1109,16 @@
                 var urls = [];
                 if (stream && stream.playlist) urls.push(stream.playlist);
                 if (stream && stream.qualities) {
-                  // H.264 first: WebView/Chromium can't reliably software-decode HEVC.
-                  ['720', '480', '360'].forEach(function (q) {
+                  // Best first, skipping what the WebView cannot play: HEVC (no reliable software
+                  // decode) and renditions VidLink only serves through its own proxy.
+                  var ladder = ['1080', '720', '480', '360'];
+                  var extras = Object.keys(stream.qualities).filter(function (k) { return ladder.indexOf(k) === -1; })
+                    .sort(function (a, b) { return Number(a) - Number(b); });
+                  ladder.concat(extras).forEach(function (q) {
                     var qo = stream.qualities[q];
-                    if (qo && qo.url && qo.codecName !== 'hevc' && qo.codecName !== 'h265' && urls.indexOf(qo.url) === -1) urls.push(qo.url);
+                    if (qo && qo.url && qo.codecName !== 'hevc' && qo.codecName !== 'h265' && qo.requiresProxy !== true &&
+                        urls.indexOf(qo.url) === -1) urls.push(qo.url);
                   });
-                  if (urls.length === 0 && stream.qualities['1080'] && stream.qualities['1080'].url) urls.push(stream.qualities['1080'].url);
                 }
                 if (urls.length === 0) return null;
                 urls.forEach(function (u) { regUrlHost(u, 'https://vidlink.pro/'); });
@@ -686,7 +1161,8 @@
             viduki: ['https://viduki.net/2/tv/' + tmdbId + '/' + season + '/' + episode, 'https://viduki.net/2/movie/' + tmdbId],
             filmu: ['https://embed.filmu.in/tv/' + tmdbId + '/' + season + '/' + episode, 'https://embed.filmu.in/movie/' + tmdbId],
             vidlink: ['https://vidlink.pro/tv/' + tmdbId + '/' + season + '/' + episode, 'https://vidlink.pro/movie/' + tmdbId],
-            cinesrc: ['https://cinesrc.st/embed/tv/' + tmdbId + '/' + season + '/' + episode, 'https://cinesrc.st/embed/movie/' + tmdbId]
+            cinesrc: ['https://cinesrc.st/embed/tv/' + tmdbId + '/' + season + '/' + episode, 'https://cinesrc.st/embed/movie/' + tmdbId],
+            vidora: ['https://vidora.ac/tv/' + tmdbId + '/' + season + '/' + episode + '?autoplay=true', 'https://vidora.ac/movie/' + tmdbId + '?autoplay=true']
           };
           var pair = T[providerId] || ['https://vaplayer.ru/embed/tv/' + tmdbId + '/' + season + '/' + episode, 'https://vaplayer.ru/embed/movie/' + tmdbId];
           targetEmbed = type === 'tv' ? pair[0] : pair[1];
@@ -738,7 +1214,7 @@
           // substituting VaPlayer's streams under this server's name gave dead servers a green tick
           // and let VaPlayer win under many names. Manual single-server picks keep the fallback.
           if (!params.noFallback && !params.runId &&
-              ['vidrush', 'vidrock', 'videasy', 'vidlink', 'filmu'].indexOf(providerId) !== -1) {
+              ['vidrush', 'vidrock', 'videasy', 'vidlink', 'filmu', 'vidora'].indexOf(providerId) !== -1) {
               log.info('Provider', providerId, 'gave no direct streams, falling back to VaPlayer');
               return handleStreamExtraction(Object.assign({}, params, { providerId: 'vaplayer' }));
             }
@@ -864,7 +1340,10 @@
       });
     }
 
-    return { handleStreamExtraction: handleStreamExtraction, handleFetchSubtitle: handleFetchSubtitle, nativeFetch: nativeFetch };
+    return {
+      handleStreamExtraction: handleStreamExtraction, handleFetchSubtitle: handleFetchSubtitle, nativeFetch: nativeFetch,
+      fetchSubtitlesForTitle: fetchSubtitlesForTitle, measureQuality: measureQuality
+    };
   }
 
   // ── Expose the same API surface as electron/preload.ts ──────────────────────
@@ -963,12 +1442,42 @@
     });
   }
 
+  /** Measured picture quality of an extracted stream (desktop stream:quality). null = no opinion. */
+  function quality(res, timeoutMs) {
+    var url = res && ((res.streamUrls && res.streamUrls[0]) || (res.languages && res.languages[0] && res.languages[0].url));
+    if (!url) return Promise.resolve(null);
+    var extra = (res.languages && res.languages[0] && res.languages[0].headers) || {};
+    // The headers playback will use (Referer/Origin per host policy), so we measure what hls.js gets.
+    try { if (typeof FE.streamHeaders === 'function') extra = Object.assign(JSON.parse(FE.streamHeaders(url)) || {}, extra); } catch (e) {}
+    var ctx = makeCtx(null);
+    var timer;
+    var limit = new Promise(function (resolve) {
+      timer = setTimeout(function () {
+        ctx.cancelled = true;
+        Object.keys(ctx.cancel).forEach(function (k) { try { ctx.cancel[k](); } catch (e) {} });
+        resolve(null);
+      }, Math.max(1000, timeoutMs || 5000));
+    });
+    return Promise.race([createEngine(ctx).measureQuality(url, extra), limit])
+      .then(function (q) { clearTimeout(timer); return q || null; }, function () { clearTimeout(timer); return null; });
+  }
+
+  /** Subtitles for a title, independent of the server that produced the stream (desktop stream:subtitles). */
+  function subtitles(p) {
+    p = p || {};
+    return shared.fetchSubtitlesForTitle({
+      tmdbId: p.tmdbId, imdbId: p.imdbId, type: p.type, season: p.season, episode: p.episode
+    }).catch(function () { return []; });
+  }
+
   var api = window.electronAPI = window.electronAPI || {};
   api.stream = {
     extractStream: extractStream,
     fetchSubtitle: shared.handleFetchSubtitle,
     cancelRun: cancelRun,
-    probe: probe
+    probe: probe,
+    quality: quality,
+    subtitles: subtitles
   };
   api.vaplayer = {
     extractStream: function (p) { return extractStream(Object.assign({}, p, { providerId: 'vaplayer' })); },

@@ -197,6 +197,11 @@ class ExtractBridge(
     @JavascriptInterface
     fun registerStreamHost(host: String, referer: String) = StreamProxy.register(host, referer)
 
+    /** UA + Referer/Origin the playback proxy would send for [url], as a JSON object. */
+    @JavascriptInterface
+    fun streamHeaders(url: String): String =
+        org.json.JSONObject(StreamProxy.probeHeaders(url) as Map<*, *>).toString()
+
     @JavascriptInterface
     fun setTouReferer(url: String) {
         StreamProxy.lastTouStreamReferer = url
