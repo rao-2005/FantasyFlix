@@ -41,7 +41,7 @@ import app.fantasyflix.tv.bridge.UpdateManager
  * the stream extractors ported from the Electron main process) and so embedded
  * players (YouTube) don't reject a file:// origin.
  */
-class MainActivity : AppCompatActivity() {
+class MainActivity : AppCompatActivity(), FlixNativeBridge.PermissionHost {
 
     private lateinit var webView: WebView
     private lateinit var assetLoader: WebViewAssetLoader
@@ -54,6 +54,7 @@ class MainActivity : AppCompatActivity() {
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private var pendingPermissionRequest: PermissionRequest? = null
+    private var pendingRuntimePermission: (() -> Unit)? = null
 
     // Assistant voice search that arrived before the web app finished loading
     // (cold start via "search X on FantasyFlix") — delivered from onPageFinished.
@@ -280,11 +281,27 @@ class MainActivity : AppCompatActivity() {
                     "window.__flixHandleBack && window.__flixHandleBack()"
                 ) { consumed ->
                     if (consumed != "true") {
-                        if (webView.canGoBack()) webView.goBack() else finish()
+                        if (webView.canGoBack()) webView.goBack() else exitApp()
                     }
                 }
             }
         })
+    }
+
+    /**
+     * Leave the app. A TV hosting a watch party first removes its room code (the page leaves the
+     * room), as desktop does on window close; capped at 4 s so a dead connection never traps the
+     * user. Home / task-switch are not exits and leave the party running, like minimising.
+     */
+    private fun exitApp() {
+        if (nativeBridge.hostingParty) nativeBridge.leaveHostedParty(4000) { finish() } else finish()
+    }
+
+    override fun requestRuntimePermission(permission: String, after: () -> Unit) {
+        if (hasPermission(permission)) { after(); return }
+        pendingRuntimePermission?.invoke()
+        pendingRuntimePermission = after
+        ActivityCompat.requestPermissions(this, arrayOf(permission), REQ_RUNTIME_PERM)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -388,6 +405,11 @@ class MainActivity : AppCompatActivity() {
         requestCode: Int, permissions: Array<out String>, grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_RUNTIME_PERM) {
+            val cb = pendingRuntimePermission
+            pendingRuntimePermission = null
+            cb?.invoke()
+        }
         if (requestCode == REQ_MEDIA_PERMS) {
             val req = pendingPermissionRequest
             pendingPermissionRequest = null
@@ -415,5 +437,6 @@ class MainActivity : AppCompatActivity() {
         const val APP_ASSET_DOMAIN = "appassets.androidplatform.net"
         const val APP_ENTRY_URL = "https://$APP_ASSET_DOMAIN/assets/www/index.html"
         private const val REQ_MEDIA_PERMS = 7001
+        private const val REQ_RUNTIME_PERM = 7002
     }
 }

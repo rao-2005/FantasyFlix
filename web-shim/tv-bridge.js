@@ -155,10 +155,62 @@
     }
   };
 
+  // ── Device identity (DeviceGuard: one registration per TV box) ─────────────
+  var deviceAPI = {
+    machineId: function () {
+      try {
+        var id = hasNative && typeof window.FlixNative.machineId === 'function' ? window.FlixNative.machineId() : '';
+        return Promise.resolve(id || null);
+      } catch (e) { return Promise.resolve(null); }
+    },
+    linuxInfo: function () { return Promise.resolve({ model: '', osVersion: '' }); }
+  };
+
+  // ── Permissions (Settings › Permissions panel) ──────────────────────────────
+  var hasPerms = hasNative && typeof window.FlixNative.permissionsStatus === 'function';
+  function permStatus() { return parse(window.FlixNative.permissionsStatus()); }
+  var permissionsAPI = hasPerms ? {
+    status: function () { return Promise.resolve(permStatus()); },
+    request: function (kind) {
+      return new Promise(function (resolve) {
+        var off = on('permissions:result', function (r) {
+          if (r && r.kind !== kind) return;
+          off(); clearTimeout(t);
+          resolve({ ok: !!r && r.state === 'granted', state: r && r.state });
+        });
+        // A prompt the user never answers must not hang the panel forever.
+        var t = setTimeout(function () { off(); resolve({ ok: false }); }, 120000);
+        window.FlixNative.permissionsRequest(String(kind));
+      });
+    },
+    // Android has no in-app revoke: send the user to the app's system Settings page.
+    revoke: function () {
+      window.FlixNative.permissionsOpenSettings();
+      return Promise.resolve({ ok: false, reason: 'Android TV turns this off in its own Settings, now open: Permissions.' });
+    },
+    openSettings: function () { window.FlixNative.permissionsOpenSettings(); return Promise.resolve({ ok: true }); }
+  } : undefined;
+
+  // ── Watch party: leave the hosted room before the app exits ─────────────────
+  var hasParty = hasNative && typeof window.FlixNative.watchPartySetHosting === 'function';
+  var watchPartyAPI = hasParty ? {
+    setHosting: function (hosting) { try { window.FlixNative.watchPartySetHosting(!!hosting); } catch (e) {} },
+    onLeaveRequest: function (leave) {
+      return on('watchparty:leave', function () {
+        Promise.resolve().then(leave).catch(function () {}).then(function () {
+          try { window.FlixNative.watchPartyLeft(); } catch (e) {}
+        });
+      });
+    }
+  } : undefined;
+
   // ── Assemble window.electronAPI (no `stream` key → web fallback is used) ────
   window.electronAPI = Object.assign({}, window.electronAPI, {
     updates: updatesAPI,
     download: downloadAPI,
+    device: deviceAPI,
+    permissions: permissionsAPI,
+    watchParty: watchPartyAPI,
     platform: 'android-tv',
     isTV: true
   });
