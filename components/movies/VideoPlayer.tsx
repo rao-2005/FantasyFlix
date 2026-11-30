@@ -47,6 +47,7 @@ import {
   SubtitleTrack,
 } from '../../api/streamExtraction';
 import { runServerRace, RACEABLE_SERVERS, type ServerStatus } from '../../api/serverRace';
+import { extractVidoraStream } from '../../api/vidoraExtraction';
 import { fetchSegments, type Segments } from '../../api/segmentsApi';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
@@ -321,6 +322,7 @@ const DIRECT_EXTRACTORS: Record<string, (p: DirectExtractParams) => Promise<Extr
   filmu: extractFilmuStream,
   vidrock: extractVidRockStream,
   vidlink: extractVidLinkStream,
+  vidora: extractVidoraStream,
 };
 if (typeof WebAssembly !== 'undefined') {
   DIRECT_EXTRACTORS.viduki = extractVidukiStream;
@@ -1001,9 +1003,7 @@ export function VideoPlayer({
   }, [finishSniffer]);
 
   useEffect(() => {
-    // Vidora plays in its own embedded player (server and audio language are
-    // picked inside it), so no direct extraction or sniffing is attempted.
-    if (!selectedProvider || fallbackToWebPlayer || selectedProvider.id === 'vidora') {
+    if (!selectedProvider || fallbackToWebPlayer) {
       setExtractedStreamData(null);
       setIsExtracting(false);
       setIsSniffing(false);
@@ -1149,6 +1149,33 @@ export function VideoPlayer({
             setIsExtracting(false);
             setExtractError(err.message || 'Stream extraction failed');
           }
+        });
+      return () => { isCancelled = true; };
+    }
+
+    // Strategy 1.7: Vidora Direct API (four parallel backends, multi-language)
+    if (providerId === 'vidora') {
+      extractVidoraStream({ tmdbId, type: mediaType, season, episode, imdbId })
+        .then(res => {
+          if (isCancelled) return;
+          if (res.success && res.streamUrls && res.streamUrls.length > 0) {
+            setIsExtracting(false);
+            setExtractedStreamData(res);
+          } else if (embedUrl) {
+            // Vidora's own embedded player remains the fallback: it can still play titles whose
+            // direct backends are blocked, which is how this provider behaved before extraction.
+            setIsExtracting(false);
+            setFallbackToWebPlayer(true);
+          } else {
+            setIsExtracting(false);
+            setExtractError(res.error || 'Could not extract direct stream from Vidora');
+          }
+        })
+        .catch(err => {
+          if (isCancelled) return;
+          setIsExtracting(false);
+          if (embedUrl) setFallbackToWebPlayer(true);
+          else setExtractError(err.message || 'Stream extraction failed');
         });
       return () => { isCancelled = true; };
     }

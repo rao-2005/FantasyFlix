@@ -30,12 +30,13 @@ export type ServerStatus = 'queued' | 'trying' | 'ok' | 'failed';
  * The servers the race may use, in priority order.
  *
  * An explicit allowlist, not `providers.filter(p => p.enabled)` minus exclusions: these are the
- * five providers with a direct REST extraction path. A provider added to `providers.json` later
- * cannot silently join the race, and the sniffer-only servers (cinesrc, vidplus, toustream,
- * videasy, vidrush) plus the embed-only one (vidora, which plays inside its own player and is
- * never extracted) cannot leak in by construction.
+ * providers with a direct REST extraction path. A provider added to `providers.json` later cannot
+ * silently join the race, and the sniffer-only servers (cinesrc, vidplus, toustream, videasy,
+ * vidrush) cannot leak in by construction.
  */
-export const RACEABLE_SERVERS = ['vaplayer', 'viduki', 'filmu', 'vidrock', 'vidlink'] as const;
+export const RACEABLE_SERVERS = [
+  'vaplayer', 'viduki', 'filmu', 'vidrock', 'vidlink', 'vidora',
+] as const;
 
 /** Max servers extracted at once. All five direct-API servers are plain fetches. */
 const PARALLEL_SERVER_LIMIT = 6;
