@@ -46,6 +46,7 @@ import {
   ExtractedStreamData,
   SubtitleTrack,
 } from '../../api/streamExtraction';
+import { runServerRace, RACEABLE_SERVERS, type ServerStatus } from '../../api/serverRace';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 export const PLAYER_HEIGHT = Math.round(SCREEN_WIDTH * (9 / 16));
@@ -294,6 +295,34 @@ interface Season {
   season_number: number;
   episode_count: number;
   name: string;
+}
+
+interface DirectExtractParams {
+  tmdbId: number;
+  type: 'movie' | 'tv';
+  season?: number;
+  episode?: number;
+  imdbId?: string;
+}
+
+/**
+ * The servers with a direct REST extraction path, by id. These are plain `fetch` calls with no
+ * WebView, which is what makes the parallel race in `api/serverRace.ts` possible: they can all run
+ * at once. Everything else (cinesrc, vidplus, toustream, videasy, vidrush) needs the sniffer
+ * WebView, of which there is one, and so stays on the sequential path.
+ *
+ * Viduki is absent on purpose: it needs WebAssembly, and on a Hermes build without it the
+ * extraction has to go through a WebView bridge, which cannot be raced. It is added below only
+ * when `WebAssembly` is actually available.
+ */
+const DIRECT_EXTRACTORS: Record<string, (p: DirectExtractParams) => Promise<ExtractedStreamData>> = {
+  vaplayer: extractVaPlayerStream,
+  filmu: extractFilmuStream,
+  vidrock: extractVidRockStream,
+  vidlink: extractVidLinkStream,
+};
+if (typeof WebAssembly !== 'undefined') {
+  DIRECT_EXTRACTORS.viduki = extractVidukiStream;
 }
 
 interface VideoPlayerProps {
@@ -715,6 +744,79 @@ export function VideoPlayer({
   const [extractError, setExtractError] = useState<string | null>(null);
   const [fallbackToWebPlayer, setFallbackToWebPlayer] = useState(false);
 
+  // ─── Parallel server search ───────────────────────────────────────────────
+  // Extract every direct-API server at once and probe each result, then play the highest-priority
+  // one that is really reachable. See `api/serverRace.ts` for why and for the grace rules.
+  //
+  // The winner's result is cached so the extraction effect below plays it without extracting
+  // again, and the losers' results are cached too, so switching server by hand is instant.
+  const raceCacheRef = useRef<Map<string, ExtractedStreamData>>(new Map());
+  const raceKeyRef = useRef<string | null>(null);
+  const raceIdRef = useRef(0);
+  const [raceStatuses, setRaceStatuses] = useState<Record<string, ServerStatus>>({});
+  const [raceProgress, setRaceProgress] = useState<{ done: number; total: number } | null>(null);
+  const [raceExhausted, setRaceExhausted] = useState(false);
+
+  // A watch-party guest must play whatever the host picked, so it never races.
+  const isWPGuest = isWPActive && !wpStore.isHost;
+  const raceKey = `${tmdbId}:${mediaType}:${season}:${episode}`;
+
+  useEffect(() => {
+    if (providers.length === 0 || fallbackToWebPlayer || isWPGuest) return;
+    if (raceKeyRef.current === raceKey) return;       // already raced this title/episode
+
+    raceKeyRef.current = raceKey;
+    raceCacheRef.current.clear();
+    setRaceExhausted(false);
+
+    const eligible = providers
+      .filter(p => p.enabled && RACEABLE_SERVERS.includes(p.id as any) && DIRECT_EXTRACTORS[p.id])
+      .map(p => ({ id: p.id, name: p.name }));
+    if (eligible.length === 0) { setRaceStatuses({}); setRaceProgress(null); return; }
+
+    const runId = ++raceIdRef.current;
+    const stale = () => raceIdRef.current !== runId;
+
+    // The server this title played on last time leads the race and gets a head start; the viewer
+    // having picked one by hand counts as an explicit choice and earns the longer grace.
+    const historyItem = getHistoryItem(tmdbId);
+    const remembered = historyItem?.selectedProvider
+      ? providers.find(p => p.name === historyItem.selectedProvider)
+      : undefined;
+    const preferred = eligible.find(s => s.id === remembered?.id) ? remembered!.id : undefined;
+
+    runServerRace({
+      servers: eligible,
+      preferredId: preferred,
+      stickyResume: !!preferred,
+      preferredIsExplicit: !!preferred,
+      isStale: stale,
+      onStatus: setRaceStatuses,
+      onProgress: (done, total) => setRaceProgress({ done, total }),
+      extract: (server) =>
+        DIRECT_EXTRACTORS[server.id]({
+          tmdbId, type: mediaType, season, episode, imdbId,
+        }),
+    }).then(outcome => {
+      if (stale()) return;
+      setRaceProgress(null);
+      raceCacheRef.current = outcome.cache;
+      if (!outcome.providerId) {
+        // No direct server has it. The sequential sniffer path is still untried, so this is not
+        // the end of the road — it just means the race cannot help with this title.
+        setRaceExhausted(true);
+        return;
+      }
+      if (outcome.providerId !== selectedId) selectProvider(outcome.providerId);
+    });
+
+    return () => { raceIdRef.current++; };
+    // `selectedId` is deliberately not a dependency: the race sets it, and re-running on its own
+    // result would restart the search every time it wins.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [raceKey, providers, fallbackToWebPlayer, isWPGuest, tmdbId, mediaType, season, episode, imdbId]);
+
+
   // Hidden background sniffer state for iframe-based providers (TouStream, CineSrc, VidSync, etc.)
   const [isSniffing, setIsSniffing] = useState(false);
   const [sniffingUrl, setSniffingUrl] = useState<string | null>(null);
@@ -884,6 +986,18 @@ export function VideoPlayer({
       setExtractedStreamData(null);
       setIsExtracting(false);
       setIsSniffing(false);
+      return;
+    }
+
+    // The parallel race may already have a probed, playable result for this server — either
+    // because it won, or because it was a loser the viewer has now selected by hand. Playing it
+    // straight from the cache avoids a second extraction of something already proven to work.
+    const cached = raceCacheRef.current.get(selectedProvider.id);
+    if (cached) {
+      setIsExtracting(false);
+      setIsSniffing(false);
+      setExtractError(null);
+      setExtractedStreamData(cached);
       return;
     }
 

@@ -17,6 +17,9 @@
   "exclude": [
     "Flix_PWA",
     "Flix_Win",
+    "Flix_AndTV",
+    "FantasyFlix-desktop",
+    "fantasyflix-web",
     "dist",
     "node_modules"
   ]

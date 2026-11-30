@@ -7,6 +7,7 @@
  */
 
 import { debugLog } from './debugLog';
+import { recordUsage, noteResponse } from './usageMeter';
 
 const PROJECT_ID = 'audio-midas';
 const API_KEY = 'AIzaSyBKv9a70P9TAaK2TVuPdNL2elHx-lwP6Uk';
@@ -20,6 +21,8 @@ function toFirestoreValue(val: any): any {
   if (val === null || val === undefined) return { nullValue: null };
   if (typeof val === 'string') return { stringValue: val };
   if (typeof val === 'number') {
+    // NaN / Infinity serialise to JSON null and make Firestore reject the whole write
+    if (!Number.isFinite(val)) return { nullValue: null };
     return Number.isInteger(val) ? { integerValue: String(val) } : { doubleValue: val };
   }
   if (typeof val === 'boolean') return { booleanValue: val };
@@ -79,6 +82,9 @@ interface DocResult {
   networkError?: boolean;
 }
 
+/** Last failed write's reason — surfaced in the UI when a watch party can't be created. */
+export let lastWriteError = '';
+
 /**
  * GET a single document by collection/docId.
  */
@@ -92,6 +98,8 @@ export async function getDocument(collection: string, docId: string): Promise<Do
 
     const res = await fetch(url, { signal: controller.signal });
     clearTimeout(timeout);
+    noteResponse(res);
+    if (res.ok || res.status === 404) recordUsage({ reads: 1 });
 
     const elapsed = Date.now() - t0;
 
@@ -141,13 +149,22 @@ export async function setDocument(
       signal: controller.signal,
     });
     clearTimeout(timeout);
+    noteResponse(res);
+    if (res.ok) recordUsage({ writes: 1 });
 
     const elapsed = Date.now() - t0;
     debugLog(`REST: SET ${collection}/${docId} ${res.ok ? 'OK' : 'FAIL'} ${res.status} ${elapsed}ms`);
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      lastWriteError = `HTTP ${res.status} ${body.slice(0, 160)}`;
+      console.error(`[Firestore] SET ${collection}/${docId} failed:`, lastWriteError);
+    }
     return res.ok;
   } catch (err: any) {
     const elapsed = Date.now() - t0;
     debugLog(`REST: SET ${collection}/${docId} ERR ${elapsed}ms ${err?.message?.slice(0, 40)}`);
+    lastWriteError = String(err?.message || err);
+    console.error(`[Firestore] SET ${collection}/${docId} error:`, lastWriteError);
     return false;
   }
 }
@@ -175,6 +192,8 @@ export async function mergeDocument(
       signal: controller.signal,
     });
     clearTimeout(timeout);
+    noteResponse(res);
+    if (res.ok) recordUsage({ writes: 1 });
 
     const elapsed = Date.now() - t0;
     debugLog(`REST: MERGE ${collection}/${docId} ${res.ok ? 'OK' : 'FAIL'} ${res.status} ${elapsed}ms`);
@@ -199,6 +218,8 @@ export async function deleteDocument(collection: string, docId: string): Promise
 
     const res = await fetch(url, { method: 'DELETE', signal: controller.signal });
     clearTimeout(timeout);
+    noteResponse(res);
+    if (res.ok) recordUsage({ deletes: 1 });
 
     const elapsed = Date.now() - t0;
     debugLog(`REST: DEL ${collection}/${docId} ${res.ok ? 'OK' : 'FAIL'} ${elapsed}ms`);
@@ -259,6 +280,7 @@ export async function queryDocuments(
       signal: controller.signal,
     });
     clearTimeout(timeout);
+    noteResponse(res);
 
     const elapsed = Date.now() - t0;
 
@@ -282,11 +304,177 @@ export async function queryDocuments(
       }
     }
 
+    recordUsage({ reads: Math.max(1, docs.length) });
     debugLog(`REST: QUERY ${collectionId} OK ${docs.length} docs ${elapsed}ms`);
     return docs;
   } catch (err: any) {
     const elapsed = Date.now() - t0;
     debugLog(`REST: QUERY ${collectionId} ERR ${elapsed}ms ${err?.message?.slice(0, 40)}`);
     return [];
+  }
+}
+
+// ─── Batched / atomic operations ─────────────────────────────────────────────
+// Ported from the `desktop` branch (src/utils/firestoreRest.ts). `AbortSignal.timeout` is not
+// dependable on Hermes, so every request here uses the same AbortController + setTimeout pattern
+// as the operations above.
+
+/** One request's abort plumbing, as a pair to pass to fetch and then clear. */
+function withTimeout(): { signal: AbortSignal; done: () => void } {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  return { signal: controller.signal, done: () => clearTimeout(timer) };
+}
+
+export interface DocumentWrite {
+  collection: string;
+  docId: string;
+  data: Record<string, any>;
+  /** Precondition: true = the document must already exist, false = it must not. */
+  exists: boolean;
+  /** Update only the fields in `data`, keeping the rest. */
+  merge?: boolean;
+}
+
+/**
+ * Write several documents atomically: all of them, or (precondition or rules refusing one) none.
+ */
+export async function commitDocuments(writes: DocumentWrite[]): Promise<boolean> {
+  const url = `${BASE}:commit?key=${API_KEY}`;
+  const label = writes.map(w => `${w.collection}/${w.docId}`).join(', ');
+  const { signal, done } = withTimeout();
+
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        writes: writes.map(w => ({
+          update: {
+            name: `projects/${PROJECT_ID}/databases/(default)/documents/${w.collection}/${w.docId}`,
+            fields: toFirestoreFields(w.data),
+          },
+          ...(w.merge ? { updateMask: { fieldPaths: Object.keys(w.data) } } : {}),
+          currentDocument: { exists: w.exists },
+        })),
+      }),
+      signal,
+    });
+    done();
+    noteResponse(res);
+    if (res.ok) recordUsage({ writes: writes.length });
+
+    debugLog(`REST: COMMIT ${label} ${res.ok ? 'OK' : 'FAIL'} ${res.status}`);
+    if (!res.ok) lastWriteError = `HTTP ${res.status}`;
+    return res.ok;
+  } catch (err: any) {
+    done();
+    debugLog(`REST: COMMIT ${label} ERR ${err?.message?.slice(0, 40)}`);
+    lastWriteError = String(err?.message || err);
+    return false;
+  }
+}
+
+/**
+ * Add to number fields of one document, creating it if needed, in a single write. Returns the new
+ * totals, or null if it could not be done. Not metered: the caller counts it.
+ */
+export async function addToCounters(
+  collectionId: string,
+  docId: string,
+  amounts: object
+): Promise<Record<string, number> | null> {
+  const names = Object.keys(amounts);
+  const { signal, done } = withTimeout();
+  try {
+    const res = await fetch(`${BASE}:commit?key=${API_KEY}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        writes: [{
+          transform: {
+            document: `projects/${PROJECT_ID}/databases/(default)/documents/${collectionId}/${docId}`,
+            fieldTransforms: names.map(fieldPath => ({
+              fieldPath,
+              increment: toFirestoreValue((amounts as any)[fieldPath]),
+            })),
+          },
+        }],
+      }),
+      signal,
+    });
+    done();
+    noteResponse(res);
+    if (!res.ok) return null;
+    const results: any[] = (await res.json()).writeResults?.[0]?.transformResults ?? [];
+    if (results.length !== names.length) return null;
+    return Object.fromEntries(names.map((name, i) => [name, Number(fromFirestoreValue(results[i]))]));
+  } catch (err: any) {
+    done();
+    debugLog(`REST: COUNT ${collectionId}/${docId} ERR ${err?.message?.slice(0, 40)}`);
+    return null;
+  }
+}
+
+/**
+ * Delete documents nobody has written to for `maxAgeMs`. `timeField` holds the writer's clock in
+ * milliseconds and only narrows the search; the server's own timestamps decide, so a device with
+ * a wrong clock cannot remove something still in use. Returns how many were deleted.
+ */
+export async function deleteIdleDocuments(
+  collectionId: string,
+  timeField: string,
+  maxAgeMs: number
+): Promise<number> {
+  // The extra hour keeps a slightly fast clock inside what firestore.rules lets a query list.
+  const cutoff = Date.now() - maxAgeMs - 60 * 60 * 1000;
+  const { signal, done } = withTimeout();
+  try {
+    const res = await fetch(`${BASE}:runQuery?key=${API_KEY}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: timeField },
+              op: 'LESS_THAN',
+              value: toFirestoreValue(cutoff),
+            },
+          },
+          limit: 100,
+        },
+      }),
+      signal,
+    });
+    done();
+    noteResponse(res);
+    if (!res.ok) return 0;
+
+    let deleted = 0;
+    const found = (await res.json()) as any[];
+    recordUsage({ reads: Math.max(1, found.filter(i => i.document).length) });
+    for (const item of found) {
+      if (!item.document) continue;
+      const { name, updateTime } = item.document;
+      if (!(Date.parse(item.readTime) - Date.parse(updateTime) > maxAgeMs)) continue;
+      // The precondition cancels the delete if the document was written to since it was read.
+      const del = withTimeout();
+      const gone = await fetch(`${BASE}:commit?key=${API_KEY}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ writes: [{ delete: name, currentDocument: { updateTime } }] }),
+        signal: del.signal,
+      });
+      del.done();
+      if (gone.ok) { deleted++; recordUsage({ deletes: 1 }); }
+    }
+    debugLog(`REST: CLEANUP ${collectionId} deleted ${deleted}`);
+    return deleted;
+  } catch (err: any) {
+    done();
+    debugLog(`REST: CLEANUP ${collectionId} ERR ${err?.message?.slice(0, 40)}`);
+    return 0;
   }
 }

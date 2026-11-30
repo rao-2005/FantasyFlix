@@ -27,6 +27,7 @@ import { ContinuityBanner } from '../components/ui/ContinuityBanner';
 import { TmdbOutageGate } from '../components/ui/TmdbOutageGate';
 import { useTmdbStatusStore } from '../store/tmdbStatusStore';
 import StreamSnifferRoot from '../components/StreamSnifferRoot';
+import { hydrateUsageBudget } from '../utils/usageBudget';
 
 // Keep the splash screen visible while we fetch resources
 SplashScreen.preventAutoHideAsync();
@@ -47,6 +48,13 @@ export default function RootLayout() {
       SplashScreen.hideAsync().catch(() => { });
     }
   }, [fontsLoaded]);
+
+  // Load the shared daily database budget before anything can report to it, so the operation
+  // counts left over from the previous run are added back rather than lost, and a device that
+  // already hit today's limit knows it without waiting for a round trip.
+  useEffect(() => {
+    hydrateUsageBudget().catch(() => { });
+  }, []);
 
   // On macOS and web, don't block render on fonts, just fallback to system fonts if needed
   if (!fontsLoaded && Platform.OS !== 'macos' && Platform.OS !== 'web') {
