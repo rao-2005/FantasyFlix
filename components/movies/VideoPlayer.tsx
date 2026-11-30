@@ -47,6 +47,7 @@ import {
   SubtitleTrack,
 } from '../../api/streamExtraction';
 import { runServerRace, RACEABLE_SERVERS, type ServerStatus } from '../../api/serverRace';
+import { fetchSegments, type Segments } from '../../api/segmentsApi';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 export const PLAYER_HEIGHT = Math.round(SCREEN_WIDTH * (9 / 16));
@@ -556,6 +557,26 @@ export function VideoPlayer({
     }
     hasRestoredProvider.current = true;
   }, [providers, tmdbId, getHistoryItem, selectProvider, resumeProvider, resumeProviderIndex]);
+
+  // ─── Skip intro / credits timestamps ──────────────────────────────────────
+  // TheIntroDB, looked up per title (and per episode for TV). Misses come back as an empty list,
+  // which simply means no skip button, so a failure here never blocks playback.
+  const [segments, setSegments] = useState<Segments>([]);
+  useEffect(() => {
+    let cancelled = false;
+    setSegments([]);
+    const lookupId = imdbId || tmdbId;
+    if (!lookupId) return;
+    fetchSegments({
+      id: lookupId,
+      mediaType,
+      season: mediaType === 'tv' ? season : undefined,
+      episode: mediaType === 'tv' ? episode : undefined,
+    })
+      .then(segs => { if (!cancelled) setSegments(segs); })
+      .catch(() => { /* no data for this title: no skip button */ });
+    return () => { cancelled = true; };
+  }, [tmdbId, imdbId, mediaType, season, episode]);
 
   // Fetch TV season data
   useEffect(() => {
@@ -1486,6 +1507,7 @@ export function VideoPlayer({
         {isCustomPlayerActive && extractedStreamData?.streamUrls ? (
           <CustomPhonePlayer
             streamUrls={extractedStreamData.streamUrls}
+            segments={segments}
             languages={extractedStreamData.languages}
             selectedLanguage={extractedStreamData.selectedLanguage}
             onLanguageChange={(lang) => {

@@ -22,6 +22,8 @@ import { Image } from 'expo-image';
 import { SubtitleCue, SubtitleTrack, parseSubtitles, fetchSubtitleContent, resolvePlayerBaseUrl } from '../../api/streamExtraction';
 import { HLS_JS_SOURCE } from '../../constants/hlsScript';
 import { PlayerSettingsPopup, SubtitlesPopup } from './PlayerSettingsPopup';
+import type { Segment, Segments } from '../../api/segmentsApi';
+import { usePlayerPreferencesStore } from '../../store/playerPreferencesStore';
 
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
 export const DEFAULT_PLAYER_HEIGHT = Math.round(SCREEN_WIDTH * (9 / 16));
@@ -73,6 +75,11 @@ export interface CustomPhonePlayerProps {
   languages?: Array<{ language: string; url: string; headers?: Record<string, string> }>;
   selectedLanguage?: string;
   onLanguageChange?: (language: string) => void;
+  /**
+   * Intro / recap / credits / preview timestamps for this title, from `api/segmentsApi.ts`.
+   * Empty or absent simply means no skip button, which is the common case.
+   */
+  segments?: Segments;
 }
 
 const PLAYER_HTML = `
@@ -398,10 +405,18 @@ export function CustomPhonePlayer({
   languages,
   selectedLanguage,
   onLanguageChange,
+  segments,
 }: CustomPhonePlayerProps) {
   const insets = useSafeAreaInsets();
   const webViewRef = useRef<WebView>(null);
   const isWebViewReadyRef = useRef(false);
+
+  // ─── Skip intro / recap / credits ─────────────────────────────────────────
+  // Desktop shows a skip button driven by TheIntroDB timestamps; this is the same feature with a
+  // touch-sized target. 'off' hides it, 'button' offers it, 'auto' skips without being asked.
+  const skipMode = usePlayerPreferencesStore(st => st.skipMode);
+  const autoSkippedRef = useRef<Set<string>>(new Set());
+  const segList: Segments = skipMode === 'off' ? [] : (segments || []);
 
   // Multi-Language & Audio Track state
   const [hlsAudioTracks, setHlsAudioTracks] = useState<Array<{ id: number; name: string; lang?: string }>>([]);
@@ -503,6 +518,44 @@ export function CustomPhonePlayer({
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  // Which segment the playhead is inside, if any. A credits segment that runs to the end has
+  // `end: null`, so it is clamped to the duration rather than treated as zero-length.
+  const segEnd = useCallback(
+    (g: Segment) => (g.end == null ? duration : Math.min(g.end, duration || g.end)),
+    [duration]
+  );
+  const activeSeg: Segment | undefined =
+    duration > 0
+      ? segList.find(g => currentTime >= g.start && currentTime < segEnd(g) - 0.5)
+      : undefined;
+
+  const doSkip = useCallback((g: Segment) => {
+    const target = g.end == null ? duration : Math.min(g.end, duration || g.end);
+    if (!Number.isFinite(target) || target <= 0) return;
+    webViewRef.current?.injectJavaScript(`window.__player?.seek(${target}); true;`);
+    setCurrentTime(target);
+    onSeek?.(target);
+  }, [duration, onSeek]);
+
+  // Reset the "already skipped" set when the title changes, so the same intro is not re-skipped
+  // after a seek backwards but a new episode's is.
+  useEffect(() => { autoSkippedRef.current = new Set(); }, [segments]);
+
+  useEffect(() => {
+    if (skipMode !== 'auto' || !activeSeg || currentTime < activeSeg.start) return;
+    const key = `${activeSeg.kind}:${activeSeg.start}`;
+    if (autoSkippedRef.current.has(key)) return;
+    autoSkippedRef.current.add(key);
+    doSkip(activeSeg);
+  }, [skipMode, activeSeg, currentTime, doSkip]);
+
+  const SEG_LABEL: Record<Segment['kind'], string> = {
+    intro: 'Skip Intro',
+    recap: 'Skip Recap',
+    credits: 'Skip Credits',
+    preview: 'Skip Preview',
+  };
+
   // UI Visibility & Gestures
   const [showControls, setShowControls] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(initialFullscreen);
@@ -530,7 +583,8 @@ export function CustomPhonePlayer({
   // Drawers / Bottom Sheets
   const [showSubtitlesSheet, setShowSubtitlesSheet] = useState(false);
   const [showSettingsSheet, setShowSettingsSheet] = useState(false);
-  const [activeSettingsTab, setActiveSettingsTab] = useState<'speed' | 'quality' | 'mirror' | 'language'>('language');
+  const [activeSettingsTab, setActiveSettingsTab] =
+    useState<'speed' | 'quality' | 'mirror' | 'language' | 'more'>('language');
 
   const handleSelectLanguage = useCallback((langItem: AvailableLanguageItem | string) => {
     const label = typeof langItem === 'string' ? langItem : langItem.label;
@@ -1056,6 +1110,32 @@ export function CustomPhonePlayer({
         </View>
       )}
 
+      {/* Skip Intro / Recap / Credits — phone-sized target, and deliberately shown even while the
+          controls are hidden: it is only on screen for a few seconds, and making the viewer tap
+          once to reveal the controls first would waste most of that window. */}
+      {activeSeg && skipMode === 'button' && (
+        <View
+          style={[
+            styles.skipSegWrap,
+            {
+              bottom: showControls ? (isFullscreen ? 104 : 86) : (isFullscreen ? 36 : 26),
+              right: isFullscreen ? 24 : 14,
+            },
+          ]}
+          pointerEvents="box-none"
+        >
+          <TouchableOpacity
+            style={styles.skipSegBtn}
+            onPress={() => doSkip(activeSeg)}
+            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+            activeOpacity={0.85}
+          >
+            <Text style={styles.skipSegText}>{SEG_LABEL[activeSeg.kind]}</Text>
+            <Ionicons name="play-skip-forward" size={15} color="#FFF" />
+          </TouchableOpacity>
+        </View>
+      )}
+
       {/* Active Subtitle Overlay */}
       {activeSubtitleText && (
         <View
@@ -1229,6 +1309,22 @@ export function CustomPhonePlayer({
                 <View style={styles.sliderTrack} pointerEvents="none">
                   {/* Buffer progress */}
                   <View style={[styles.sliderBuffered, { width: `${Math.min(100, bufferedProgress)}%` }]} />
+                  {/* Intro / recap / credits markers, so the scrubber shows WHERE they are and
+                      the viewer can aim past them instead of hunting. */}
+                  {duration > 0 && segList.map((g, i) => {
+                    const left = (g.start / duration) * 100;
+                    const width = ((segEnd(g) - g.start) / duration) * 100;
+                    if (!Number.isFinite(left) || !Number.isFinite(width) || width <= 0) return null;
+                    return (
+                      <View
+                        key={`${g.kind}-${g.start}-${i}`}
+                        style={[
+                          styles.sliderSegment,
+                          { left: `${Math.max(0, Math.min(100, left))}%`, width: `${Math.min(100 - left, width)}%` },
+                        ]}
+                      />
+                    );
+                  })}
                   {/* Active progress */}
                   <View
                     style={[
@@ -1322,6 +1418,7 @@ export function CustomPhonePlayer({
         accentColor={accentColor}
         activeTab={activeSettingsTab}
         onTabChange={setActiveSettingsTab}
+        providerId={providerId}
         availableLanguages={availableLanguages}
         currentLanguage={currentLanguage}
         onSelectLanguage={(item) => handleSelectLanguage(item)}
@@ -1469,6 +1566,34 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '700',
     marginTop: 2,
+  },
+  sliderSegment: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    backgroundColor: 'rgba(255,255,255,0.38)',
+  },
+  skipSegWrap: {
+    position: 'absolute',
+    zIndex: 30,
+  },
+  skipSegBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    // 44pt tall so it clears the minimum touch target on both platforms.
+    minHeight: 44,
+    paddingHorizontal: 18,
+    borderRadius: 10,
+    backgroundColor: 'rgba(20,21,32,0.92)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.22)',
+  },
+  skipSegText: {
+    color: '#FFF',
+    fontSize: 14,
+    fontWeight: '700',
+    letterSpacing: 0.2,
   },
   subtitleContainer: {
     position: 'absolute',

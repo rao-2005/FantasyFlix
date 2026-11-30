@@ -49,7 +49,16 @@ export function WatchPartyModal({ visible, onClose }: WatchPartyModalProps) {
         }
       }, 500);
     } else {
-      Alert.alert('Error', 'Invalid or expired room code');
+      // A join can also be refused because the day's shared database budget has run out, which is
+      // nothing to do with the code being wrong. The store leaves a notice explaining which it
+      // was, so use that when there is one rather than always blaming the code.
+      const notice = useWatchPartyStore.getState().notification;
+      if (notice) {
+        useWatchPartyStore.getState().clearNotification();
+        Alert.alert(notice.title, notice.message);
+      } else {
+        Alert.alert('Error', 'Invalid or expired room code');
+      }
     }
   };
 

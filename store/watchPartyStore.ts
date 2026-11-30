@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { getDocument, setDocument, mergeDocument, deleteDocument } from '../utils/firestoreRest';
+import { reportUsage, pausedMessage } from '../utils/usageBudget';
 
 interface WatchPartyNotification {
   title: string;
@@ -30,15 +31,50 @@ interface WatchPartyState {
 }
 
 const POLL_INTERVAL_MS = 1000;
+/**
+ * How often a running party re-reports usage and checks whether the day's shared Firestore budget
+ * has run out. Watch party polls once a second, so it is by far the heaviest feature on the free
+ * plan's 50k daily reads — which every platform shares. See `utils/usageBudget.ts`.
+ */
+const BUDGET_CHECK_MS = 2 * 60_000;
 
 export const useWatchPartyStore = create<WatchPartyState>((set, get) => {
   let pollInterval: ReturnType<typeof setInterval> | null = null;
+  let budgetTimer: ReturnType<typeof setInterval> | null = null;
 
   const stopPolling = () => {
     if (pollInterval) {
       clearInterval(pollInterval);
       pollInterval = null;
     }
+    if (budgetTimer) {
+      clearInterval(budgetTimer);
+      budgetTimer = null;
+    }
+  };
+
+  const pausedNotice = (): WatchPartyNotification => ({
+    title: 'Watch Party Paused',
+    message: pausedMessage(),
+    icon: 'alert-circle',
+    iconColor: '#FF3B30',
+  });
+
+  /** False, with a notice shown, when today's budget has no room for another party. */
+  const budgetAllowsParty = async () => {
+    if ((await reportUsage()) === 'open') return true;
+    set({ notification: pausedNotice() });
+    return false;
+  };
+
+  /** While in a room: keep the day's total current and leave if it runs over. */
+  const watchBudget = () => {
+    if (budgetTimer) clearInterval(budgetTimer);
+    budgetTimer = setInterval(async () => {
+      if ((await reportUsage()) !== 'over' || !get().roomId) return;
+      await get().leaveRoom();
+      set({ notification: pausedNotice() });
+    }, BUDGET_CHECK_MS);
   };
 
   const resetState = () => {
@@ -132,6 +168,9 @@ export const useWatchPartyStore = create<WatchPartyState>((set, get) => {
     clearNotification: () => set({ notification: null }),
 
     createRoom: async (initialState) => {
+      // Creating a party is blocked once the day's shared database budget is tight, so the device
+      // gate and the rest of the app keep working for everyone else until the quota resets.
+      if (!(await budgetAllowsParty())) return '';
       const newRoomId = Math.floor(100000 + Math.random() * 900000).toString();
       
       const payload = {
@@ -162,10 +201,12 @@ export const useWatchPartyStore = create<WatchPartyState>((set, get) => {
       });
 
       startPolling(newRoomId, true);
+      watchBudget();
       return newRoomId;
     },
 
     joinRoom: async (roomId) => {
+      if (!(await budgetAllowsParty())) return false;
       const docResult = await getDocument('watchParties', roomId);
       if (!docResult.exists || !docResult.data) {
         return false;
@@ -179,6 +220,7 @@ export const useWatchPartyStore = create<WatchPartyState>((set, get) => {
       });
 
       startPolling(roomId, false);
+      watchBudget();
       return true;
     },
 

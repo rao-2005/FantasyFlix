@@ -16,6 +16,7 @@ import {
   FlatList,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { usePlayerPreferencesStore } from '../../store/playerPreferencesStore';
 import { AvailableLanguageItem } from './CustomPhonePlayer';
 
 const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2];
@@ -29,8 +30,13 @@ interface PlayerSettingsPopupProps {
   onClose: () => void;
   accentColor: string;
   // Tab state
-  activeTab: 'speed' | 'quality' | 'mirror' | 'language';
-  onTabChange: (tab: 'speed' | 'quality' | 'mirror' | 'language') => void;
+  activeTab: 'speed' | 'quality' | 'mirror' | 'language' | 'more';
+  onTabChange: (tab: 'speed' | 'quality' | 'mirror' | 'language' | 'more') => void;
+  /**
+   * The provider currently playing. Needed only by the audio-label fix, which is remembered per
+   * provider because it is the provider that mislabels the track, not the title.
+   */
+  providerId?: string;
   // Language
   availableLanguages: AvailableLanguageItem[];
   currentLanguage: string;
@@ -65,12 +71,22 @@ export function PlayerSettingsPopup({
   qualities,
   selectedQuality,
   onSelectQuality,
+  providerId,
 }: PlayerSettingsPopupProps) {
+  const skipMode = usePlayerPreferencesStore(st => st.skipMode);
+  const setSkipMode = usePlayerPreferencesStore(st => st.setSkipMode);
+  const subtitleSize = usePlayerPreferencesStore(st => st.subtitleSize);
+  const setSubtitleSize = usePlayerPreferencesStore(st => st.setSubtitleSize);
+  const swappedAudioProviders = usePlayerPreferencesStore(st => st.swappedAudioProviders);
+  const toggleSwappedAudio = usePlayerPreferencesStore(st => st.toggleSwappedAudio);
+  const audioSwapped = Boolean(providerId && swappedAudioProviders?.[providerId]);
+
   const tabs: Array<{ key: typeof activeTab; label: string }> = [
     { key: 'language', label: 'Audio' },
     { key: 'mirror', label: 'Mirror' },
     { key: 'speed', label: `${selectedSpeed}x` },
     { key: 'quality', label: 'Quality' },
+    { key: 'more', label: 'More' },
   ];
 
   return (
@@ -231,6 +247,78 @@ export function PlayerSettingsPopup({
                     </TouchableOpacity>
                   );
                 })}
+              </>
+            )}
+
+            {/* More: the player-level preferences desktop keeps in its own settings panel. They
+                live here rather than in the app's Settings page so the viewer can change them
+                while watching, which is the only time they matter. */}
+            {activeTab === 'more' && (
+              <>
+                <Text style={styles.groupLabel}>Skip intro &amp; credits</Text>
+                {([
+                  { key: 'button', label: 'Show skip button', hint: 'Tap to skip' },
+                  { key: 'auto', label: 'Skip automatically', hint: 'No tap needed' },
+                  { key: 'off', label: 'Off', hint: 'Never skip' },
+                ] as const).map(opt => {
+                  const isCur = skipMode === opt.key;
+                  return (
+                    <TouchableOpacity
+                      key={opt.key}
+                      style={[styles.option, isCur && { backgroundColor: `${accentColor}22` }]}
+                      onPress={() => setSkipMode(opt.key)}
+                    >
+                      <View style={{ flex: 1 }}>
+                        <Text style={[styles.optionText, { marginLeft: 0 }, isCur && { color: accentColor, fontWeight: '700' }]}>
+                          {opt.label}
+                        </Text>
+                        <Text style={styles.optionHint}>{opt.hint}</Text>
+                      </View>
+                      {isCur && <Ionicons name="checkmark" size={16} color={accentColor} />}
+                    </TouchableOpacity>
+                  );
+                })}
+
+                <Text style={styles.groupLabel}>Subtitle size</Text>
+                <View style={styles.stepperRow}>
+                  <TouchableOpacity
+                    style={[styles.stepperBtn, subtitleSize <= 50 && { opacity: 0.35 }]}
+                    disabled={subtitleSize <= 50}
+                    onPress={() => setSubtitleSize(subtitleSize - 10)}
+                    hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                  >
+                    <Ionicons name="remove" size={20} color="#FFF" />
+                  </TouchableOpacity>
+                  <Text style={styles.stepperValue}>{subtitleSize}%</Text>
+                  <TouchableOpacity
+                    style={[styles.stepperBtn, subtitleSize >= 200 && { opacity: 0.35 }]}
+                    disabled={subtitleSize >= 200}
+                    onPress={() => setSubtitleSize(subtitleSize + 10)}
+                    hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                  >
+                    <Ionicons name="add" size={20} color="#FFF" />
+                  </TouchableOpacity>
+                </View>
+
+                {providerId && (
+                  <>
+                    <Text style={styles.groupLabel}>Audio labels</Text>
+                    <TouchableOpacity
+                      style={[styles.option, audioSwapped && { backgroundColor: `${accentColor}22` }]}
+                      onPress={() => toggleSwappedAudio(providerId)}
+                    >
+                      <View style={{ flex: 1 }}>
+                        <Text style={[styles.optionText, { marginLeft: 0 }, audioSwapped && { color: accentColor, fontWeight: '700' }]}>
+                          Audio tracks are mislabelled
+                        </Text>
+                        <Text style={styles.optionHint}>
+                          Turn on if this server&apos;s languages are the wrong way round
+                        </Text>
+                      </View>
+                      {audioSwapped && <Ionicons name="checkmark" size={16} color={accentColor} />}
+                    </TouchableOpacity>
+                  </>
+                )}
               </>
             )}
           </ScrollView>
@@ -415,6 +503,42 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     borderRadius: 8,
     gap: 10,
+  },
+  groupLabel: {
+    color: 'rgba(255,255,255,0.55)',
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 0.8,
+    textTransform: 'uppercase',
+    marginTop: 14,
+    marginBottom: 6,
+  },
+  optionHint: {
+    color: 'rgba(255,255,255,0.45)',
+    fontSize: 11,
+    marginTop: 2,
+  },
+  stepperRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 6,
+    gap: 14,
+  },
+  stepperBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(255,255,255,0.1)',
+  },
+  stepperValue: {
+    color: '#FFF',
+    fontSize: 15,
+    fontWeight: '700',
+    minWidth: 56,
+    textAlign: 'center',
   },
   optionText: {
     color: '#FFF',
