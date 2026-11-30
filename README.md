@@ -1,7 +1,7 @@
 # FantasyFlix — Android TV / Google TV
 
-A Google TV / Android TV build of FantasyFlix that reuses the **exact Flix_Win
-desktop UI** (same React web bundle) inside a native WebView shell, with the
+A Google TV / Android TV build of FantasyFlix that reuses the **exact desktop
+UI** (`desktop` branch renderer) (same React web bundle) inside a native WebView shell, with the
 native pieces (updater, extraction, downloads) re-implemented for Android and a
 D-pad + voice remote layer on top.
 
@@ -18,7 +18,7 @@ D-pad + voice remote layer on top.
 │  web-shim/spatial-nav.js → D-pad focus, OK=click, Back, voice search           │
 │    │                                                                           │
 │    ▼                                                                           │
-│  assets/www/  = Flix_Win `vite build` output (THE desktop UI, unchanged)       │
+│  assets/www/  = desktop renderer `vite build` output (THE desktop UI)          │
 └────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -31,14 +31,17 @@ D-pad + voice remote layer on top.
 
 ## Build
 
-Prerequisites: Android Studio (or Android SDK + JDK 17), Node (for the web build).
+Prerequisites: Android Studio (or Android SDK + JDK 17), Node + pnpm (for the web build),
+and a checkout of the `desktop` branch with `pnpm install` done in it. The default location is
+the sibling worktree `../FantasyFlix-desktop`; override with `FLIX_DESKTOP_DIR=/path`.
 
 ```bash
-# one-time: generate the Gradle wrapper jar (or just open the folder in Android Studio)
-cd Flix_AndTV
-gradle wrapper --gradle-version 8.9
+# one-time, from the main checkout: a desktop-branch worktree next to this one
+git worktree add FantasyFlix-desktop desktop && (cd FantasyFlix-desktop && pnpm install)
 
-# stage the web UI only (copies Flix_Win build into assets, injects shim)
+# stage the web UI only (renderer-only vite build of the desktop sources into assets/www,
+# TV overrides from scripts/vite.tv.config.mjs, shim injected). Writes nothing into the
+# desktop checkout.
 bash scripts/build-web.sh
 
 # full release build → per-ABI + universal APKs in ./release/
@@ -85,7 +88,7 @@ One-time setup:
 
 Each release:
 ```bash
-# bump the version in Flix_AndTV/version.txt (APK versionName/versionCode and the web bundle follow; independent of the desktop version)
+# bump the version in version.txt (APK versionName/versionCode and the web bundle follow; independent of the desktop version)
 bash scripts/build-apk.sh          # per-ABI + universal APKs -> ./release/
 bash scripts/publish-release.sh    # gh release create v<version> + upload APKs
 ```
