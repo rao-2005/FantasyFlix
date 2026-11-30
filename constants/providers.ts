@@ -88,6 +88,13 @@ export const DEFAULT_PROVIDERS: ProviderConfig[] = [
     tvUrl: 'https://embed.filmu.in/tv/{tmdbId}/{season}/{episode}',
   },
   {
+    id: 'vidora',
+    name: 'Vidora(multi-language)',
+    enabled: true,
+    movieUrl: 'https://vidora.ac/movie/{tmdbId}?autoplay=true',
+    tvUrl: 'https://vidora.ac/tv/{tmdbId}/{season}/{episode}?autoplay=true',
+  },
+  {
     id: 'cinesrc',
     name: 'CineSrc',
     enabled: true,

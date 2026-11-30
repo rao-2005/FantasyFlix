@@ -878,7 +878,9 @@ export function VideoPlayer({
   }, [finishSniffer]);
 
   useEffect(() => {
-    if (!selectedProvider || fallbackToWebPlayer) {
+    // Vidora plays in its own embedded player (server and audio language are
+    // picked inside it), so no direct extraction or sniffing is attempted.
+    if (!selectedProvider || fallbackToWebPlayer || selectedProvider.id === 'vidora') {
       setExtractedStreamData(null);
       setIsExtracting(false);
       setIsSniffing(false);
