@@ -658,8 +658,30 @@
     settlingUntil = Date.now() + 400;
     scheduleFocus();
   }
-  window.addEventListener('hashchange', onRouteChange);
-  window.addEventListener('popstate', onRouteChange);
+  // In-app navigation never fires 'hashchange': react-router's HashRouter moves with
+  // history.pushState/replaceState, which fire neither hashchange nor popstate. Without this the
+  // route logic above (drop focus, pick the new page's first target, per-page focus memory) only
+  // ran on Back, and after choosing a page in the sidebar the focus stayed on the sidebar.
+  // Emit 'flix:route' whenever the route (hash path, query ignored) actually changes.
+  var lastRoute = routeKey();
+  function checkRoute() {
+    var r = routeKey();
+    if (r === lastRoute) return;
+    lastRoute = r;
+    try { window.dispatchEvent(new Event('flix:route')); } catch (e) {}
+  }
+  ['pushState', 'replaceState'].forEach(function (name) {
+    var orig = history[name];
+    if (typeof orig !== 'function') return;
+    history[name] = function () {
+      var ret = orig.apply(this, arguments);
+      checkRoute();
+      return ret;
+    };
+  });
+  window.addEventListener('hashchange', checkRoute);
+  window.addEventListener('popstate', checkRoute);
+  window.addEventListener('flix:route', onRouteChange);
 
   if (document.body) startObserver(); else
     window.addEventListener('DOMContentLoaded', startObserver);

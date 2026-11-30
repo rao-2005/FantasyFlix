@@ -78,6 +78,12 @@
   var NAV_IDLE_MS = 5000;             // no key for this long -> leave controls mode so they auto-hide
   window.addEventListener('keydown', function () { if (TV.playerNav) navLastKey = Date.now(); }, true);
 
+  function menuOpen() {
+    var m = document.querySelector('.player-dropdown-glass');
+    return !!(m && m.getClientRects().length);
+  }
+  TV.playerMenuOpen = menuOpen;
+
   function enterNav() {
     if (TV.playerNav) return;
     TV.playerNav = true;
@@ -88,7 +94,11 @@
     keepAlive = setInterval(function () {
       if (!TV.playerNav || !inPlayer()) { exitNav(); return; }
       // Idle: stop holding the controls open. The player's own timer then fades them out.
-      if (Date.now() - navLastKey > NAV_IDLE_MS) { exitNav(); return; }
+      // Never while a player menu (settings, subtitles, server, audio) is open: the user is
+      // reading it, and dropping out of controls mode left the menu on screen with the remote
+      // driving the video underneath (Up = volume, OK = pause).
+      if (menuOpen()) navLastKey = Date.now();
+      else if (Date.now() - navLastKey > NAV_IDLE_MS) { exitNav(); return; }
       reveal();
     }, 1500);
     setTimeout(function () {
@@ -118,7 +128,7 @@
   TV.enterPlayerNav = enterNav;
   TV.exitPlayerNav = exitNav;
 
-  window.addEventListener('hashchange', function () { if (TV.playerNav) exitNav(); });
+  window.addEventListener('flix:route', function () { if (TV.playerNav) exitNav(); });   // see spatial-nav.js
 
   /**
    * BACK while on the player. Returns true when consumed.
@@ -202,7 +212,7 @@
     }
   }, true);
   // Never leave a Space held across a route change or the app going to the background.
-  window.addEventListener('hashchange', releaseOk);
+  window.addEventListener('flix:route', releaseOk);
   window.addEventListener('blur', releaseOk);
   document.addEventListener('visibilitychange', releaseOk);
 
