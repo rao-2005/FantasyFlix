@@ -784,18 +784,35 @@ export function VideoPlayer({
   const isWPGuest = isWPActive && !wpStore.isHost;
   const raceKey = `${tmdbId}:${mediaType}:${season}:${episode}`;
 
+  // Read through refs inside the effect. The provider store hands back a NEW array on every
+  // refresh, so depending on `providers` directly re-ran this effect, and its cleanup then
+  // invalidated the race that was still in flight — while the raceKey guard stopped a new one
+  // from starting. The result was a race that silently never finished. Only a genuine change of
+  // title/episode may cancel a run now.
+  const providersRef = useRef(providers);
+  providersRef.current = providers;
+  const selectedIdRef = useRef(selectedId);
+  selectedIdRef.current = selectedId;
+  const providersReady = providers.length > 0;
+
   useEffect(() => {
-    if (providers.length === 0 || fallbackToWebPlayer || isWPGuest) return;
+    if (!providersReady || fallbackToWebPlayer || isWPGuest) return;
     if (raceKeyRef.current === raceKey) return;       // already raced this title/episode
+
+    const providerList = providersRef.current;
+    const eligible = providerList
+      .filter(p => p.enabled && RACEABLE_SERVERS.includes(p.id as any) && DIRECT_EXTRACTORS[p.id])
+      .map(p => ({ id: p.id, name: p.name }));
+    if (eligible.length === 0) {
+      console.warn('[ParallelSearch] no eligible direct-API servers; using the sequential path');
+      setRaceStatuses({});
+      setRaceProgress(null);
+      return;
+    }
 
     raceKeyRef.current = raceKey;
     raceCacheRef.current.clear();
     setRaceExhausted(false);
-
-    const eligible = providers
-      .filter(p => p.enabled && RACEABLE_SERVERS.includes(p.id as any) && DIRECT_EXTRACTORS[p.id])
-      .map(p => ({ id: p.id, name: p.name }));
-    if (eligible.length === 0) { setRaceStatuses({}); setRaceProgress(null); return; }
 
     const runId = ++raceIdRef.current;
     const stale = () => raceIdRef.current !== runId;
@@ -804,9 +821,11 @@ export function VideoPlayer({
     // having picked one by hand counts as an explicit choice and earns the longer grace.
     const historyItem = getHistoryItem(tmdbId);
     const remembered = historyItem?.selectedProvider
-      ? providers.find(p => p.name === historyItem.selectedProvider)
+      ? providerList.find(p => p.name === historyItem.selectedProvider)
       : undefined;
     const preferred = eligible.find(s => s.id === remembered?.id) ? remembered!.id : undefined;
+
+    console.info(`[ParallelSearch] starting for ${raceKey} across ${eligible.length} server(s)`);
 
     runServerRace({
       servers: eligible,
@@ -830,14 +849,14 @@ export function VideoPlayer({
         setRaceExhausted(true);
         return;
       }
-      if (outcome.providerId !== selectedId) selectProvider(outcome.providerId);
+      if (outcome.providerId !== selectedIdRef.current) selectProvider(outcome.providerId);
     });
+    // No cleanup that cancels the run: a re-render must not abandon a search that is still going.
+    // A new title/episode bumps `raceKey`, and the branch below invalidates the previous run.
+  }, [raceKey, providersReady, fallbackToWebPlayer, isWPGuest, tmdbId, mediaType, season, episode, imdbId, getHistoryItem, selectProvider]);
 
-    return () => { raceIdRef.current++; };
-    // `selectedId` is deliberately not a dependency: the race sets it, and re-running on its own
-    // result would restart the search every time it wins.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [raceKey, providers, fallbackToWebPlayer, isWPGuest, tmdbId, mediaType, season, episode, imdbId]);
+  // Abandon any in-flight race when the player goes away for good.
+  useEffect(() => () => { raceIdRef.current++; }, []);
 
 
   // Hidden background sniffer state for iframe-based providers (TouStream, CineSrc, VidSync, etc.)
@@ -848,6 +867,11 @@ export function VideoPlayer({
   const capturedStreamsRef = useRef<string[]>([]);
   const capturedSubsRef = useRef<SubtitleTrack[]>([]);
   const snifferDoneRef = useRef<boolean>(false);
+  /** Which server the running sniffer belongs to; see finishSniffer. */
+  const snifferProviderRef = useRef<string | undefined>(undefined);
+  /** The selected server, readable from callbacks that outlive the render that made them. */
+  const selectedProviderIdRef = useRef<string | undefined>(undefined);
+  selectedProviderIdRef.current = selectedProvider?.id;
 
   // Viduki WASM Bridge state for Hermes React Native
   const [vidukiExtractorParams, setVidukiExtractorParams] = useState<{
@@ -878,6 +902,14 @@ export function VideoPlayer({
 
   const finishSniffer = useCallback(async (urls: string[], subs: SubtitleTrack[]) => {
     if (snifferDoneRef.current) return;
+    if (snifferProviderRef.current && snifferProviderRef.current !== selectedProviderIdRef.current) {
+      // The selected server changed while this sniffer was running; its result describes a server
+      // nobody is watching, and applying it would replace whatever is now playing.
+      snifferDoneRef.current = true;
+      if (snifferTimeoutRef.current) clearTimeout(snifferTimeoutRef.current);
+      setIsSniffing(false);
+      return;
+    }
     snifferDoneRef.current = true;
     if (snifferTimeoutRef.current) clearTimeout(snifferTimeoutRef.current);
     setIsSniffing(false);
@@ -932,6 +964,9 @@ export function VideoPlayer({
   const startSniffer = useCallback((targetUrl: string) => {
     setIsSniffing(true);
     setSniffingUrl(targetUrl);
+    // Remember whose sniffer this is, so a result arriving after the viewer (or the parallel
+    // race) has moved to another server is discarded instead of applied to it.
+    snifferProviderRef.current = selectedProviderIdRef.current;
     if (snifferTimeoutRef.current) clearTimeout(snifferTimeoutRef.current);
     snifferTimeoutRef.current = setTimeout(() => {
       if (!snifferDoneRef.current) {
@@ -1015,8 +1050,18 @@ export function VideoPlayer({
     // straight from the cache avoids a second extraction of something already proven to work.
     const cached = raceCacheRef.current.get(selectedProvider.id);
     if (cached) {
-      setIsExtracting(false);
+      // A sniffer started for the PREVIOUS server may still be running: it is driven by component
+      // refs and a timeout rather than by this effect, so the effect's own cancellation does not
+      // reach it. Left alone it finishes minutes later and overwrites a playing stream with
+      // "Stream Extraction Failed" for a server that is no longer selected. Retire it here.
+      snifferDoneRef.current = true;
+      if (snifferTimeoutRef.current) {
+        clearTimeout(snifferTimeoutRef.current);
+        snifferTimeoutRef.current = null;
+      }
+      setSniffingUrl(null);
       setIsSniffing(false);
+      setIsExtracting(false);
       setExtractError(null);
       setExtractedStreamData(cached);
       return;
