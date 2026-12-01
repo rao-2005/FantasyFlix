@@ -1,6 +1,8 @@
 package app.fantasyflix.tv.bridge
 
 import android.app.Activity
+import android.os.Handler
+import android.os.Looper
 import android.util.Base64
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
@@ -216,11 +218,25 @@ class ExtractBridge(
     private class QueuedSniff(val embedUrl: String, val cb: String, val runId: String?, val priority: Int)
     private val activeSniffers = ArrayList<StreamSniffer>()      // UI thread only
     private val sniffQueue = ArrayDeque<QueuedSniff>()           // UI thread only
+    private val ui = Handler(Looper.getMainLooper())
+
+    /**
+     * Drop queued sniffs and ANSWER them. Every sniff the JS side starts waits on a callback that
+     * only native can deliver; a queued sniff that was silently removed left that promise pending
+     * forever, which stalled the server race it belonged to and parked the viewer on the search
+     * spinner. Dropping one always emits a null result.
+     */
+    private fun dropQueued(match: (QueuedSniff) -> Boolean) {    // UI thread
+        val dropped = ArrayList<QueuedSniff>()
+        val it = sniffQueue.iterator()
+        while (it.hasNext()) { val q = it.next(); if (match(q)) { it.remove(); dropped.add(q) } }
+        for (q in dropped) emit(q.cb, null)
+    }
 
     private fun pumpSniffQueue() {                               // UI thread
         while (activeSniffers.size < MAX_CONCURRENT_SNIFFERS && sniffQueue.isNotEmpty()) {
             val q = takeNextSniff() ?: break
-            if (isCancelled(q.runId)) continue                   // JS already dropped its callback
+            if (isCancelled(q.runId)) { emit(q.cb, null); continue }   // settle it; never leave JS waiting
             val holder = arrayOfNulls<StreamSniffer>(1)
             val sn = StreamSniffer(
                 activity, q.embedUrl, q.runId, q.cb,
@@ -231,7 +247,14 @@ class ExtractBridge(
             ) { res -> emit(q.cb, res) }
             holder[0] = sn
             activeSniffers.add(sn)
-            sn.start()
+            // A sniffer that cannot even build its WebView must not keep its slot: with only
+            // MAX_CONCURRENT_SNIFFERS of them, a leaked slot stops every later sniff in the session.
+            val startError = runCatching { sn.start() }.exceptionOrNull()
+            if (startError != null) {
+                android.util.Log.w("ExtractBridge", "sniffer failed to start: ${startError.message}")
+                activeSniffers.remove(sn)
+                emit(q.cb, null)
+            }
         }
     }
 
@@ -246,7 +269,11 @@ class ExtractBridge(
     private fun startSniff(embedUrl: String, cb: String, runId: String?, priority: Int = Int.MAX_VALUE) {
         if (isCancelled(runId)) { emit(cb, null); return }
         activity.runOnUiThread {
-            sniffQueue.addLast(QueuedSniff(embedUrl, cb, runId, priority))
+            val q = QueuedSniff(embedUrl, cb, runId, priority)
+            sniffQueue.addLast(q)
+            // Waiting for a slot is itself bounded. A running sniffer has its own 12s timeout, but
+            // a queued one had none, so anything that held a slot held this callback with it.
+            ui.postDelayed({ if (sniffQueue.remove(q)) emit(q.cb, null) }, SNIFF_QUEUE_TIMEOUT_MS)
             pumpSniffQueue()
         }
     }
@@ -272,7 +299,7 @@ class ExtractBridge(
     fun cancelSniff(cb: String) {
         if (cb.isEmpty()) return
         activity.runOnUiThread {
-            sniffQueue.removeAll { it.cb == cb }
+            dropQueued { it.cb == cb }
             activeSniffers.filter { it.tag == cb }.forEach { it.cancel() }
         }
     }
@@ -289,7 +316,7 @@ class ExtractBridge(
         cancelledRuns.add(runId)
         runCalls.remove(runId)?.toList()?.forEach { runCatching { it.cancel() } }
         activity.runOnUiThread {
-            sniffQueue.removeAll { it.runId == runId }
+            dropQueued { it.runId == runId }
             activeSniffers.filter { it.runId == runId }.forEach { it.cancel() }   // copy: cancel() edits the list
         }
     }
@@ -459,5 +486,8 @@ class ExtractBridge(
     companion object {
         /** Hidden sniffer WebViews allowed at once; more queue. */
         private const val MAX_CONCURRENT_SNIFFERS = 2
+
+        /** How long a sniff may wait for a slot before it is answered with "nothing found". */
+        private const val SNIFF_QUEUE_TIMEOUT_MS = 25_000L
     }
 }

@@ -27,6 +27,10 @@
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
   var TMDB_API_KEY = '3bd196029e8addf396cb35cbe1692c7c';
   var VIDROCK_KEY_HEX = '7f3e9c2a8b5d1f4e6a9c3b7d2e5f8a1c4b6d9e2f5a8c1b4d7e9f2a5c8b1d4e7f';
+  /** Longest a sniff may take to answer: the native queue wait (25s) plus its own 12s run, rounded
+   *  up. Deliberately shorter than the renderer's own search deadline, so a lost sniff shows up as
+   *  that server failing rather than as the whole search timing out. */
+  var SNIFF_CALL_TIMEOUT_MS = 40000;
 
   var log = {
     info: function () { try { console.log.apply(console, ['[TVExtract]'].concat([].slice.call(arguments))); } catch (e) {} },
@@ -128,8 +132,15 @@
       if (ctx.cancelled) return Promise.resolve(null);
       return new Promise(function (resolve) {
         var id = 'n' + (++seq);
-        pending[id] = function (r) { delete ctx.cancel[id]; resolve(r); };
-        ctx.cancel[id] = function () { if (pending[id]) { delete pending[id]; resolve(null); } };
+        var timer = null;
+        function done(r) {
+          if (timer) { clearTimeout(timer); timer = null; }
+          delete pending[id];
+          delete ctx.cancel[id];
+          resolve(r);
+        }
+        pending[id] = done;
+        ctx.cancel[id] = function () { if (pending[id]) done(null); };
         try {
           if (fnName === 'sniffEmbed' && ctx.runId) {
             if (typeof FE.sniffEmbedPrio === 'function') FE.sniffEmbedPrio(arg, id, ctx.runId, ctx.priority);
@@ -140,7 +151,18 @@
           } else {
             FE[fnName](arg, id);
           }
-        } catch (e) { delete pending[id]; delete ctx.cancel[id]; resolve(null); }
+        } catch (e) { done(null); return; }
+        // Last line of defence. The native side answers every sniff now, but this promise is what
+        // a whole server's extraction awaits: if a result is ever lost, the server never resolves,
+        // the parallel race never finishes, and the viewer watches the search spinner forever.
+        if (fnName === 'sniffEmbed') {
+          timer = setTimeout(function () {
+            if (!pending[id]) return;
+            log.warn('Sniff did not answer in ' + SNIFF_CALL_TIMEOUT_MS + 'ms, giving up on it');
+            try { FE.cancelSniff && FE.cancelSniff(id); } catch (e) {}
+            done(null);
+          }, SNIFF_CALL_TIMEOUT_MS);
+        }
       });
     }
 
