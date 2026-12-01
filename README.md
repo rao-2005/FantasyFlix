@@ -116,16 +116,20 @@ Installed TVs pick it up from Settings → Check for updates (or automatically).
 
 ## Status / roadmap
 
-- [x] **Stage 1 (this):** WebView TV shell, secure-origin load, D-pad + voice,
+- [x] **Stage 1:** WebView TV shell, secure-origin load, D-pad + voice,
       adblock, native GitHub-APK self-updater, build pipeline.
-- [ ] **Stage 2:** Stream extraction — port the direct-API + AES-GCM providers
-      from `Flix_Win/electron/ipc/streamExtractor.ts` to in-WebView JS
-      (fetch + WebCrypto); add a native hidden-WebView sniffer bridge for the
-      network-sniffer providers.
-- [ ] **Stage 3:** Downloads — `DownloadBridge` using Android storage +
-      ffmpeg-kit for HLS→mp4, wired to `electronAPI.download`.
-- [ ] **Stage 4:** Continuity LAN server (port 47847) + watch-party call tuning
-      for TV.
+- [x] **Stage 2:** Stream extraction — the direct-API + AES-GCM providers run as
+      in-WebView JS (`web-shim/tv-extract.js`, fetch + WebCrypto) on top of
+      `ExtractBridge`, with `StreamSniffer` (hidden WebView, 2 at a time) for the
+      network-sniffer providers and `StreamProxy` for the header rewrites. The
+      parallel server race, the native stream probe and measured quality are in.
+- [x] **Stage 3:** Downloads — `DownloadBridge` (Android storage + ffmpeg-kit,
+      HLS→mp4) wired to `electronAPI.download`.
+- [x] **Stage 4:** Continuity LAN server (`ContinuityServer`, port 47847) and
+      watch-party calls (mic/camera through `onPermissionRequest`).
 - [ ] **Stage 5:** TV polish — larger focus targets, top-shelf/recommendations
       channel, leanback banner art, on-screen keyboard ergonomics.
+
+Not ported from desktop, on purpose: the auto-updater's differential downloads
+(the TV ships whole APKs through its own GitHub Releases repo).
 ```
