@@ -1166,24 +1166,23 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     mirrorStallTimerRef.current = setTimeout(() => {
       const vid = videoRef.current;
       if (vid) {
-        // Don't trigger stall error if video is playing or has buffered data
-        const isActuallyPlaying = vid.readyState >= 3 && !vid.paused;
-        const hasData = vid.readyState >= 2;
-        if (isActuallyPlaying || (hasData && vid.currentTime > 0) || !vid.paused) {
+        // Health is decoded data, NOT `!paused`: play() is called as soon as the source is set, so
+        // a mirror that never delivers a byte is unpaused too. Treating that as healthy cleared
+        // this one-shot guard, dropped the loading flag without a stream and without an error, and
+        // left the viewer on the buffering spinner for good.
+        if (vid.readyState >= 2) {
           clearMirrorStallTimer();
           setIsLoading(false);
           setErrorMessage(null);
           return;
         }
-        if (vid.currentTime === 0 || vid.paused) {
-          console.warn(`[CustomVideoPlayer] Mirror ${currentStreamIndex + 1} timed out loading, failing over...`);
-          if (effectiveStreamUrls.length > currentStreamIndex + 1) {
-            setCurrentStreamIndex((prev) => prev + 1);
-          } else {
-            setIsLoading(false);
-            setErrorMessage('All stream mirrors timed out on this server.');
-            onAllMirrorsFailed?.();
-          }
+        console.warn(`[CustomVideoPlayer] Mirror ${currentStreamIndex + 1} timed out loading, failing over...`);
+        if (effectiveStreamUrls.length > currentStreamIndex + 1) {
+          setCurrentStreamIndex((prev) => prev + 1);
+        } else {
+          setIsLoading(false);
+          setErrorMessage('All stream mirrors timed out on this server.');
+          onAllMirrorsFailed?.();
         }
       }
     }, 18000);

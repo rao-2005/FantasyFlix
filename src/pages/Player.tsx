@@ -95,6 +95,14 @@ const RESUME_SOLO_MS = 15000;
 const RACE_GRACE_MS = 3500;
 const RACE_LIST_GRACE_MS = 1200;
 const RACE_MAX_WAIT_MS = 12000;
+/**
+ * Absolute ceiling on one search. Every step below it is bounded, but a step that never answers at
+ * all — a native extraction whose callback is lost, a sniffer that never gets a slot — left the
+ * race with nothing to react to: no server resolved, no timer was armed, and the viewer sat on the
+ * search spinner forever. After this long the search gives up on whatever is still outstanding and
+ * reports what it has, so the spinner always ends in either a stream or the recovery screen.
+ */
+const RACE_HARD_DEADLINE_MS = 45000;
 
 /** Spinner = trying, green check = stream found, red cross = failed, dim dash = queued. */
 function ServerStatusIcon({ status }: { status?: ServerStatus }) {
@@ -755,6 +763,7 @@ export function Player() {
     let next = 0;
     let firstPassAt: number | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let hardTimer: ReturnType<typeof setTimeout> | null = null;
     const passed = new Map<string, any>();         // probe-passed results by provider id
     // The probe runs in the main process with plain HTTP, so it cannot always reach what the player
     // can (token/session-bound CDNs). A server that extracted real streams but failed the probe is
@@ -769,6 +778,7 @@ export function Player() {
       if (chosen || stale()) return;
       chosen = true;
       if (timer) { clearTimeout(timer); timer = null; }
+      if (hardTimer) { clearTimeout(hardTimer); hardTimer = null; }
       const p = ordered[idx];
       const res = passed.get(p.id);
       raceRunningRef.current = false;
@@ -782,6 +792,41 @@ export function Player() {
         selectProvider(p.id);                      // loadStream consumes the cached result
       }
     };
+
+    /**
+     * The search is over and nothing passed the probe. Rather than give up, hand the player the
+     * highest-priority server that did return streams and let its own mirror failover decide
+     * (pre-parallel behaviour); with nothing extracted at all, show the recovery screen.
+     */
+    const settle = (why: string) => {
+      if (chosen || stale()) return;
+      const fallbackIdx = ordered.findIndex(q => unproven.has(q.id));
+      if (fallbackIdx >= 0) {
+        const q = ordered[fallbackIdx];
+        passed.set(q.id, unproven.get(q.id));
+        setStatus(q.id, 'ok');
+        choose(fallbackIdx, `${why}; using the best extracted stream`);
+        return;
+      }
+      if (timer) { clearTimeout(timer); timer = null; }
+      if (hardTimer) { clearTimeout(hardTimer); hardTimer = null; }
+      raceRunningRef.current = false;
+      setRaceProgress(null);
+      console.warn(`[ParallelSearch] ${why}`);
+      ordered.forEach(p => { if (unresolved(p.id)) setStatus(p.id, 'failed'); });
+      abortInFlight();                             // nothing outstanding is worth waiting for now
+      setAllServersFailed(true);
+      setIsExtracting(false);
+      setExtractError(null);
+    };
+
+    // Nothing below can run if a server never answers at all, so the whole search is also bounded.
+    hardTimer = setTimeout(() => {
+      hardTimer = null;
+      if (chosen || stale()) return;
+      if (passed.size > 0) { evaluate(); return; }
+      settle(`search timed out after ${Math.round(RACE_HARD_DEADLINE_MS / 1000)}s (${checked}/${total} servers answered)`);
+    }, RACE_HARD_DEADLINE_MS);
 
     // Pick the best probe-passed server now, or wait (bounded) for higher-priority ones.
     const evaluate = () => {
@@ -881,24 +926,7 @@ export function Player() {
         return;
       }
       if (passed.size > 0) { evaluate(); return; }   // a rejected higher-priority server may unblock the best one
-      if (checked >= total) {
-        // Nothing passed the probe. Rather than give up, hand the player the highest-priority server
-        // that did return streams and let its own mirror failover decide (pre-parallel behaviour).
-        const fallbackIdx = ordered.findIndex(q => unproven.has(q.id));
-        if (fallbackIdx >= 0) {
-          const q = ordered[fallbackIdx];
-          passed.set(q.id, unproven.get(q.id));
-          setStatus(q.id, 'ok');
-          choose(fallbackIdx, 'no server passed the probe; using the best extracted stream');
-          return;
-        }
-        raceRunningRef.current = false;
-        setRaceProgress(null);
-        console.warn('[ParallelSearch] All servers exhausted');
-        setAllServersFailed(true);
-        setIsExtracting(false);
-        setExtractError(null);
-      }
+      if (checked >= total) settle('All servers exhausted');
     };
 
     const worker = async () => {
