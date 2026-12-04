@@ -16,6 +16,7 @@ import {
   User,
   Download,
   Layers,
+  CalendarClock,
 } from 'lucide-react';
 import { useWatchPartyStore } from '../store/watchPartyStore';
 import { useProviderStore } from '../store/providerStore';
@@ -29,6 +30,7 @@ import { useEscapeClose } from '../utils/useEscapeClose';
 import { useOfflineFirst } from '../components/downloads/helpers';
 import { normalizeServer } from '../constants/providers';
 import { fxDelay, scrollBehavior } from '../store/effectsStore';
+import { isUnreleased, formatReleaseDate, releaseCountdown } from '../utils/releaseGate';
 
 function CastCard({ person }: { person: any }) {
   const [imgError, setImgError] = useState(false);
@@ -397,6 +399,8 @@ export function MediaDetails() {
   };
 
   const handleWatchParty = async () => {
+    // No point opening a room around something nobody can stream yet.
+    if (notYetOut) return;
     const resolvedImdb =
       (movie as any)?.imdb_id ||
       (movie as any)?.external_ids?.imdb_id ||
@@ -503,6 +507,23 @@ export function MediaDetails() {
     return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
   };
 
+  /**
+   * Release gate — see utils/releaseGate.ts. TMDB lists episodes months ahead of their air date;
+   * playing one used to start the whole parallel server race, which can only fail and which
+   * spends the usage budget. The date decides before anything is searched.
+   */
+  const selectedAirDate: string | undefined =
+    mediaType === 'tv'
+      ? episodes.find(e => e.number === episode)?.airDate
+      : (movie.release_date || undefined);
+  const notYetOut = isUnreleased(selectedAirDate);
+  const releaseDateLabel = formatReleaseDate(selectedAirDate);
+  const releaseSoonLabel = releaseCountdown(selectedAirDate);
+  const unreleasedSubject = mediaType === 'tv' ? `S${season}:E${episode}` : (movie.title || movie.name || 'This title');
+  const unreleasedText = notYetOut
+    ? `${unreleasedSubject} ${mediaType === 'tv' ? 'airs' : 'releases'} on ${releaseDateLabel}${releaseSoonLabel ? ` · ${releaseSoonLabel}` : ''}`
+    : '';
+
   const isLongOverview = (movie.overview || '').length > 200;
 
   const savedNow = getSavedProgress(season, episode);
@@ -517,6 +538,8 @@ export function MediaDetails() {
     : (mediaType === 'tv' ? `Play S${season}:E${episode}` : (finishedNow ? 'Watch Again' : 'Play Now'));
 
   const handlePlay = async () => {
+    // Nothing to search for: the episode/film is not out yet. The notice under the button says when.
+    if (notYetOut) return;
     const resolvedImdb =
       (movie as any)?.imdb_id ||
       (movie as any)?.external_ids?.imdb_id ||
@@ -558,6 +581,8 @@ export function MediaDetails() {
       selectedLanguage: targetLang,
       language: targetLang,
       progress: targetProgress,
+      // Lets the player's release gate answer on its first render instead of refetching.
+      airDate: selectedAirDate,
     };
 
     const params = new URLSearchParams();
@@ -579,7 +604,7 @@ export function MediaDetails() {
   };
 
   const handleDownload = () => {
-    if (!movie) return;
+    if (!movie || notYetOut) return;
     const resolvedImdb =
       (movie as any)?.imdb_id ||
       (movie as any)?.external_ids?.imdb_id ||
@@ -609,20 +634,29 @@ export function MediaDetails() {
     const seasonData = movie.seasons?.find((s: any) => s.season_number === season);
     const totalEpisodes = seasonData?.episode_count || episodes.length || 20;
 
-    const batchTargets: DownloadTarget[] = Array.from({ length: totalEpisodes }, (_, i) => {
-      const epNum = i + 1;
-      const epData = seasonData?.episodes?.find((ep: any) => ep.episode_number === epNum);
-      return {
-        tmdbId: movie.id,
-        title: movie.title || movie.name || '',
-        poster_path: movie.poster_path || '',
-        media_type: 'tv' as const,
-        season,
-        episode: epNum,
-        episodeName: epData?.name,
-        imdbId: resolvedImdb,
-      };
-    });
+    const batchTargets: DownloadTarget[] = Array.from({ length: totalEpisodes }, (_, i) => i + 1)
+      // Episodes that have not aired cannot be downloaded — each one would run a full server
+      // search and fail. Dropping them keeps "Download Season" meaningful mid-season.
+      // The season endpoint is the richer source for dates; fall back to the summary payload.
+      .filter(epNum => !isUnreleased(
+        episodes.find(e => e.number === epNum)?.airDate
+        || seasonData?.episodes?.find((ep: any) => ep.episode_number === epNum)?.air_date
+      ))
+      .map(epNum => {
+        const epData = seasonData?.episodes?.find((ep: any) => ep.episode_number === epNum);
+        return {
+          tmdbId: movie.id,
+          title: movie.title || movie.name || '',
+          poster_path: movie.poster_path || '',
+          media_type: 'tv' as const,
+          season,
+          episode: epNum,
+          episodeName: epData?.name,
+          imdbId: resolvedImdb,
+        };
+      });
+
+    if (batchTargets.length === 0) return;
 
     setDownloadTargets(batchTargets);
     setShowDownloadModal(true);
@@ -774,11 +808,17 @@ export function MediaDetails() {
               marginBottom: 20,
             }}
           >
-            {releaseYear && (
+            {/* Films carry their full release date (series already show it per episode in the
+                picker); it is the thing you look for on something that is not out yet. */}
+            {(mediaType === 'movie' && formatReleaseDate(movie.release_date)) ? (
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: notYetOut ? 'var(--accent)' : undefined }}>
+                <Calendar size={15} /> {formatReleaseDate(movie.release_date)}
+              </span>
+            ) : releaseYear ? (
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                 <Calendar size={15} /> {releaseYear}
               </span>
-            )}
+            ) : null}
             {movie.runtime && (
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                 <Clock size={15} /> {movie.runtime}m
@@ -971,6 +1011,15 @@ export function MediaDetails() {
                             )}
                           </span>
                           {(() => {
+                            // An episode that has not aired can never have progress, and saying
+                            // so in the list stops the trip to a dead Play button.
+                            if (isUnreleased(ep.airDate)) {
+                              return (
+                                <span style={{ flexShrink: 0, whiteSpace: 'nowrap', fontSize: 11, color: 'var(--muted)', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                                  <CalendarClock size={12} /> Not out yet
+                                </span>
+                              );
+                            }
                             const r = getSavedProgress(season, ep.number);
                             if (!r) return null;
                             const done = r.duration > 0 && r.progress / r.duration >= 0.95;
@@ -996,14 +1045,18 @@ export function MediaDetails() {
               {...buttonPressProps}
               className="btn-primary"
               onClick={handlePlay}
+              disabled={notYetOut}
+              title={notYetOut ? unreleasedText : undefined}
               style={{
                 padding: '13px 32px',
                 fontSize: 16,
                 borderRadius: 14,
+                opacity: notYetOut ? 0.45 : 1,
+                cursor: notYetOut ? 'not-allowed' : 'pointer',
               }}
             >
-              <Play size={18} fill="currentColor" />
-              {playLabel}
+              {notYetOut ? <CalendarClock size={18} /> : <Play size={18} fill="currentColor" />}
+              {notYetOut ? 'Not released yet' : playLabel}
             </motion.button>
 
             <motion.button
@@ -1030,7 +1083,8 @@ export function MediaDetails() {
             <motion.button
               {...buttonPressProps}
               onClick={handleDownload}
-              title="Download for offline viewing"
+              disabled={notYetOut}
+              title={notYetOut ? unreleasedText : 'Download for offline viewing'}
               style={{
                 padding: '13px 22px',
                 fontSize: 15,
@@ -1041,11 +1095,15 @@ export function MediaDetails() {
                 background: 'rgba(139,92,247,0.08)',
                 border: '1px solid rgba(139,92,247,0.3)',
                 color: 'var(--accent)',
-                cursor: 'pointer',
+                opacity: notYetOut ? 0.45 : 1,
+                cursor: notYetOut ? 'not-allowed' : 'pointer',
               }}
             >
               <Download size={17} />
               {mediaType === 'tv' ? `Download S${season}E${episode}` : 'Download'}
+              {/* Same badge the rail and the Downloads page carry, so the feature reads as beta
+                  wherever you start it from, not only once you land on the library. */}
+              <span className="dl-beta-badge">Beta</span>
             </motion.button>
 
             {/* Batch download - TV only */}
@@ -1069,9 +1127,38 @@ export function MediaDetails() {
               >
                 <Layers size={17} />
                 Download Season {season}
+                <span className="dl-beta-badge">Beta</span>
               </motion.button>
             )}
           </div>
+
+          {/* Why Play is dead: the thing is not out yet. Says exactly when it will be. */}
+          {notYetOut && (
+            <div
+              role="status"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 10,
+                marginTop: -14,
+                marginBottom: 26,
+                padding: '10px 14px',
+                maxWidth: 520,
+                borderRadius: 12,
+                background: 'rgba(139,92,247,0.07)',
+                border: '1px solid rgba(139,92,247,0.22)',
+                color: 'var(--text)',
+                fontSize: 14,
+              }}
+            >
+              <CalendarClock size={16} style={{ flexShrink: 0, color: 'var(--accent)' }} />
+              <span>
+                {mediaType === 'tv' ? `S${season}:E${episode} hasn't aired yet.` : "This film isn't out yet."}{' '}
+                <strong style={{ fontWeight: 600 }}>{releaseDateLabel}</strong>
+                {releaseSoonLabel ? ` · ${releaseSoonLabel}` : ''}
+              </span>
+            </div>
+          )}
 
           {/* Overview text with Read More toggle */}
           {movie.overview && (

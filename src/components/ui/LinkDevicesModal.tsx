@@ -6,7 +6,9 @@ import {
   Loader2,
   Monitor,
   MonitorSmartphone,
+  Plus,
   Smartphone,
+  Tv,
   Wifi,
   X,
   ArrowLeft,
@@ -21,6 +23,16 @@ import { LINK_DEVICES_ENABLED } from '../../constants/features';
 
 const COMING_SOON = !LINK_DEVICES_ENABLED;
 
+/**
+ * Device ids carry their platform as a prefix (`tv_`, `desktop_`, `android_`,
+ * `ios_`). Ids minted before the TV prefix existed fall back to the name.
+ */
+function DeviceIcon({ id, name, color }: { id: string; name: string; color: string }) {
+  if (id.startsWith('tv_') || /\btv\b/i.test(name)) return <Tv size={17} color={color} />;
+  if (id.startsWith('desktop')) return <Monitor size={17} color={color} />;
+  return <Smartphone size={17} color={color} />;
+}
+
 export function LinkDevicesModal() {
   const activeModal = useModalStore((s) => s.activeModal);
   const closeModal = useModalStore((s) => s.closeModal);
@@ -32,6 +44,7 @@ export function LinkDevicesModal() {
   const linkedDevices = useContinuityStore((s) => s.linkedDevices);
   const isLanMode = useContinuityStore((s) => s.isLanMode);
   const createGroup = useContinuityStore((s) => s.createGroup);
+  const inviteDevice = useContinuityStore((s) => s.inviteDevice);
   const joinGroup = useContinuityStore((s) => s.joinGroup);
   const cancelPairing = useContinuityStore((s) => s.cancelPairing);
   const unlinkDevice = useContinuityStore((s) => s.unlinkDevice);
@@ -41,6 +54,8 @@ export function LinkDevicesModal() {
   const [joinCode, setJoinCode] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  /** Code issued to add a THIRD (or further) device to the existing group. */
+  const [inviteCode, setInviteCode] = useState('');
 
   // Escape steps back one level: create/join -> menu -> closed
   useEscapeClose(isOpen, () => {
@@ -70,6 +85,18 @@ export function LinkDevicesModal() {
       setLoading(false);
     }
   }, [createGroup]);
+
+  const handleInvite = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      setInviteCode(await inviteDevice());
+    } catch {
+      setError('Could not create an invite. Check your internet connection.');
+    } finally {
+      setLoading(false);
+    }
+  }, [inviteDevice]);
 
   const handleJoin = useCallback(async () => {
     if (joinCode.length !== 6) return;
@@ -283,11 +310,7 @@ export function LinkDevicesModal() {
                           borderTop: '1px solid rgba(255, 255, 255, 0.06)',
                         }}
                       >
-                        {d.id.startsWith('desktop') ? (
-                          <Monitor size={17} color="var(--muted)" />
-                        ) : (
-                          <Smartphone size={17} color="var(--muted)" />
-                        )}
+                        <DeviceIcon id={d.id} name={d.name} color="var(--muted)" />
                         <span style={{ flex: 1, fontSize: 13.5, fontWeight: 600, color: 'var(--text)' }}>
                           {d.name}
                         </span>
@@ -348,6 +371,70 @@ export function LinkDevicesModal() {
                     </div>
                   )}
                 </div>
+
+                {/* Add a further device to THIS group — phone + desktop + TV share one group */}
+                {inviteCode ? (
+                  <div
+                    style={{
+                      background: 'rgba(255, 255, 255, 0.04)',
+                      border: '1px solid rgba(255, 255, 255, 0.08)',
+                      borderRadius: 12,
+                      padding: '16px 14px',
+                      textAlign: 'center',
+                      marginBottom: 10,
+                    }}
+                  >
+                    <div style={{ fontSize: 12, color: 'var(--muted)', marginBottom: 8 }}>
+                      Enter this code on the device you want to add
+                    </div>
+                    <div
+                      className="tabular-nums"
+                      style={{
+                        fontSize: 27,
+                        fontWeight: 700,
+                        letterSpacing: '0.3em',
+                        color: 'var(--accent)',
+                        fontFamily: 'monospace',
+                      }}
+                    >
+                      {inviteCode}
+                    </div>
+                    <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 8 }}>
+                      Valid for 10 minutes. Devices already linked stay linked.
+                    </div>
+                  </div>
+                ) : null}
+
+                <motion.button
+                  {...buttonPressProps}
+                  onClick={handleInvite}
+                  disabled={loading}
+                  style={{
+                    width: '100%',
+                    padding: '12px 20px',
+                    borderRadius: 12,
+                    marginBottom: 10,
+                    border: '1px solid rgba(255, 255, 255, 0.1)',
+                    background: 'rgba(255, 255, 255, 0.05)',
+                    color: 'var(--text)',
+                    fontSize: 13.5,
+                    fontWeight: 600,
+                    cursor: loading ? 'default' : 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 8,
+                  }}
+                >
+                  {loading ? <Loader2 size={16} className="spin" /> : <Plus size={16} />}
+                  {inviteCode ? 'New code' : 'Add another device'}
+                </motion.button>
+
+                {error ? (
+                  <div style={{ color: '#f87171', fontSize: 12.5, textAlign: 'center', marginBottom: 10 }}>
+                    {error}
+                  </div>
+                ) : null}
 
                 <motion.button
                   {...buttonPressProps}

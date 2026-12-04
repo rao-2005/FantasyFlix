@@ -16,6 +16,7 @@ import {
   MonitorSmartphone,
   Monitor,
   Smartphone,
+  Tv,
   Link2,
   Link2Off,
   Wifi,
@@ -930,7 +931,9 @@ export function SettingsPage() {
             {otherDevices.map((d) => (
               <Row key={d.id} label={d.name}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  {d.id.startsWith('desktop') ? (
+                  {d.id.startsWith('tv_') || /\btv\b/i.test(d.name) ? (
+                    <Tv size={15} color="var(--muted)" />
+                  ) : d.id.startsWith('desktop') ? (
                     <Monitor size={15} color="var(--muted)" />
                   ) : (
                     <Smartphone size={15} color="var(--muted)" />

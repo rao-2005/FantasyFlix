@@ -1,8 +1,9 @@
 import { AnimatePresence, motion } from 'framer-motion';
-import { ArrowLeft, ChevronDown, HardDrive, MonitorSmartphone, Server, SkipForward, Users, LogOut, Loader2, RefreshCw, Check, X as XIcon, Minus } from 'lucide-react';
+import { ArrowLeft, CalendarClock, ChevronDown, HardDrive, MonitorSmartphone, Server, SkipForward, Users, LogOut, Loader2, RefreshCw, Check, X as XIcon, Minus } from 'lucide-react';
 import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import { useNavigate, useParams, useSearchParams, useLocation } from 'react-router-dom';
-import { fetchMovieDetails, findTmdbByImdbId } from '../api/tmdb';
+import { fetchMovieDetails, fetchSeasonDetails, findTmdbByImdbId } from '../api/tmdb';
+import { isUnreleased, formatReleaseDate, releaseCountdown } from '../utils/releaseGate';
 import { buildEmbedUrl } from '../constants/providers';
 import { useProviderStore } from '../store/providerStore';
 import { normalizeServer } from '../constants/providers';
@@ -163,6 +164,11 @@ export function Player() {
     /** Local path to the downloaded subtitle .vtt file */
     subtitlePath?: string;
     subtitleTracks?: Array<{ label: string; lang: string; path: string }>;
+    /**
+     * Air/release date of exactly what is being played, when the caller already knew it.
+     * Lets the release gate answer on the first render instead of waiting for TMDB.
+     */
+    airDate?: string;
   } | undefined;
 
   // ── Offline mode: when launched from Downloads page with a local file ──
@@ -315,6 +321,18 @@ export function Player() {
       })
       .catch(() => 0);
   }, [id]);
+  // ─── Release gate ───────────────────────────────────────────────────────
+  // The player is reachable without passing the details screen (deep link, next-episode,
+  // a watch-party guest following the host), so the "is it out yet?" check lives here too.
+  // It never blocks the start of a search: searching is the expensive path only when the
+  // title IS out, and waiting for an extra TMDB round trip on every play would cost more
+  // than the rare wasted race. The date is taken from the caller when it is already known,
+  // otherwise it arrives a moment later and stops the race then.
+  const [unreleasedDate, setUnreleasedDate] = useState<string | null>(
+    isUnreleased(locationState?.airDate) ? (locationState?.airDate as string) : null,
+  );
+  const notYetOut = !!unreleasedDate;
+
   const [showSeasons, setShowSeasons] = useState(false);
   const [showEpisodes, setShowEpisodes] = useState(false);
 
@@ -1060,14 +1078,28 @@ export function Player() {
     }
   }, [id, mediaType, season, episode, provider, providers, tryNextProvider, startServerRace, setStatus]);
 
-  const allDownloads = useDownloadStore(s => s.downloads);
+  /**
+   * `downloads` gets a new array identity on every progress tick of every download, so subscribing
+   * to it re-rendered the whole player several times a second during a batch download — and in
+   * offline mode re-ran the effect below, which handed setStreamUrls a fresh array literal and so
+   * rebuilt the video source: the episode you were watching visibly refreshed while later episodes
+   * were being written. Nothing here cares about progress, only about which downloads are finished,
+   * so subscribe to a signature of the completed set and read the array itself non-reactively — a
+   * completion changes the signature, which re-renders and re-reads it.
+   */
+  const completedKey = useDownloadStore(s =>
+    s.downloads.map(d => (d.status === 'completed' ? d.key : '')).join('|'),
+  );
+  const allDownloads = useDownloadStore.getState().downloads;
 
   // In offline mode: serve the local file directly + load downloaded language & local subtitles
   useEffect(() => {
     if (!isOfflineMode || !localFile) return;
     // Convert local path to a file:// URL that the video element can use
     const fileUrl = localFile.startsWith('file://') ? localFile : `file://${localFile}`;
-    setStreamUrls([fileUrl]);
+    // Keep the previous array when the file has not changed: a new literal is a new identity, which
+    // reaches CustomVideoPlayer as a new activeStreamUrl and rebuilds the video source mid-playback.
+    setStreamUrls(prev => (prev.length === 1 && prev[0] === fileUrl ? prev : [fileUrl]));
     setIsExtracting(false);
     setExtractError(null);
 
@@ -1105,14 +1137,25 @@ export function Player() {
     } else {
       setSubtitles([]);
     }
-  }, [isOfflineMode, localFile, locationState?.subtitlePath, locationState?.subtitleTracks, locationState?.selectedLanguage, locationState?.language, allDownloads, id, mediaType, season, episode]);
+  }, [isOfflineMode, localFile, locationState?.subtitlePath, locationState?.subtitleTracks, locationState?.selectedLanguage, locationState?.language, completedKey, id, mediaType, season, episode]);
 
   useEffect(() => {
     if (isOfflineMode) return; // skip online extraction for offline content
+    if (notYetOut) return;     // not aired yet: nothing to find, so nothing is searched
     if (!fallbackToIframe && !allServersFailed) {
       loadStream();
     }
-  }, [loadStream, fallbackToIframe, allServersFailed, isOfflineMode]);
+  }, [loadStream, fallbackToIframe, allServersFailed, isOfflineMode, notYetOut]);
+
+  // The gate can answer after a race has already begun (deep link with no date passed in).
+  // Drop that race the moment the date says the episode is not out.
+  useEffect(() => {
+    if (!notYetOut) return;
+    cancelRace();
+    setIsExtracting(false);
+    setExtractError(null);
+    setFallbackToIframe(false);
+  }, [notYetOut, cancelRace]);
 
   // Live playback position captured from the embedded player's postMessage
   // events. Seeded with the transferred progress so a takeover chain
@@ -1269,6 +1312,26 @@ export function Player() {
     });
   }, [id, mediaType, season]);
 
+  // Release gate: confirm the air/release date of exactly this episode or film. Offline playback
+  // is never gated — a downloaded file in hand beats whatever TMDB says about dates.
+  useEffect(() => {
+    if (!id || isOfflineMode) { setUnreleasedDate(null); return; }
+    let live = true;
+    const seed = isUnreleased(locationState?.airDate) ? (locationState?.airDate as string) : null;
+    setUnreleasedDate(seed);
+
+    const lookup = mediaType === 'tv'
+      ? fetchSeasonDetails(detailsId, season).then((d: any) =>
+          d?.episodes?.find((e: any) => e.episode_number === episode)?.air_date as string | undefined)
+      : fetchMovieDetails(detailsId, 'movie').then((d: any) => d?.release_date as string | undefined);
+
+    lookup
+      .then(date => { if (live) setUnreleasedDate(isUnreleased(date) ? (date as string) : null); })
+      .catch(() => { /* unknown date never blocks playback */ });
+
+    return () => { live = false; };
+  }, [id, detailsId, mediaType, season, episode, isOfflineMode, locationState?.airDate]);
+
   // ─── Continuity heartbeat ──────────────────────────────────────────────
   // Fetch metadata and broadcast playback state to linked devices.
   useEffect(() => {
@@ -1370,7 +1433,7 @@ export function Player() {
         .map(([s, eps]) => [s, eps.sort((a, b) => a - b)])
     );
     return sorted;
-  }, [isOfflineMode, allDownloads, id, mediaType]);
+  }, [isOfflineMode, completedKey, id, mediaType]);
 
   // Download quality label for offline pill
   const offlineQuality = useMemo(() => {
@@ -1381,7 +1444,7 @@ export function Player() {
       (mediaType === 'movie' || (d.season === season && d.episode === episode))
     );
     return dl?.quality || locationState?.quality || null;
-  }, [isOfflineMode, allDownloads, id, mediaType, season, episode, locationState?.quality]);
+  }, [isOfflineMode, completedKey, id, mediaType, season, episode, locationState?.quality]);
 
   // Navigate to a different downloaded episode, carrying localFile in state
   const gotoOfflineEpisode = useCallback((s: number, ep: number) => {
@@ -1408,7 +1471,7 @@ export function Player() {
     });
     setShowSeasons(false);
     setShowEpisodes(false);
-  }, [allDownloads, id, navigate, locationState]);
+  }, [completedKey, id, navigate, locationState]);
 
   // ─── "Next Episode" overlay (TV only) ──────────────────────────────────
   // Appears during the last minute of an episode. Provider-agnostic: driven
@@ -1948,8 +2011,44 @@ export function Player() {
         </div>
       )}
 
+      {/* ── Not out yet ── Reached by deep link, next-episode or a watch-party follow. No
+          server is searched (see the release gate above); the date is the whole answer. */}
+      {notYetOut && !playbackTakenOver && (
+        <div
+          style={{
+            width: '100%', height: '100%',
+            display: 'flex', flexDirection: 'column',
+            alignItems: 'center', justifyContent: 'center',
+            gap: 14, padding: 32, textAlign: 'center',
+          }}
+          onClick={e => e.stopPropagation()}
+        >
+          <CalendarClock size={44} style={{ color: 'var(--accent, #8b5cf6)' }} />
+          <div style={{ fontSize: 20, fontWeight: 600, color: '#f3f1fa' }}>
+            {mediaType === 'tv' ? `S${season}:E${episode} hasn't aired yet` : `${movieTitle || 'This film'} isn't out yet`}
+          </div>
+          <div style={{ fontSize: 15, color: '#b9b4c7' }}>
+            {mediaType === 'tv' ? 'Airs on ' : 'Releases on '}
+            <strong style={{ color: '#f3f1fa', fontWeight: 600 }}>{formatReleaseDate(unreleasedDate)}</strong>
+            {releaseCountdown(unreleasedDate) ? ` · ${releaseCountdown(unreleasedDate)}` : ''}
+          </div>
+          <button
+            onClick={handleBack}
+            style={{
+              marginTop: 10, display: 'flex', alignItems: 'center', gap: 7,
+              background: 'transparent', color: '#c9c5d6',
+              border: '1px solid rgba(255,255,255,0.14)', borderRadius: 10,
+              padding: '10px 16px', fontSize: 13, fontWeight: 500,
+              cursor: 'pointer', fontFamily: 'inherit',
+            }}
+          >
+            <ArrowLeft size={14} /> Back
+          </button>
+        </div>
+      )}
+
       {/* In-app Player for all providers vs. iFrame fallback */}
-      {!playbackTakenOver && (
+      {!notYetOut && !playbackTakenOver && (
         !fallbackToIframe ? (
           allServersFailed ? (
             <div

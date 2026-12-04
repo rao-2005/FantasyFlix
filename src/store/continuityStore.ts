@@ -25,13 +25,22 @@ import { LINK_DEVICES_ENABLED } from '../constants/features';
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
+/**
+ * The Android TV app runs this same renderer, so "desktop" here can actually be
+ * a TV. The id prefix is what the UI uses to pick a device icon, so it has to
+ * say which one this is. Existing installs keep the id they already persisted.
+ */
+const isTvDevice = (): boolean =>
+  typeof window !== 'undefined' &&
+  !!((window as any).electronAPI?.isTV || (window as any).electronAPI?.platform === 'android-tv');
+
 const generateDeviceId = (): string => {
   const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
   let id = '';
   for (let i = 0; i < 16; i++) {
     id += chars[Math.floor(Math.random() * chars.length)];
   }
-  return `desktop_${id}`;
+  return `${isTvDevice() ? 'tv' : 'desktop'}_${id}`;
 };
 
 const generateGroupId = (): string => {
@@ -48,12 +57,15 @@ const generatePairingCode = (): string => {
 };
 
 const getDeviceName = (): string => {
+  const fallback = isTvDevice() ? 'Android TV' : 'Desktop';
   try {
-    // In Electron with nodeIntegration, we can access os.hostname
+    // In Electron with nodeIntegration we can read os.hostname. On Android TV the
+    // shim in web-shim/tv-bridge.js serves the same module, backed by the native
+    // device name.
     const os = window.require('os');
-    return os.hostname() || 'Desktop';
+    return os.hostname() || fallback;
   } catch {
-    return 'Desktop';
+    return fallback;
   }
 };
 
@@ -134,6 +146,12 @@ interface ContinuityState {
 
   // Actions — Pairing
   createGroup: () => Promise<string>;
+  /**
+   * Issue a fresh pairing code for the group this device is ALREADY in, so a
+   * third (or fourth) device can join without breaking the existing link.
+   * Falls back to createGroup() when this device is not linked yet.
+   */
+  inviteDevice: () => Promise<string>;
   joinGroup: (code: string) => Promise<boolean>;
   cancelPairing: () => Promise<void>;
   unlinkDevice: () => Promise<void>;
@@ -393,6 +411,58 @@ export const useContinuityStore = create<ContinuityState>()(
             // Desktop: start + advertise LAN server now that we're linked
             setLanServerActive(true, state.deviceId, state.deviceName);
             advertiseLanServer(groupId, state.deviceId);
+          }
+        }, PEER_WAIT_POLL_MS);
+
+        return code;
+      },
+
+      inviteDevice: async () => {
+        const { deviceGroupId, isLinked, deviceId } = get();
+
+        // Not linked to anything yet — an invite is just a normal pairing.
+        if (!deviceGroupId || !isLinked) return get().createGroup();
+
+        // Replace any invite already in flight. The group itself is untouched:
+        // _pendingGroupId stays null, so cancelPairing() can never delete it.
+        stopPeerWait();
+        const previousCode = get().pendingCode;
+        if (previousCode) deleteDocument('pairingCodes', previousCode).catch(() => {});
+
+        const code = generatePairingCode();
+        await setDocument('pairingCodes', code, {
+          groupId: deviceGroupId,
+          createdAt: Date.now(),
+        });
+        set({ pendingCode: code });
+
+        // Watch for the invited device to register, then refresh the roster.
+        const knownIds = new Set(get().linkedDevices.map(d => d.id));
+        knownIds.add(deviceId);
+        const startedAt = Date.now();
+        _peerWaitInterval = setInterval(async () => {
+          const state = get();
+          if (state.pendingCode !== code || state.deviceGroupId !== deviceGroupId) {
+            stopPeerWait();
+            return;
+          }
+          if (Date.now() - startedAt > PAIRING_CODE_TTL_MS) {
+            stopPeerWait();
+            set({ pendingCode: null });
+            deleteDocument('pairingCodes', code).catch(() => {});
+            return;
+          }
+          const doc = await getDocument('deviceGroups', deviceGroupId);
+          if (!doc.exists || !doc.data || doc.networkError) return;
+          const devices = parseDevices(doc.data);
+          if (devices.some(d => !knownIds.has(d.id))) {
+            stopPeerWait();
+            deleteDocument('pairingCodes', code).catch(() => {});
+            set({
+              pendingCode: null,
+              linkedDevices: devices,
+              remoteDeviceName: firstOtherDeviceName(devices, state.deviceId),
+            });
           }
         }, PEER_WAIT_POLL_MS);
 

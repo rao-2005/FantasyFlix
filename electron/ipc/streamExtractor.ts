@@ -1115,6 +1115,15 @@ export function headersForUrl(rawUrl: string, base: Record<string, any> = {}): R
       return withRef('https://embed.filmu.in/', 'https://embed.filmu.in');
     }
 
+    // 2d'. VidFast CDNs: 403 without the VidFast page as Referer. Without this rule its segments
+    // matched no host rule at all, so they went out with no Referer (or, for .m3u8 paths, rule 6's
+    // nextgencloudfabric one) and a share of them 403'd — playback flickered as hls.js dropped and
+    // recovered, and downloads baked the same gaps into the file. The phone already had the rule
+    // (utils/streamHeaders.ts); desktop embeds vidfast.pro, so it is that origin here.
+    if (host.includes('vidfast.') || host.includes('goldenkite.top')) {
+      return withRef('https://vidfast.pro/', 'https://vidfast.pro');
+    }
+
     // 2e. Vidora CDNs and API
     if (
       host.includes('vidora.ac') ||
