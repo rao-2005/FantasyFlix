@@ -170,6 +170,12 @@ object StreamProxy {
         if (host.contains("filmu.in") || host.contains("rousav.tech") || host.contains("animecurx.tech"))
             return Policy("https://embed.filmu.in/", "https://embed.filmu.in")
 
+        // 2d'. VidFast: its CDNs 403 without the VidFast page as Referer. Without this rule its
+        // segments matched no host policy, went out bare, and a share of them 403'd — playback
+        // flickered as the player dropped and recovered. Same rule as desktop and phone.
+        if (host.contains("vidfast.") || host.contains("goldenkite.top"))
+            return Policy("https://vidfast.pro/", "https://vidfast.pro")
+
         // 3. VidLink CDNs: MUST NOT send Referer/Origin (otherwise 429)
         if (host.contains("hakunaymatata.com")) return Policy(null, null, stripReferer = true)
         if (host.contains("vidlink.pro")) return Policy("https://vidlink.pro/", "https://vidlink.pro")
