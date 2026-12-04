@@ -53,13 +53,7 @@
     'html[data-platform="tv"] ::-webkit-scrollbar{display:none;}' +
     'html[data-platform="tv"]{-webkit-tap-highlight-color:transparent;overscroll-behavior:none;}' +
     'html[data-platform="tv"] body{-webkit-user-select:none;user-select:none;}' +
-    'html[data-platform="tv"] input,html[data-platform="tv"] textarea{-webkit-user-select:text;user-select:text;}' +
-    // The desktop CSS always puts brightness(1) saturate(1) contrast(1) on <video> for the in-app
-    // brightness boost. Numerically a no-op, but any filter makes the WebView composite the video
-    // through the GPU instead of handing it to the TV's hardware video plane, which costs frames
-    // on TV boxes. Only filter while a boost is actually set (AppBrightnessOverlay writes the
-    // variables onto <html> then).
-    'html[data-platform="tv"]:not([style*="--app-video-brightness"]) video{filter:none !important;}';
+    'html[data-platform="tv"] input,html[data-platform="tv"] textarea{-webkit-user-select:text;user-select:text;}';
 
   var style = document.createElement('style');
   style.setAttribute('data-flix-tv-theme', '');
