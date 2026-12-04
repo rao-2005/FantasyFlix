@@ -15,7 +15,6 @@ import { NoNetworkPage } from './pages/NoNetworkPage';
 import { ContinuityBanner } from './components/ContinuityBanner';
 import { UpdatePrompt } from './components/ui/UpdatePrompt';
 import { FirstTimeDisclaimerModal } from './components/ui/FirstTimeDisclaimerModal';
-import { AppBrightnessOverlay } from './components/AppBrightnessOverlay';
 import { WatchPartyModal } from './components/ui/WatchPartyModal';
 import { LinkDevicesModal } from './components/ui/LinkDevicesModal';
 import { ErrorBoundary } from './components/ui/ErrorBoundary';
@@ -352,7 +351,6 @@ export default function App() {
       <DownloadToast />
       <WatchPartyNotice />
       <FirstTimeDisclaimerModal />
-      <AppBrightnessOverlay />
       <Layout />
     </HashRouter>
   );

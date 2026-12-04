@@ -878,18 +878,6 @@ h3 {
   100% { transform: translate3d(100%, 0, 0); }
 }
 
-/* ─── In-app brightness boost ─────────────────────────────────────────────────
-   Applied to the picture only. Brightening the whole window (the old full-screen
-   backdrop-filter) also brightened the controls and washed the colours out of the film; see
-   AppBrightnessOverlay for the split between brightness, saturation and contrast. The variables
-   are absent at or below 1, so this is an exact no-op until the viewer boosts. */
-video {
-  filter:
-    brightness(var(--app-video-brightness, 1))
-    saturate(var(--app-video-saturate, 1))
-    contrast(var(--app-video-contrast, 1));
-}
-
 /* ─── Hero skeleton ───────────────────────────────────────────────────────────
    The banner arrives from the network, and until it did the page simply had no banner: rows
    started at the top and were shoved down when it landed. This stands in its place at exactly the
@@ -1775,9 +1763,8 @@ button {
 @media (prefers-reduced-motion: reduce) { .player-ui-projector .pj-seek-num { animation: none; } }
 .player-ui-projector .pj-seek-arrow { width: 15px; height: 15px; margin: 0 -5px; }
 
-/* Volume & Brightness HUDs: matching slim vertical rails mirrored on right / left edges */
-.player-ui-projector .pj-vhud,
-.app-bhud {
+/* Volume HUD: slim vertical rail on the right edge */
+.player-ui-projector .pj-vhud {
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1799,20 +1786,7 @@ button {
   top: calc(50% - 84px);
   right: 40px;
 }
-.app-bhud {
-  position: fixed;
-  top: calc(50% - 84px);
-  left: 40px;
-  z-index: 2147483645;
-  pointer-events: none;
-  opacity: 0;
-}
-.app-bhud[data-on="true"] {
-  opacity: 1;
-  transform: translateY(0);
-}
-.player-ui-projector .pj-vhud-val,
-.app-bhud-val {
+.player-ui-projector .pj-vhud-val {
   min-width: 0;
   text-align: center;
   font-size: 12px;
@@ -1820,10 +1794,8 @@ button {
   font-variant-numeric: tabular-nums;
   color: #f3f1fa;
 }
-.player-ui-projector .pj-vhud-icon,
-.app-bhud-icon { display: grid; place-items: center; }
-.player-ui-projector .pj-vhud-bar,
-.app-bhud-bar {
+.player-ui-projector .pj-vhud-icon { display: grid; place-items: center; }
+.player-ui-projector .pj-vhud-bar {
   flex: 1;
   width: 4px;
   border-radius: 2px;
@@ -1832,8 +1804,7 @@ button {
   display: flex;
   align-items: flex-end;
 }
-.player-ui-projector .pj-vhud-bar i,
-.app-bhud-bar i {
+.player-ui-projector .pj-vhud-bar i {
   display: block;
   width: 100%;
   height: 0;
@@ -2654,8 +2625,7 @@ html[data-fx="off"] *::after {
   transition-delay: 0s !important;
   scroll-behavior: auto !important;
 }
-/* The brightness control is built on a backdrop filter, so it is left working. */
-html[data-fx="off"] *:not(.app-brightness-filter),
+html[data-fx="off"] *,
 html[data-fx="off"] *::before,
 html[data-fx="off"] *::after {
   backdrop-filter: none !important;
@@ -2664,7 +2634,7 @@ html[data-fx="off"] *::after {
 html[data-fx="off"] [style*="box-shadow"] {
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45) !important;
 }
-html[data-fx="off"] [style*="blur("]:not(.app-brightness-filter) {
+html[data-fx="off"] [style*="blur("] {
   filter: none !important;
 }
 /* Player menus and submenus: solid black instead of frosted glass. */

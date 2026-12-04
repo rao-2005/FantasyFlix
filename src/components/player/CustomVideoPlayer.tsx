@@ -1735,7 +1735,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       // Don't intercept if user is typing in an input
       if (['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement)?.tagName)) return;
 
-      // Ignore modified combos: Alt/Shift + Up/Down are app brightness, handled globally.
+      // Ignore modified combos (Alt/Shift + Up/Down).
       if (e.altKey || e.ctrlKey || e.metaKey) return;
       if (e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) return;
 
