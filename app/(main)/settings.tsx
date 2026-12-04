@@ -4,7 +4,6 @@ import * as Application from 'expo-application';
 import Constants from 'expo-constants';
 import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
-import * as Updates from 'expo-updates';
 import React, { useCallback, useEffect, useState, useRef } from 'react';
 import {
   ActivityIndicator,
@@ -39,6 +38,7 @@ import { useDownloadStore } from '../../store/downloadStore';
 import { useHistoryStore } from '../../store/historyStore';
 import { useUpdateStore } from '../../store/updateStore';
 import { AnimatedButton } from '../../components/ui/AnimatedButton';
+import BetaTag from '../../components/ui/BetaTag';
 import { AnimatedCard } from '../../components/ui/AnimatedCard';
 import { LinkDevicesSheet } from '../../components/ui/LinkDevicesSheet';
 import { useContinuityStore } from '../../store/continuityStore';
@@ -77,6 +77,9 @@ export default function MySpaceScreen() {
   const {
     isChecking,
     isDownloading,
+    downloadProgress,
+    downloadedBytes,
+    totalBytes,
     updateReadyToInstall,
     message,
     checkAndDownloadUpdates,
@@ -114,8 +117,12 @@ export default function MySpaceScreen() {
     }).catch(() => setDeviceId('Unknown'));
   }, []);
 
-  const appVersion = Constants?.expoConfig?.version || Application.nativeApplicationVersion || '1.1.0';
-  const buildNumber = Constants?.expoConfig?.ios?.buildNumber || Constants?.expoConfig?.android?.versionCode || '1.1.0';
+  // Prefer what the installed binary reports — after a GitHub update the
+  // running APK is the source of truth, not the bundled config.
+  const appVersion = Application.nativeApplicationVersion || Constants?.expoConfig?.version || '1.1.0';
+  const buildNumber = Platform.OS === 'android'
+    ? (Application.nativeBuildVersion || Constants?.expoConfig?.android?.versionCode || '1.1.0')
+    : (Constants?.expoConfig?.ios?.buildNumber || '1.1.0');
 
   const handleResume = (item: any) => {
     router.push({
@@ -386,9 +393,12 @@ export default function MySpaceScreen() {
                   <Ionicons name="cloud-download-outline" size={20} color={theme.colors.primary} />
                 </View>
                 <View>
-                  <Text style={[styles.label, { color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.bodyBold, fontSize: 15 }]}>
-                    My Downloads
-                  </Text>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    <Text style={[styles.label, { color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.bodyBold, fontSize: 15 }]}>
+                      My Downloads
+                    </Text>
+                    <BetaTag color={theme.colors.primary} />
+                  </View>
                   <Text style={[styles.value, { color: theme.colors.textSecondary, fontFamily: theme.typography.fontFamily.body, fontSize: 12 }]}>
                     Saved movies &amp; episodes for offline viewing
                   </Text>
@@ -447,6 +457,13 @@ export default function MySpaceScreen() {
                 <Text style={[styles.label, { color: theme.colors.textSecondary, fontFamily: theme.typography.fontFamily.body }]}>OS Build</Text>
                 <Text style={[styles.value, { color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.bodyMedium }]}>{Platform.OS.toUpperCase()} {buildNumber}</Text>
               </View>
+              <View style={[styles.divider, { backgroundColor: theme.colors.border }]} />
+              <View style={styles.row}>
+                <Text style={[styles.label, { color: theme.colors.textSecondary, fontFamily: theme.typography.fontFamily.body }]}>Update Channel</Text>
+                <Text style={[styles.value, { color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.bodyMedium }]}>
+                  {Platform.OS === 'android' ? 'GitHub Releases' : 'Expo OTA'}
+                </Text>
+              </View>
             </View>
 
             {/* ── System Updates Section ── */}
@@ -455,11 +472,41 @@ export default function MySpaceScreen() {
             </Text>
             <View style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border, padding: 20 }]}>
               <Text style={[styles.infoText, { color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.body, lineHeight: 20 }]}>
-                Small UI changes and bug fixes download and install automatically in the background.
+                {Platform.OS === 'android'
+                  ? 'Updates download automatically when you open and close the app, and install on the next launch.'
+                  : 'Small UI changes and bug fixes download and install automatically in the background.'}
               </Text>
 
               {message ? (
                 <Text style={[styles.messageText, { color: theme.colors.accent, fontFamily: theme.typography.fontFamily.bodyBold }]}>{message}</Text>
+              ) : null}
+
+              {isDownloading ? (
+                <View style={styles.progressBlock} accessibilityRole="progressbar">
+                  <View style={[styles.progressTrack, { backgroundColor: theme.colors.border }]}>
+                    <View
+                      style={[
+                        styles.progressFill,
+                        {
+                          backgroundColor: theme.colors.accent,
+                          // Without a content-length the bar shows a small
+                          // sliver rather than sitting at a dead zero.
+                          width: `${totalBytes > 0 ? Math.round(Math.min(Math.max(downloadProgress, 0), 1) * 100) : 8}%`,
+                        },
+                      ]}
+                    />
+                  </View>
+                  <View style={styles.progressMeta}>
+                    <Text style={[styles.progressText, { color: theme.colors.textSecondary, fontFamily: theme.typography.fontFamily.body }]}>
+                      {totalBytes > 0 ? `${Math.round(Math.min(Math.max(downloadProgress, 0), 1) * 100)}%` : 'Starting...'}
+                    </Text>
+                    {totalBytes > 0 ? (
+                      <Text style={[styles.progressText, { color: theme.colors.textSecondary, fontFamily: theme.typography.fontFamily.body }]}>
+                        {(downloadedBytes / (1024 * 1024)).toFixed(1)} MB / {(totalBytes / (1024 * 1024)).toFixed(1)} MB
+                      </Text>
+                    ) : null}
+                  </View>
+                </View>
               ) : null}
 
               {updateReadyToInstall ? (
@@ -669,6 +716,27 @@ const styles = StyleSheet.create({
     fontSize: 14,
     marginBottom: 16,
     textAlign: 'center',
+  },
+  progressBlock: {
+    marginBottom: 16,
+  },
+  progressTrack: {
+    width: '100%',
+    height: 8,
+    borderRadius: 4,
+    overflow: 'hidden',
+  },
+  progressFill: {
+    height: '100%',
+    borderRadius: 4,
+  },
+  progressMeta: {
+    marginTop: 8,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+  },
+  progressText: {
+    fontSize: 13,
   },
   updateButton: {
     height: 50,

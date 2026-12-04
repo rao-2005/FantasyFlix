@@ -43,6 +43,7 @@ export function LinkDevicesSheet({ visible, onClose }: LinkDevicesSheetProps) {
   const pendingCode = useContinuityStore(s => s.pendingCode);
   const isLanMode = useContinuityStore(s => s.isLanMode);
   const createGroup = useContinuityStore(s => s.createGroup);
+  const inviteDevice = useContinuityStore(s => s.inviteDevice);
   const joinGroup = useContinuityStore(s => s.joinGroup);
   const cancelPairing = useContinuityStore(s => s.cancelPairing);
   const unlinkDevice = useContinuityStore(s => s.unlinkDevice);
@@ -51,6 +52,8 @@ export function LinkDevicesSheet({ visible, onClose }: LinkDevicesSheetProps) {
   const [pairingCode, setPairingCode] = useState('');
   const [joinCode, setJoinCode] = useState('');
   const [loading, setLoading] = useState(false);
+  /** Code issued to add a THIRD (or further) device to the existing group. */
+  const [inviteCode, setInviteCode] = useState('');
 
   const handleCreate = useCallback(async () => {
     setLoading(true);
@@ -65,6 +68,17 @@ export function LinkDevicesSheet({ visible, onClose }: LinkDevicesSheetProps) {
       setLoading(false);
     }
   }, [createGroup]);
+
+  const handleInvite = useCallback(async () => {
+    setLoading(true);
+    try {
+      setInviteCode(await inviteDevice());
+    } catch {
+      Alert.alert('Could not create an invite', 'Check your internet connection and try again.');
+    } finally {
+      setLoading(false);
+    }
+  }, [inviteDevice]);
 
   const handleJoin = useCallback(async () => {
     if (joinCode.length !== 6) return;
@@ -162,7 +176,7 @@ export function LinkDevicesSheet({ visible, onClose }: LinkDevicesSheetProps) {
             {otherDevices.map(d => (
               <View key={d.id} style={[styles.deviceRow, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border }]}>
                 <Ionicons
-                  name={d.id.startsWith('desktop') ? 'desktop-outline' : 'phone-portrait-outline'}
+                  name={deviceIconName(d.id, d.name)}
                   size={18}
                   color={theme.colors.textSecondary}
                 />
@@ -177,6 +191,36 @@ export function LinkDevicesSheet({ visible, onClose }: LinkDevicesSheetProps) {
           <Text style={[styles.hint, { color: theme.colors.textSecondary, fontFamily: theme.typography.fontFamily.body }]}>
             When you watch something on another linked device, a "Continue watching here" banner will appear on this device.
           </Text>
+
+          {/* Add a further device to THIS group — phone + desktop + TV share one group */}
+          {inviteCode ? (
+            <View style={[styles.inviteCard, { borderColor: theme.colors.border }]}>
+              <Text style={[styles.hint, { color: theme.colors.textSecondary, fontFamily: theme.typography.fontFamily.body, marginBottom: 8 }]}>
+                Enter this code on the device you want to add
+              </Text>
+              <Text style={[styles.inviteCode, { color: theme.colors.primary, fontFamily: theme.typography.fontFamily.bodyBold }]}>
+                {inviteCode}
+              </Text>
+              <Text style={[styles.hint, { color: theme.colors.textMuted, fontFamily: theme.typography.fontFamily.body, marginTop: 8 }]}>
+                Valid for 10 minutes. The devices already linked stay linked.
+              </Text>
+            </View>
+          ) : null}
+
+          <TouchableOpacity
+            onPress={handleInvite}
+            disabled={loading}
+            style={[styles.inviteBtn, { borderColor: theme.colors.border }]}
+          >
+            {loading ? (
+              <ActivityIndicator size="small" color={theme.colors.textPrimary} />
+            ) : (
+              <Ionicons name="add-circle-outline" size={18} color={theme.colors.textPrimary} />
+            )}
+            <Text style={[styles.inviteBtnText, { color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.bodyMedium }]}>
+              {inviteCode ? 'New Code' : 'Add Another Device'}
+            </Text>
+          </TouchableOpacity>
 
           <TouchableOpacity
             onPress={handleUnlink}
@@ -340,6 +384,17 @@ export function LinkDevicesSheet({ visible, onClose }: LinkDevicesSheetProps) {
   );
 }
 
+/**
+ * Device ids carry their platform as a prefix (`tv_`, `desktop_`, `android_`,
+ * `ios_`), so the roster can show what each peer actually is. Ids minted before
+ * the TV prefix existed fall back to the device name.
+ */
+const deviceIconName = (id: string, name: string): any => {
+  if (id.startsWith('tv_') || /\btv\b/i.test(name)) return 'tv-outline';
+  if (id.startsWith('desktop')) return 'desktop-outline';
+  return 'phone-portrait-outline';
+};
+
 const styles = StyleSheet.create({
   sheetContent: {
     paddingHorizontal: 24,
@@ -482,6 +537,30 @@ const styles = StyleSheet.create({
   lanBadgeText: {
     fontSize: 11,
     fontWeight: '600',
+  },
+  inviteCard: {
+    borderWidth: 1,
+    borderRadius: 14,
+    padding: 16,
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  inviteCode: {
+    fontSize: 28,
+    letterSpacing: 8,
+  },
+  inviteBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    padding: 14,
+    borderRadius: 14,
+    borderWidth: 1,
+    marginBottom: 12,
+  },
+  inviteBtnText: {
+    fontSize: 15,
   },
   unlinkBtn: {
     flexDirection: 'row',

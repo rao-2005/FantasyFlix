@@ -2,7 +2,7 @@
   "expo": {
     "name": "FantasyFlix",
     "slug": "MovieRecommendation",
-    "version": "1.2.4",
+    "version": "1.2.7",
     "orientation": "default",
     "icon": "./assets/images/icon.png",
     "scheme": "movierecommendation",
@@ -15,10 +15,11 @@
         "CADisableMinimumFrameDurationOnPhone": true,
         "ITSAppUsesNonExemptEncryption": false
       },
-      "buildNumber": "1.2.6",
+      "buildNumber": "1.2.7",
       "runtimeVersion": "1.1.0"
     },
     "android": {
+      "icon": "./assets/images/android-icon.png",
       "adaptiveIcon": {
         "backgroundColor": "#11101C",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
@@ -34,8 +35,10 @@
         "com.samsung.android.multistar.keep_process_alive": "true",
         "google_analytics_automatic_screen_reporting_enabled": "false"
       },
-      "versionCode": 124,
-      "runtimeVersion": "1.1.0"
+      "versionCode": 127,
+      "permissions": [
+        "android.permission.REQUEST_INSTALL_PACKAGES"
+      ]
     },
     "web": {
       "output": "static",
@@ -56,6 +59,7 @@
         }
       ],
       "expo-updates",
+      "./plugins/withAndroidGithubUpdates",
       "expo-video",
       "react-native-vlc-media-player"
     ],

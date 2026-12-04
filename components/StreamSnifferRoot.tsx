@@ -2,6 +2,7 @@ import React, { useRef } from 'react';
 import { View, StyleSheet, Dimensions, Platform } from 'react-native';
 import { WebView, WebViewMessageEvent } from 'react-native-webview';
 import { useStreamExtractorStore, SniffedStream } from '../store/streamExtractorStore';
+import { MUTE_MEDIA_JS } from '../constants/snifferScripts';
 
 const { width: SW, height: SH } = Dimensions.get('window');
 
@@ -276,7 +277,9 @@ export default function StreamSnifferRoot() {
         sharedCookiesEnabled={true}
         // Inject sniffer hooks into all frames
         injectedJavaScript={SNIFFER_JS}
-        injectedJavaScriptBeforeContentLoaded={SNIFFER_JS}
+        // Silent from the first frame: the provider page is a real player and autoplays with sound.
+        injectedJavaScriptBeforeContentLoaded={MUTE_MEDIA_JS + SNIFFER_JS}
+        injectedJavaScriptBeforeContentLoadedForMainFrameOnly={false}
         // Also inject into sub-frames (iframes) on Android
         injectedJavaScriptForMainFrameOnly={false}
         // ── NATIVE-LEVEL URL INTERCEPTION ──

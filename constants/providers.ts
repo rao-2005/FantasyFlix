@@ -66,12 +66,14 @@ export const PROVIDER_CONFIG_URL =
 
 /** Local fallback — used when the remote fetch fails or hasn't run yet. */
 export const DEFAULT_PROVIDERS: ProviderConfig[] = [
+  // VaPlayer was replaced by VidFast (as on desktop). The provider store only keeps servers listed
+  // here, so a remote config that still carries VaPlayer cannot bring it back.
   {
-    id: 'vaplayer',
-    name: 'VaPlayer',
+    id: 'vidfast',
+    name: 'VidFast',
     enabled: true,
-    movieUrl: 'https://vaplayer.ru/embed/movie/{tmdbId}',
-    tvUrl: 'https://vaplayer.ru/embed/tv/{tmdbId}/{season}/{episode}',
+    movieUrl: 'https://vidfast.vc/movie/{tmdbId}?autoplay=true',
+    tvUrl: 'https://vidfast.vc/tv/{tmdbId}/{season}/{episode}?autoplay=true',
   },
   {
     id: 'viduki',

@@ -246,8 +246,50 @@ export function getVidukiWasmExtractorHtml(params: {
 <head><meta charset="utf-8"></head>
 <body>
 <script>
+${getVidukiWasmExtractorScript(params)}
+</script>
+</body>
+</html>`;
+}
+
+/**
+ * The bridge as a bare script, for injecting into a real https://viduki.net page.
+ *
+ * Inline HTML with `baseUrl` only pretends to be on viduki.net: its requests go out with no real
+ * origin, and the site refused them ("Failed to fetch"), so the bridge never got past its first
+ * request. Run inside a page actually loaded from viduki.net, the fetches are same-site, exactly
+ * as the site's own player makes them.
+ */
+// viduki.net 301s to www.viduki.net, so load the www page directly (its origin is what the
+// multilang API's CORS check echoes back).
+export const VIDUKI_BRIDGE_PAGE = 'https://www.viduki.net/makima-manifest.json';
+
+export function getVidukiWasmExtractorScript(params: {
+  tmdbId: number | string;
+  imdbId?: string;
+  type: 'movie' | 'tv';
+  season?: number;
+  episode?: number;
+}): string {
+  const { tmdbId, imdbId = '', type, season = 1, episode = 1 } = params;
+  const tmdbEndpoint =
+    type === 'tv'
+      ? `/tv/${encodeURIComponent(tmdbId)}/${encodeURIComponent(season)}/${encodeURIComponent(episode)}`
+      : `/movie/${encodeURIComponent(tmdbId)}`;
+  const imdbEndpoint = imdbId
+    ? type === 'tv'
+      ? `/tv/${encodeURIComponent(imdbId)}/${encodeURIComponent(season)}/${encodeURIComponent(episode)}`
+      : `/movie/${encodeURIComponent(imdbId)}`
+    : '';
+
+  return `
 (async function() {
-  var MAIN_ORIGIN = 'https://viduki.net';
+  if (window.__vidukiBridgeRan) return;
+  window.__vidukiBridgeRan = true;
+  // Fetch from the origin this page really is on, so every request is same-origin (www or not).
+  var __h = location.hostname;
+  var __pageOrigin = (__h === 'viduki.net' || __h.slice(-11) === '.viduki.net') ? location.origin : 'https://www.viduki.net';
+  var MAIN_ORIGIN = __pageOrigin;
   var MULTILANG_API = 'https://multilang-api.viduki.net';
 
   function postMsg(data) {
@@ -357,6 +399,37 @@ export function getVidukiWasmExtractorHtml(params: {
     return null;
   }
 
+  // The same proof-of-work, hashed natively. The pure-JS loop above runs up to 100,000 SHA-256s
+  // twice per extraction; on a phone WebView that alone could outlast the bridge's timeout, which
+  // dropped Viduki to the sniffer (one stream, no language list). WebCrypto does the same work in
+  // native code, in batches so the event loop is not flooded with 100k pending promises.
+  async function solveAltchaFast(challengeObj) {
+    if (!(window.crypto && window.crypto.subtle && window.TextEncoder)) return solveAltcha(challengeObj);
+    var maxNumber = challengeObj.maxnumber || 100000;
+    var salt = challengeObj.salt || '';
+    var target = challengeObj.challenge;
+    var enc = new TextEncoder();
+    var BATCH = 2000;
+    for (var start = 0; start < maxNumber; start += BATCH) {
+      var end = Math.min(maxNumber, start + BATCH);
+      var jobs = [];
+      for (var n = start; n < end; n++) jobs.push(crypto.subtle.digest('SHA-256', enc.encode(salt + n)));
+      var digests = await Promise.all(jobs);
+      for (var i = 0; i < digests.length; i++) {
+        if (bytesToHex(new Uint8Array(digests[i])) === target) {
+          return btoa(JSON.stringify({
+            algorithm: 'SHA-256', challenge: target, number: start + i,
+            salt: challengeObj.salt, signature: challengeObj.signature, took: 10
+          }));
+        }
+      }
+    }
+    return null;
+  }
+
+  var __t0 = Date.now();
+  function step(name) { postMsg({ type: 'VIDUKI_STEP', step: name, ms: Date.now() - __t0 }); }
+
   function getRandomBytes(len) {
     var arr = new Uint8Array(len);
     if (window.crypto && window.crypto.getRandomValues) {
@@ -368,6 +441,7 @@ export function getVidukiWasmExtractorHtml(params: {
   }
 
   try {
+    step('start');
     var manifestRes = await fetch(MAIN_ORIGIN + '/makima-manifest.json');
     var manifest = await manifestRes.json();
     var fns = manifest.exports;
@@ -378,9 +452,10 @@ export function getVidukiWasmExtractorHtml(params: {
       env: { abort: function() { throw new Error('wasm abort'); } }
     });
     var exp = instObj.instance.exports;
+    step('wasm');
 
     var altchaRes = await fetch(MULTILANG_API + '/altcha-challenge');
-    var altcha = solveAltcha(await altchaRes.json());
+    step('challenge'); var altcha = await solveAltchaFast(await altchaRes.json()); step('solved');
     if (!altcha) throw new Error('Altcha challenge solve failed');
 
     var bootRes = await fetch(MULTILANG_API + '/bootstrap', {
@@ -391,7 +466,8 @@ export function getVidukiWasmExtractorHtml(params: {
     if (!nonce) throw new Error('No nonce from bootstrap');
 
     var pepperAltchaRes = await fetch(MULTILANG_API + '/altcha-challenge');
-    var pepperAltcha = solveAltcha(await pepperAltchaRes.json());
+    var pepperAltcha = await solveAltchaFast(await pepperAltchaRes.json());
+    step('pepper-solved');
 
     var pepperRes = await fetch(MULTILANG_API + '/pepper-key', {
       headers: { 'X-Nonce': nonce, 'X-Altcha': pepperAltcha }
@@ -518,9 +594,7 @@ export function getVidukiWasmExtractorHtml(params: {
     postMsg({ type: 'VIDUKI_ERROR', error: err.message || 'Viduki extraction failed' });
   }
 })();
-<\\/script>
-</body>
-</html>`;
+true;`;
 }
 
 async function extractVidukiPureJS(params: {

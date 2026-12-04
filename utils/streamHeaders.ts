@@ -108,6 +108,11 @@ export function rulesForUrl(
       return withRef('https://embed.filmu.in/', 'https://embed.filmu.in');
     }
 
+    // 2d'. VidFast CDNs: 403 without the VidFast page as Referer, 200 with it (measured 2026-12-01).
+    if (host.includes('vidfast.') || host.includes('goldenkite.top')) {
+      return withRef('https://vidfast.vc/', 'https://vidfast.vc');
+    }
+
     // 2e. Vidora CDNs and API
     if (
       host.includes('vidora.ac') ||

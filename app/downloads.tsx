@@ -18,6 +18,7 @@ import { useTheme } from '../constants/ThemeContext';
 import { useAppStore } from '../store/appStore';
 import { DownloadItem, formatBytes, formatDuration, useDownloadStore } from '../store/downloadStore';
 import { EmptyState } from '../components/ui/EmptyState';
+import BetaTag from '../components/ui/BetaTag';
 import { AnimatedButton } from '../components/ui/AnimatedButton';
 import { AnimatedCard } from '../components/ui/AnimatedCard';
 
@@ -202,9 +203,14 @@ export default function DownloadsScreen() {
             color={theme.colors.textPrimary}
           />
         </TouchableOpacity>
-        <Text style={[styles.headerTitle, { color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.hero }]}>
-          My Downloads
-        </Text>
+        {/* The title kept flex:1 to centre itself between the back and Clear buttons; that job
+            moves to this row so the pill rides beside it instead of being pushed off. */}
+        <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
+          <Text style={[styles.headerTitle, { flex: 0, color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.hero }]}>
+            My Downloads
+          </Text>
+          <BetaTag color={theme.colors.accent} />
+        </View>
         {downloads.length > 0 ? (
           <TouchableOpacity onPress={handleClearAll} style={styles.clearAllBtn}>
             <Text style={[styles.clearAllText, { color: theme.colors.accent, fontFamily: theme.typography.fontFamily.bodyBold }]}>Clear</Text>

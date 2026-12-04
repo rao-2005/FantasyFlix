@@ -333,6 +333,35 @@ export const fetchSeasonDetails = async (id: number, seasonNumber: number, signa
   }
 };
 
+/**
+ * Resolve an IMDb id ("tt1234567") to a TMDB id.
+ *
+ * The desktop app can hold a title whose id IS an IMDb id (its IMDb/Cinemeta search path builds
+ * catalogue entries that way), and it puts that id straight into a watch-party room and into
+ * continuity broadcasts. The phone only ever spoke TMDB numbers, so `Number('tt123…')` came out
+ * NaN, the details request 404'd, and joining such a party died on "Unable to load details.
+ * Please check your internet connection." — which blamed the network for a id-format mismatch.
+ */
+export const findTmdbByImdbId = async (
+  imdbId: string,
+  signal?: AbortSignal
+): Promise<{ tmdbId: number; type: 'movie' | 'tv' } | null> => {
+  try {
+    const res = await fetchWithTimeout(
+      buildUrl(`/find/${imdbId}`, { external_source: 'imdb_id' }),
+      { signal, timeoutMs: 8000, retries: 1 }
+    );
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (data.tv_results?.length > 0) return { tmdbId: data.tv_results[0].id, type: 'tv' };
+    if (data.movie_results?.length > 0) return { tmdbId: data.movie_results[0].id, type: 'movie' };
+    return null;
+  } catch (error: any) {
+    if (error?.name === 'AbortError') throw error;
+    return null;
+  }
+};
+
 // Helper for images
 export const getImageUrl = (
   path: string,

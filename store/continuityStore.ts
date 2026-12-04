@@ -135,6 +135,12 @@ interface ContinuityState extends ContinuityPersistedState {
 
   // Actions — Pairing
   createGroup: () => Promise<string>; // returns 6-digit pairing code
+  /**
+   * Issue a fresh pairing code for the group this device is ALREADY in, so a
+   * third (or fourth) device can join without breaking the existing link.
+   * Falls back to createGroup() when this device is not linked yet.
+   */
+  inviteDevice: () => Promise<string>;
   joinGroup: (code: string) => Promise<boolean>;
   cancelPairing: () => Promise<void>;
   unlinkDevice: () => Promise<void>;
@@ -392,6 +398,58 @@ export const useContinuityStore = create<ContinuityState>()(
               pendingCode: null,
               linkedDevices: devices,
               remoteDeviceName: others[0].name,
+            });
+          }
+        }, PEER_WAIT_POLL_MS);
+
+        return code;
+      },
+
+      inviteDevice: async () => {
+        const { deviceGroupId, isLinked, deviceId } = get();
+
+        // Not linked to anything yet — an invite is just a normal pairing.
+        if (!deviceGroupId || !isLinked) return get().createGroup();
+
+        // Replace any invite already in flight. The group itself is untouched:
+        // _pendingGroupId stays null, so cancelPairing() can never delete it.
+        stopPeerWait();
+        const previousCode = get().pendingCode;
+        if (previousCode) deleteDocument("pairingCodes", previousCode).catch(() => {});
+
+        const code = generatePairingCode();
+        await setDocument("pairingCodes", code, {
+          groupId: deviceGroupId,
+          createdAt: Date.now(),
+        });
+        set({ pendingCode: code });
+
+        // Watch for the invited device to register, then refresh the roster.
+        const knownIds = new Set(get().linkedDevices.map((d) => d.id));
+        knownIds.add(deviceId);
+        const startedAt = Date.now();
+        _peerWaitInterval = setInterval(async () => {
+          const state = get();
+          if (state.pendingCode !== code || state.deviceGroupId !== deviceGroupId) {
+            stopPeerWait();
+            return;
+          }
+          if (Date.now() - startedAt > PAIRING_CODE_TTL_MS) {
+            stopPeerWait();
+            set({ pendingCode: null });
+            deleteDocument("pairingCodes", code).catch(() => {});
+            return;
+          }
+          const doc = await getDocument("deviceGroups", deviceGroupId);
+          if (!doc.exists || !doc.data || doc.networkError) return;
+          const devices = parseDevices(doc.data);
+          if (devices.some((d) => !knownIds.has(d.id))) {
+            stopPeerWait();
+            deleteDocument("pairingCodes", code).catch(() => {});
+            set({
+              pendingCode: null,
+              linkedDevices: devices,
+              remoteDeviceName: firstOtherDeviceName(devices, state.deviceId),
             });
           }
         }, PEER_WAIT_POLL_MS);

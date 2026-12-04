@@ -35,11 +35,15 @@ export type ServerStatus = 'queued' | 'trying' | 'ok' | 'failed';
  * vidrush) cannot leak in by construction.
  */
 export const RACEABLE_SERVERS = [
-  'vaplayer', 'viduki', 'filmu', 'vidrock', 'vidlink', 'vidora',
+  // Every server races, as on desktop. Plain-HTTP extractors run directly; viduki (WASM bridge) and
+  // the sniff-only servers run in hidden WebViews (components/movies/HiddenWebJobs.tsx), which cap
+  // how many pages load at once. VidFast's streams only play in its own embed, so the player
+  // switches to that embed when VidFast is chosen.
+  'vidfast', 'viduki', 'filmu', 'vidora', 'cinesrc', 'vidplus', 'vidrock', 'toustream', 'videasy', 'vidlink', 'vidrush',
 ] as const;
 
 /** Max servers extracted at once. All five direct-API servers are plain fetches. */
-const PARALLEL_SERVER_LIMIT = 6;
+const PARALLEL_SERVER_LIMIT = 12;   // desktop's limit; WebView-backed servers are capped separately
 /** Resume: how long the saved server gets to itself before the others join the search. */
 const RESUME_SOLO_MS = 15000;
 // A working server that is NOT the highest-priority one only wins after this long without a

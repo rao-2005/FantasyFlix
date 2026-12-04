@@ -12,7 +12,7 @@ import {
   useFonts
 } from '@expo-google-fonts/inter';
 import { DMSerifDisplay_400Regular } from '@expo-google-fonts/dm-serif-display';
-import { Platform, View, StyleSheet } from 'react-native';
+import { AppState, Platform, View, StyleSheet } from 'react-native';
 import Animated, { useAnimatedStyle, useSharedValue, withTiming, runOnJS } from 'react-native-reanimated';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -114,20 +114,56 @@ function InnerRootLayout() {
   }, []);
 
   useEffect(() => {
-    // HTTP connection pool first. The update check triggers Firebase which opens
-    // persistent connections that compete with fetch() on cellular networks.
-    // 30s delay ensures the home screen, media pages, and search all have time
-    // to load their data before Firebase connections are established.
-    const updateTimer = setTimeout(() => {
-      useUpdateStore.getState().checkAndDownloadUpdates(false);
-    }, 30000);
+    // Android updates are full APKs from GitHub Releases; iOS still uses the
+    // Expo OTA path. Both are driven from here.
+    //
+    // On Android the app checks on every open and every close, and an update
+    // that was downloaded but deferred ("Later") goes straight to the system
+    // installer on the next open — so the app always comes back on the newest
+    // version. iOS keeps its 30s delay, because its check talks to Firebase and
+    // those persistent connections compete with fetch() on cellular networks.
+    const isAndroid = Platform.OS === 'android';
+    const launchDelay = isAndroid ? 6000 : 30000;
+    let updateTimer: ReturnType<typeof setTimeout> | undefined;
+    let cancelled = false;
+
+    const store = useUpdateStore.getState();
+
+    // A pending install must not wait on the launch delay.
+    store.applyPendingInstallIfAny()
+      .then(installing => {
+        if (cancelled || installing) return;
+        updateTimer = setTimeout(() => store.checkAndDownloadUpdates(false), launchDelay);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          updateTimer = setTimeout(() => store.checkAndDownloadUpdates(false), launchDelay);
+        }
+      });
+
+    const appStateSub = AppState.addEventListener('change', nextState => {
+      if (nextState === 'active') {
+        // Returning to the app: install what is already waiting, otherwise look
+        // for something new (the store throttles automatic checks).
+        store.applyPendingInstallIfAny().then(installing => {
+          if (!installing) store.checkAndDownloadUpdates(false, true);
+        }).catch(() => {});
+      } else if (nextState === 'background') {
+        // Leaving the app: fetch quietly so the next open has it ready.
+        store.checkAndDownloadUpdates(false, true);
+      }
+    });
 
     // Register the local background notification task for unreleased movies
     import('../tasks/notificationTask').then(module => {
       module.registerBackgroundFetchAsync().catch(console.warn);
     }).catch(console.warn);
 
-    return () => clearTimeout(updateTimer);
+    return () => {
+      cancelled = true;
+      if (updateTimer) clearTimeout(updateTimer);
+      appStateSub.remove();
+    };
   }, []);
 
   useEffect(() => {

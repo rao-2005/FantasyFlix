@@ -20,7 +20,7 @@ import { usePlayerPreferencesStore } from '../../store/playerPreferencesStore';
 import { AvailableLanguageItem } from './CustomPhonePlayer';
 
 const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2];
-const POPUP_WIDTH = 300;
+const POPUP_WIDTH = 320;
 const POPUP_MAX_CONTENT_HEIGHT = 260;
 
 // ─── Settings Popup ──────────────────────────────────────────────────────────
@@ -113,8 +113,8 @@ export function PlayerSettingsPopup({
           {/* Header */}
           <View style={styles.header}>
             <Text style={styles.headerTitle}>Settings</Text>
-            <TouchableOpacity onPress={onClose} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-              <Ionicons name="close" size={18} color="rgba(255,255,255,0.7)" />
+            <TouchableOpacity onPress={onClose} style={styles.closeBtn} accessibilityLabel="Close">
+              <Ionicons name="close" size={20} color="#8D88A3" />
             </TouchableOpacity>
           </View>
 
@@ -128,7 +128,7 @@ export function PlayerSettingsPopup({
                   style={[styles.tab, isActive && { borderBottomColor: accentColor, borderBottomWidth: 2 }]}
                   onPress={() => onTabChange(t.key)}
                 >
-                  <Text style={[styles.tabText, isActive && { color: accentColor, fontWeight: '700' }]}>
+                  <Text style={[styles.tabText, isActive && styles.optionTextSel]}>
                     {t.label}
                   </Text>
                 </TouchableOpacity>
@@ -152,11 +152,11 @@ export function PlayerSettingsPopup({
                     return (
                       <TouchableOpacity
                         key={`${item.label}-${idx}`}
-                        style={[styles.option, isCur && { backgroundColor: `${accentColor}22` }]}
+                        style={[styles.option, isCur && styles.optionSel]}
                         onPress={() => onSelectLanguage(item)}
                       >
                         <Ionicons name="globe-outline" size={16} color={isCur ? accentColor : '#FFF'} />
-                        <Text style={[styles.optionText, isCur && { color: accentColor, fontWeight: '700' }]}>
+                        <Text style={[styles.optionText, isCur && styles.optionTextSel]}>
                           {item.label}
                         </Text>
                         {isCur && <Ionicons name="checkmark" size={16} color={accentColor} />}
@@ -166,11 +166,11 @@ export function PlayerSettingsPopup({
                 ) : (
                   <>
                     <TouchableOpacity
-                      style={[styles.option, { backgroundColor: `${accentColor}22` }]}
+                      style={[styles.option, styles.optionSel]}
                       activeOpacity={0.8}
                     >
                       <Ionicons name="volume-high-outline" size={16} color={accentColor} />
-                      <Text style={[styles.optionText, { color: accentColor, fontWeight: '700' }]}>
+                      <Text style={[styles.optionText, styles.optionTextSel]}>
                         {currentLanguage || 'Default'}
                       </Text>
                       <Ionicons name="checkmark" size={16} color={accentColor} />
@@ -190,11 +190,11 @@ export function PlayerSettingsPopup({
                 return (
                   <TouchableOpacity
                     key={idx}
-                    style={[styles.option, isCur && { backgroundColor: `${accentColor}22` }]}
+                    style={[styles.option, isCur && styles.optionSel]}
                     onPress={() => onSelectMirror(idx)}
                   >
                     <Ionicons name="server-outline" size={16} color={isCur ? accentColor : '#FFF'} />
-                    <Text style={[styles.optionText, isCur && { color: accentColor, fontWeight: '700' }]}>
+                    <Text style={[styles.optionText, isCur && styles.optionTextSel]}>
                       Mirror {idx + 1}
                     </Text>
                     {isCur && <Ionicons name="checkmark" size={16} color={accentColor} />}
@@ -209,10 +209,10 @@ export function PlayerSettingsPopup({
                 return (
                   <TouchableOpacity
                     key={s}
-                    style={[styles.option, isCur && { backgroundColor: `${accentColor}22` }]}
+                    style={[styles.option, isCur && styles.optionSel]}
                     onPress={() => onSelectSpeed(s)}
                   >
-                    <Text style={[styles.optionText, { marginLeft: 0 }, isCur && { color: accentColor, fontWeight: '700' }]}>
+                    <Text style={[styles.optionText, { marginLeft: 0 }, isCur && styles.optionTextSel]}>
                       {s === 1 ? '1.0x (Normal)' : `${s}x`}
                     </Text>
                     {isCur && <Ionicons name="checkmark" size={16} color={accentColor} />}
@@ -224,10 +224,10 @@ export function PlayerSettingsPopup({
             {activeTab === 'quality' && (
               <>
                 <TouchableOpacity
-                  style={[styles.option, selectedQuality === 'auto' && { backgroundColor: `${accentColor}22` }]}
+                  style={[styles.option, selectedQuality === 'auto' && styles.optionSel]}
                   onPress={() => onSelectQuality('auto')}
                 >
-                  <Text style={[styles.optionText, { marginLeft: 0 }, selectedQuality === 'auto' && { color: accentColor, fontWeight: '700' }]}>
+                  <Text style={[styles.optionText, { marginLeft: 0 }, selectedQuality === 'auto' && styles.optionTextSel]}>
                     Auto (Adaptive)
                   </Text>
                   {selectedQuality === 'auto' && <Ionicons name="checkmark" size={16} color={accentColor} />}
@@ -237,10 +237,10 @@ export function PlayerSettingsPopup({
                   return (
                     <TouchableOpacity
                       key={q.level}
-                      style={[styles.option, isCur && { backgroundColor: `${accentColor}22` }]}
+                      style={[styles.option, isCur && styles.optionSel]}
                       onPress={() => onSelectQuality(q.level)}
                     >
-                      <Text style={[styles.optionText, { marginLeft: 0 }, isCur && { color: accentColor, fontWeight: '700' }]}>
+                      <Text style={[styles.optionText, { marginLeft: 0 }, isCur && styles.optionTextSel]}>
                         {q.height}p
                       </Text>
                       {isCur && <Ionicons name="checkmark" size={16} color={accentColor} />}
@@ -265,11 +265,11 @@ export function PlayerSettingsPopup({
                   return (
                     <TouchableOpacity
                       key={opt.key}
-                      style={[styles.option, isCur && { backgroundColor: `${accentColor}22` }]}
+                      style={[styles.option, isCur && styles.optionSel]}
                       onPress={() => setSkipMode(opt.key)}
                     >
                       <View style={{ flex: 1 }}>
-                        <Text style={[styles.optionText, { marginLeft: 0 }, isCur && { color: accentColor, fontWeight: '700' }]}>
+                        <Text style={[styles.optionText, { marginLeft: 0 }, isCur && styles.optionTextSel]}>
                           {opt.label}
                         </Text>
                         <Text style={styles.optionHint}>{opt.hint}</Text>
@@ -304,11 +304,11 @@ export function PlayerSettingsPopup({
                   <>
                     <Text style={styles.groupLabel}>Audio labels</Text>
                     <TouchableOpacity
-                      style={[styles.option, audioSwapped && { backgroundColor: `${accentColor}22` }]}
+                      style={[styles.option, audioSwapped && styles.optionSel]}
                       onPress={() => toggleSwappedAudio(providerId)}
                     >
                       <View style={{ flex: 1 }}>
-                        <Text style={[styles.optionText, { marginLeft: 0 }, audioSwapped && { color: accentColor, fontWeight: '700' }]}>
+                        <Text style={[styles.optionText, { marginLeft: 0 }, audioSwapped && styles.optionTextSel]}>
                           Audio tracks are mislabelled
                         </Text>
                         <Text style={styles.optionHint}>
@@ -375,8 +375,8 @@ export function SubtitlesPopup({
           {/* Header */}
           <View style={styles.header}>
             <Text style={styles.headerTitle}>Subtitles / CC</Text>
-            <TouchableOpacity onPress={onClose} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-              <Ionicons name="close" size={18} color="rgba(255,255,255,0.7)" />
+            <TouchableOpacity onPress={onClose} style={styles.closeBtn} accessibilityLabel="Close">
+              <Ionicons name="close" size={20} color="#8D88A3" />
             </TouchableOpacity>
           </View>
 
@@ -396,11 +396,11 @@ export function SubtitlesPopup({
 
           {/* Off option */}
           <TouchableOpacity
-            style={[styles.option, { marginHorizontal: 8 }, selectedSubtitleIndex === -1 && { backgroundColor: `${accentColor}22` }]}
+            style={[styles.option, { marginHorizontal: 8 }, selectedSubtitleIndex === -1 && styles.optionSel]}
             onPress={() => onSelectSubtitle(-1)}
           >
             <Ionicons name="close-circle-outline" size={16} color={selectedSubtitleIndex === -1 ? accentColor : '#FFF'} />
-            <Text style={[styles.optionText, selectedSubtitleIndex === -1 && { color: accentColor, fontWeight: '700' }]}>
+            <Text style={[styles.optionText, selectedSubtitleIndex === -1 && styles.optionTextSel]}>
               Off
             </Text>
             {selectedSubtitleIndex === -1 && <Ionicons name="checkmark" size={16} color={accentColor} />}
@@ -416,11 +416,11 @@ export function SubtitlesPopup({
               const isCur = selectedSubtitleIndex === index;
               return (
                 <TouchableOpacity
-                  style={[styles.option, isCur && { backgroundColor: `${accentColor}22` }]}
+                  style={[styles.option, isCur && styles.optionSel]}
                   onPress={() => onSelectSubtitle(index)}
                 >
                   <Ionicons name="chatbubble-outline" size={14} color={isCur ? accentColor : '#FFF'} />
-                  <Text style={[styles.optionText, isCur && { color: accentColor, fontWeight: '700' }]}>
+                  <Text style={[styles.optionText, isCur && styles.optionTextSel]}>
                     {item.label}
                   </Text>
                   {isCur && <Ionicons name="checkmark" size={16} color={accentColor} />}
@@ -439,58 +439,61 @@ export function SubtitlesPopup({
 const styles = StyleSheet.create({
   backdrop: {
     ...StyleSheet.absoluteFillObject,
-    backgroundColor: 'rgba(0,0,0,0.6)',
+    backgroundColor: 'rgba(7,6,12,0.62)',
   },
   centeredContainer: {
     ...StyleSheet.absoluteFillObject,
     justifyContent: 'center',
     alignItems: 'center',
   },
+  // Projector menu surface: solid, hairline edge, no blur.
   card: {
-    backgroundColor: '#13141C',
-    borderRadius: 14,
+    backgroundColor: '#14101F',
+    borderRadius: 16,
     overflow: 'hidden',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: 'rgba(255,255,255,0.12)',
-    // subtle shadow
+    borderWidth: 1,
+    borderColor: 'rgba(243,241,250,0.14)',
     shadowColor: '#000',
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.6,
-    shadowRadius: 20,
+    shadowOffset: { width: 0, height: 16 },
+    shadowOpacity: 0.5,
+    shadowRadius: 24,
     elevation: 20,
   },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 14,
-    paddingTop: 12,
-    paddingBottom: 8,
+    paddingLeft: 16,
+    paddingRight: 6,
+    minHeight: 48,
     borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: 'rgba(255,255,255,0.08)',
+    borderBottomColor: 'rgba(243,241,250,0.08)',
   },
+  closeBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   headerTitle: {
-    color: '#FFF',
-    fontSize: 13,
-    fontWeight: '700',
-    letterSpacing: 0.3,
+    color: '#F3F1FA',
+    fontSize: 15,
+    fontFamily: 'Inter-Bold',
+    letterSpacing: -0.1,
   },
   tabRow: {
     flexDirection: 'row',
     borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: 'rgba(255,255,255,0.08)',
+    borderBottomColor: 'rgba(243,241,250,0.08)',
   },
+  // 44pt tall so each tab is an honest touch target.
   tab: {
     flex: 1,
-    paddingVertical: 9,
+    minHeight: 44,
+    justifyContent: 'center',
     alignItems: 'center',
     borderBottomWidth: 2,
     borderBottomColor: 'transparent',
   },
   tabText: {
-    color: 'rgba(255,255,255,0.55)',
-    fontSize: 11.5,
-    fontWeight: '600',
+    color: '#8D88A3',
+    fontSize: 12.5,
+    fontFamily: 'Inter-Medium',
   },
   contentPad: {
     paddingHorizontal: 8,
@@ -499,19 +502,24 @@ const styles = StyleSheet.create({
   option: {
     flexDirection: 'row',
     alignItems: 'center',
+    minHeight: 46,
     paddingVertical: 10,
-    paddingHorizontal: 10,
-    borderRadius: 8,
-    gap: 10,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    gap: 12,
   },
+  // Selected row keeps the surface; only a faint lift and the accent tick mark it (desktop).
+  optionSel: { backgroundColor: 'rgba(243,241,250,0.07)' },
+  optionTextSel: { color: '#F3F1FA', fontFamily: 'Inter-Bold' },
   groupLabel: {
-    color: 'rgba(255,255,255,0.55)',
+    color: '#8D88A3',
     fontSize: 11,
-    fontWeight: '700',
+    fontFamily: 'Inter-Bold',
     letterSpacing: 0.8,
     textTransform: 'uppercase',
     marginTop: 14,
     marginBottom: 6,
+    paddingHorizontal: 4,
   },
   optionHint: {
     color: 'rgba(255,255,255,0.45)',
@@ -526,12 +534,12 @@ const styles = StyleSheet.create({
     gap: 14,
   },
   stepperBtn: {
-    width: 44,
-    height: 44,
-    borderRadius: 10,
+    width: 48,
+    height: 48,
+    borderRadius: 24,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: 'rgba(255,255,255,0.1)',
+    backgroundColor: 'rgba(243,241,250,0.08)',
   },
   stepperValue: {
     color: '#FFF',
@@ -541,8 +549,9 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   optionText: {
-    color: '#FFF',
-    fontSize: 13,
+    color: 'rgba(243,241,250,0.88)',
+    fontSize: 14.5,
+    fontFamily: 'Inter-Medium',
     flex: 1,
   },
   hintText: {
@@ -556,18 +565,19 @@ const styles = StyleSheet.create({
   searchBox: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(255,255,255,0.07)',
-    borderRadius: 8,
+    backgroundColor: 'rgba(243,241,250,0.07)',
+    borderRadius: 10,
     marginHorizontal: 8,
     marginTop: 8,
-    paddingHorizontal: 10,
-    height: 34,
-    gap: 6,
+    paddingHorizontal: 12,
+    height: 44,
+    gap: 8,
   },
   searchInput: {
     flex: 1,
-    color: '#FFF',
-    fontSize: 12,
+    color: '#F3F1FA',
+    fontSize: 14,
+    fontFamily: 'Inter-Regular',
   },
 });
 

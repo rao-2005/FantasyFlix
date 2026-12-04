@@ -1,3 +1,5 @@
+> **iOS only.** Android no longer uses the Expo update backend — it updates from
+> GitHub Releases instead. See `android_github_updates.md`.
 # FantasyFlix — OTA Update Rules
 
 ## Copy-Paste Prompt for AI

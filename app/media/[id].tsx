@@ -29,7 +29,8 @@ import Animated, {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { BlurView } from 'expo-blur';
-import { fetchMovieDetails, getImageUrl } from '../../api/tmdb';
+import { fetchMovieDetails, fetchSeasonDetails, findTmdbByImdbId, getImageUrl } from '../../api/tmdb';
+import { isUnreleased, formatReleaseDate, releaseCountdown } from '../../utils/releaseGate';
 import { useTmdbStatusStore } from '../../store/tmdbStatusStore';
 import { VideoPlayer, PLAYER_HEIGHT } from '../../components/movies/VideoPlayer';
 import { Skeleton } from '../../components/ui/Skeleton';
@@ -39,8 +40,11 @@ import { useAppStore } from '../../store/appStore';
 import { useHistoryStore, historyMatches } from '../../store/historyStore';
 import { useDownloadStore, buildDownloadKey, DownloadItem } from '../../store/downloadStore';
 import { startDownload } from '../../store/downloadService';
+import BetaTag from '../../components/ui/BetaTag';
 
-const { width } = Dimensions.get('window');
+// Portrait width even if this module loads while the phone is landscape (fullscreen playback).
+const _win = Dimensions.get('window');
+const width = Math.min(_win.width, _win.height);
 const AnimatedExpoImage = Animated.createAnimatedComponent(Image);
 
 // ─── Theme-transition overlay (derived state pattern) ──────────────────────
@@ -121,13 +125,23 @@ export default function MediaDetailsScreen() {
   const isDark        = theme.id !== 'light';
 
   const [movie, setMovie]     = useState<any>(null);
+  /**
+   * The route's `type` is only a hint. A watch-party room or a continuity broadcast passes on
+   * whatever the other device held, and that field is nullable — so a series could arrive marked
+   * as a film. Once TMDB has answered, its own payload is the truth.
+   */
+  const mediaType: 'movie' | 'tv' = movie
+    ? ((movie.first_air_date || movie.number_of_seasons || movie.seasons) ? 'tv' : 'movie')
+    : (type === 'tv' ? 'tv' : 'movie');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [isPlaying, setIsPlaying] = useState(autoPlay === 'true');
   const [isPlayerFullscreen, setIsPlayerFullscreen] = useState(false);
   const [isOverviewExpanded, setIsOverviewExpanded] = useState(false);
 
-  const isFavorite     = useAppStore(state => state.isFavorite(Number(id)));
+  // movie.id once loaded: `id` may be an IMDb string (watch party / continuity), which is not
+  // what favourites are keyed by.
+  const isFavorite     = useAppStore(state => state.isFavorite(Number(movie?.id ?? id)));
   const toggleFavorite = useAppStore(state => state.toggleFavorite);
 
   const hasDownload = useDownloadStore(state => state.hasDownload);
@@ -135,31 +149,31 @@ export default function MediaDetailsScreen() {
 
   // ── Unified watch history (online + offline plays share one entry) ──
   const histItem = useMemo(() => {
-    const mt = type === 'tv' ? 'tv' : 'movie';
     const title = movie?.title || movie?.name;
-    return historyList.find(h => historyMatches(h, String(id), title, mt));
-  }, [historyList, id, movie, type]);
+    // History is keyed by TMDB id; `id` may be an IMDb string from a party or continuity transfer.
+    return historyList.find(h => historyMatches(h, String(movie?.id ?? id), title, mediaType));
+  }, [historyList, id, movie, mediaType]);
 
   // Restore last watched season/episode once per title (unless a deep link specified one)
   const restoredRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!histItem || type !== 'tv' || initialSeason || initialEpisode) return;
+    if (!histItem || mediaType !== 'tv' || initialSeason || initialEpisode) return;
     if (restoredRef.current === String(id)) return;
     restoredRef.current = String(id);
     if (histItem.seasonNumber != null && histItem.episodeNumber != null) {
       setSeason(histItem.seasonNumber);
       setEpisode(histItem.episodeNumber);
     }
-  }, [histItem, type, id, initialSeason, initialEpisode]);
+  }, [histItem, mediaType, id, initialSeason, initialEpisode]);
 
   const savedNow = useMemo(() => {
     if (!histItem) return null;
-    const rec = type === 'tv'
+    const rec = mediaType === 'tv'
       ? (histItem.episodes?.[`s${season}e${episode}`]
           ?? (histItem.seasonNumber === season && histItem.episodeNumber === episode ? histItem : undefined))
       : histItem;
     return rec && rec.progress > 0 ? rec : null;
-  }, [histItem, type, season, episode]);
+  }, [histItem, mediaType, season, episode]);
   const finishedNow = !!savedNow && savedNow.duration > 0 && savedNow.progress / savedNow.duration >= 0.95;
   const canContinue = !!savedNow && savedNow.progress >= 10 && !finishedNow;
   const fmtResume = (sec: number) => {
@@ -167,13 +181,35 @@ export default function MediaDetailsScreen() {
     return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : m >= 1 ? `${m} min` : `${Math.floor(sec)}s`;
   };
   const playLabel = canContinue
-    ? (type === 'tv' ? `Continue S${season}:E${episode} · ${fmtResume(savedNow!.progress)}` : `Continue from ${fmtResume(savedNow!.progress)}`)
-    : finishedNow ? 'Watch Again' : (type === 'tv' ? `Play S${season}:E${episode}` : 'Play');
+    ? (mediaType === 'tv' ? `Continue S${season}:E${episode} · ${fmtResume(savedNow!.progress)}` : `Continue from ${fmtResume(savedNow!.progress)}`)
+    : finishedNow ? 'Watch Again' : (mediaType === 'tv' ? `Play S${season}:E${episode}` : 'Play');
+
+  /**
+   * Release gate — see utils/releaseGate.ts. TMDB lists episodes (and films) long before they
+   * land. Playing one started the whole parallel server race, which can only fail and which
+   * spends the shared usage budget, ending on a generic "no stream found" that reads as a broken
+   * app rather than "come back on the 11th". An unknown date never blocks: TMDB omits the field
+   * for plenty of released catalogue items.
+   */
+  const [unreleasedDate, setUnreleasedDate] = useState<string | null>(null);
+  const notYetOut = !!unreleasedDate;
+  useEffect(() => {
+    if (!movie) { setUnreleasedDate(null); return; }
+    let live = true;
+    const lookup: Promise<string | undefined> = mediaType === 'tv'
+      ? fetchSeasonDetails(movie.id, season).then((d: any) =>
+          d?.episodes?.find((e: any) => e.episode_number === episode)?.air_date)
+      : Promise.resolve(movie.release_date);
+    lookup
+      .then(date => { if (live) setUnreleasedDate(isUnreleased(date) ? (date as string) : null); })
+      .catch(() => { /* unknown date never blocks playback */ });
+    return () => { live = false; };
+  }, [movie, mediaType, season, episode]);
 
   // Track download state for the current media
   const downloadKey = useMemo(() => {
     if (!movie) return '';
-    return buildDownloadKey({ tmdbId: movie.id, mediaType: type as 'movie' | 'tv', season, episode });
+    return buildDownloadKey({ tmdbId: movie.id, mediaType, season, episode });
   }, [movie?.id, type, season, episode]);
   const currentDownload: DownloadItem | undefined = downloads.find(d => d.key === downloadKey);
   const dlStatus = currentDownload?.status;
@@ -198,8 +234,36 @@ export default function MediaDetailsScreen() {
     setLoading(true);
     setError(null);
     try {
-      const mediaType = type === 'tv' ? 'tv' : 'movie';
-      const data      = await fetchMovieDetails(Number(id), mediaType, controller.signal);
+      let fetchType = mediaType === 'tv' ? 'tv' : 'movie';
+      // The id can arrive as an IMDb id ("tt1234567") rather than a TMDB number: a desktop watch
+      // party or a continuity transfer passes on whatever id that device holds, and the desktop's
+      // IMDb/Cinemeta search path builds entries keyed by IMDb id. `Number('tt…')` is NaN, so this
+      // used to 404 and report a network problem. Resolve it first; the /find lookup also tells us
+      // the real media type, which the party may have guessed wrong.
+      let numericId = Number(id);
+      if (typeof id === 'string' && id.startsWith('tt')) {
+        const resolved = await findTmdbByImdbId(id, controller.signal);
+        if (controller.signal.aborted) return;
+        if (!resolved) {
+          setError('Unable to load details. Please check your internet connection.');
+          return;
+        }
+        numericId = resolved.tmdbId;
+        fetchType = resolved.type;
+      }
+      let data        = await fetchMovieDetails(numericId, fetchType as 'movie' | 'tv', controller.signal);
+      // A watch-party room or a continuity broadcast can carry the wrong media type (or none at
+      // all — the field is nullable in the room document), and TMDB simply 404s a series id asked
+      // for as a film. Try the other type before blaming the network.
+      if (!data && !controller.signal.aborted) {
+        const other = fetchType === 'tv' ? 'movie' : 'tv';
+        const alt = await fetchMovieDetails(numericId, other, controller.signal);
+        if (alt) {
+          console.warn(`[MediaDetails] ${numericId} is a ${other}, not a ${fetchType}; using the type TMDB confirms`);
+          data = alt;
+          fetchType = other;
+        }
+      }
       if (data) {
         setMovie(data);
       } else {
@@ -280,7 +344,14 @@ export default function MediaDetailsScreen() {
 
   const handleDownload = () => {
     if (!movie) return;
-    const key = buildDownloadKey({ tmdbId: movie.id, mediaType: type as 'movie' | 'tv', season, episode });
+    if (notYetOut) {
+      Alert.alert(
+        mediaType === 'tv' ? 'Not aired yet' : 'Not released yet',
+        `${mediaType === 'tv' ? `S${season}:E${episode} airs` : 'This film releases'} on ${formatReleaseDate(unreleasedDate)}.`,
+      );
+      return;
+    }
+    const key = buildDownloadKey({ tmdbId: movie.id, mediaType, season, episode });
     // If already downloading or completed, don't start again
     if (dlStatus === 'downloading') {
       Alert.alert('Downloading', 'This is already being downloaded. Check progress on the icon.');
@@ -295,11 +366,11 @@ export default function MediaDetailsScreen() {
     // navigates away from this screen. Errors are silently handled by the store.
     startDownload({
       tmdbId: movie.id,
-      mediaType: type as 'movie' | 'tv',
+      mediaType,
       title: movie.title || movie.name,
       posterPath: movie.poster_path,
-      season: type === 'tv' ? season : undefined,
-      episode: type === 'tv' ? episode : undefined,
+      season: mediaType === 'tv' ? season : undefined,
+      episode: mediaType === 'tv' ? episode : undefined,
       imdbId: movie.imdb_id || movie.external_ids?.imdb_id,
     }).catch(() => {
       // Error is already written to the store; no alert needed since user
@@ -411,6 +482,9 @@ export default function MediaDetailsScreen() {
         </TouchableOpacity>
 
         <View style={{ flexDirection: 'row', gap: 12 }}>
+          {/* The button itself clips to its circle, so the BETA pill rides on this wrapper
+              instead, where nothing cuts it off. */}
+          <View>
           <TouchableOpacity style={styles.iconButton} onPress={handleDownload}>
             <BlurView
               intensity={Platform.OS === 'ios' ? 50 : 120}
@@ -445,6 +519,12 @@ export default function MediaDetailsScreen() {
               color={dlStatus === 'completed' ? '#34C759' : dlStatus === 'error' ? '#FF3B30' : '#FFF'}
             />
           </TouchableOpacity>
+            <BetaTag
+              compact
+              color="#FFFFFF"
+              style={{ position: 'absolute', bottom: -4, alignSelf: 'center', backgroundColor: 'rgba(10,8,18,0.85)' }}
+            />
+          </View>
 
           <TouchableOpacity style={styles.iconButton} onPress={handleFavorite}>
             <BlurView
@@ -476,7 +556,7 @@ export default function MediaDetailsScreen() {
           <VideoPlayer 
             tmdbId={movie.id} 
             imdbId={movie.imdb_id || movie.external_ids?.imdb_id}
-            mediaType={type as 'movie' | 'tv'}
+            mediaType={mediaType}
             isAnime={isAnime}
             seasons={movie.seasons}
             isDark={isDark}
@@ -490,6 +570,7 @@ export default function MediaDetailsScreen() {
             resumeProviderIndex={resumeProviderIndex ? parseInt(resumeProviderIndex as string) : undefined}
             isFullscreen={isPlayerFullscreen}
             onFullscreenChange={setIsPlayerFullscreen}
+            airDate={unreleasedDate ?? undefined}
           />
         </View>
       )}
@@ -549,14 +630,18 @@ export default function MediaDetailsScreen() {
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
                 <Ionicons name="calendar-outline" size={13} color={theme.colors.textPrimary} />
                 <Text style={{ color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.bodyMedium, fontSize: 12 }}>
-                  {(movie.release_date || movie.first_air_date)?.split('-')[0] || 'N/A'}
+                  {/* Films carry their full release date — it is the thing you look for on
+                      something that is not out yet; series keep the year. */}
+                  {(mediaType === 'movie' && formatReleaseDate(movie.release_date))
+                    || (movie.release_date || movie.first_air_date)?.split('-')[0]
+                    || 'N/A'}
                 </Text>
               </View>
               <Text style={{ color: theme.colors.textPrimary, fontSize: 12, opacity: 0.5 }}>|</Text>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
                 <Ionicons name="time-outline" size={13} color={theme.colors.textPrimary} />
                 <Text style={{ color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.bodyMedium, fontSize: 12 }}>
-                  {type === 'tv' ? `${movie.number_of_seasons || 1} Seasons` : `${movie.runtime || '?'} min`}
+                  {mediaType === 'tv' ? `${movie.number_of_seasons || 1} Seasons` : `${movie.runtime || '?'} min`}
                 </Text>
               </View>
               <Text style={{ color: theme.colors.textPrimary, fontSize: 12, opacity: 0.5 }}>|</Text>
@@ -579,14 +664,31 @@ export default function MediaDetailsScreen() {
             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 16, marginBottom: 36 }}>
               {!isPlaying && (
                 <TouchableOpacity 
-                  onPress={() => setIsPlaying(true)}
-                  style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: theme.colors.accent, paddingHorizontal: 36, paddingVertical: 14, borderRadius: 30, gap: 8 }}
+                  onPress={() => { if (!notYetOut) setIsPlaying(true); }}
+                  disabled={notYetOut}
+                  style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: theme.colors.accent, paddingHorizontal: 36, paddingVertical: 14, borderRadius: 30, gap: 8, opacity: notYetOut ? 0.45 : 1 }}
                 >
-                  <Ionicons name="play" size={20} color="#FFF" />
-                  <Text style={{ color: '#FFF', fontFamily: theme.typography.fontFamily.bodyBold, fontSize: 16 }}>{playLabel}</Text>
+                  <Ionicons name={notYetOut ? 'calendar-outline' : 'play'} size={20} color="#FFF" />
+                  <Text style={{ color: '#FFF', fontFamily: theme.typography.fontFamily.bodyBold, fontSize: 16 }}>
+                    {notYetOut ? 'Not released yet' : playLabel}
+                  </Text>
                 </TouchableOpacity>
               )}
             </View>
+
+            {/* Why Play is dead: it is not out yet. Says exactly when it will be. */}
+            {notYetOut && !isPlaying && (
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, marginTop: -24, marginBottom: 28 }}>
+                <Ionicons name="calendar-outline" size={14} color={theme.colors.accent} />
+                <Text style={{ color: theme.colors.textSecondary, fontFamily: theme.typography.fontFamily.body, fontSize: 13, textAlign: 'center' }}>
+                  {mediaType === 'tv' ? `S${season}:E${episode} airs on ` : 'Releases on '}
+                  <Text style={{ color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.bodyBold }}>
+                    {formatReleaseDate(unreleasedDate)}
+                  </Text>
+                  {releaseCountdown(unreleasedDate) ? ` · ${releaseCountdown(unreleasedDate)}` : ''}
+                </Text>
+              </View>
+            )}
 
             {/* Story Line */}
             <View style={{ marginBottom: 28 }}>
@@ -833,7 +935,9 @@ const styles = StyleSheet.create({
   },
   inlinePlayerWrapper: {
     width: '100%',
-    backgroundColor: '#000',
+    // No black fill here: the video frame inside paints its own black, and this wrapper also
+    // covers the controls bar below it, which should show the screen's blurred backdrop the
+    // same way the details section does.
     zIndex: 10,
   },
 });

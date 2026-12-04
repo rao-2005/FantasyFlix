@@ -6,6 +6,7 @@ import {
   TouchableOpacity,
   Pressable,
   Dimensions,
+  useWindowDimensions,
   Platform,
   ActivityIndicator,
   Modal,
@@ -17,15 +18,48 @@ import WebView, { WebViewMessageEvent } from 'react-native-webview';
 import * as ScreenOrientation from 'expo-screen-orientation';
 import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Ionicons } from '@expo/vector-icons';
+import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { Image } from 'expo-image';
+import { LinearGradient } from 'expo-linear-gradient';
+import Svg, { Path, G } from 'react-native-svg';
+import Animated, {
+  FadeIn,
+  FadeInDown,
+  FadeInUp,
+  useSharedValue,
+  useAnimatedStyle,
+  withTiming,
+  withSequence,
+  Easing,
+  useReducedMotion,
+} from 'react-native-reanimated';
 import { SubtitleCue, SubtitleTrack, parseSubtitles, fetchSubtitleContent, resolvePlayerBaseUrl } from '../../api/streamExtraction';
 import { HLS_JS_SOURCE } from '../../constants/hlsScript';
-import { PlayerSettingsPopup, SubtitlesPopup } from './PlayerSettingsPopup';
+import { PlayerPanel, PanelIcon, type PanelKind } from './PlayerPanels';
+import { PlayerGestureLayer } from './PlayerGestures';
 import type { Segment, Segments } from '../../api/segmentsApi';
 import { usePlayerPreferencesStore } from '../../store/playerPreferencesStore';
 
-const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
+// Portrait dimensions whatever the orientation at load (see VideoPlayer's PLAYER_HEIGHT).
+const _win = Dimensions.get('window');
+const SCREEN_WIDTH = Math.min(_win.width, _win.height);
+const SCREEN_HEIGHT = Math.max(_win.width, _win.height);
+
+/**
+ * ±10 ring: a thin open circle with a small chevron head at the top, pointing the way it seeks.
+ * Drawn rather than taken from an icon font so the stroke weight matches the play ring.
+ * The arc runs clockwise from 12 o'clock to 10 o'clock (r=11 around 16,16); "back" is its mirror.
+ */
+function SeekRing({ dir, size = 38, color }: { dir: 'back' | 'fwd'; size?: number; color: string }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 32 32">
+      <G transform={dir === 'back' ? 'translate(32,0) scale(-1,1)' : undefined}>
+        <Path d="M16 5 A11 11 0 1 1 6.47 10.5" stroke={color} strokeWidth={2} strokeLinecap="round" fill="none" />
+        <Path d="M12.6 1.9 L16.4 5 L12.6 8.1" stroke={color} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" fill="none" />
+      </G>
+    </Svg>
+  );
+}
 export const DEFAULT_PLAYER_HEIGHT = Math.round(SCREEN_WIDTH * (9 / 16));
 
 const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2];
@@ -80,6 +114,7 @@ export interface CustomPhonePlayerProps {
    * Empty or absent simply means no skip button, which is the common case.
    */
   segments?: Segments;
+  /** Servers for the Source panel, so the server can be changed from fullscreen too. */
 }
 
 const PLAYER_HTML = `
@@ -115,6 +150,12 @@ const PLAYER_HTML = `
     (function() {
       var video = document.getElementById('video');
       var hls = null;
+      // The picture's real size, for zoom-to-fill (how far a pinch may scale before it fills).
+      var postSize = function() {
+        if (video.videoWidth && video.videoHeight) post({ type: 'VIDEO_SIZE', w: video.videoWidth, h: video.videoHeight });
+      };
+      video.addEventListener('loadedmetadata', function() { postSize(); });
+      video.addEventListener('resize', function() { postSize(); });
       var activeUrl = '';
       var netRetries = 0;
       var post = function(msg) {
@@ -208,7 +249,10 @@ const PLAYER_HTML = `
             if (hls && hls.audioTracks && hls.audioTracks.length > 0) {
               var tracks = hls.audioTracks.map(function(t, idx) {
                 return {
-                  id: t.id !== undefined ? t.id : idx,
+                  // hls.audioTrack is set by INDEX into hls.audioTracks. t.id is the track's id
+                  // across every audio group, so with grouped renditions (Vidora's) it pointed past
+                  // the list: the setter then selected nothing and the video played silently.
+                  id: idx,
                   name: t.name || t.lang || ('Track ' + (idx + 1)),
                   lang: t.lang || ''
                 };
@@ -346,9 +390,18 @@ const PLAYER_HTML = `
         setLevel: function(level) {
           if (hls) hls.currentLevel = level;
         },
+        // In-player brightness: a filter on the picture only, so the controls are unaffected.
+        setBrightness: function(b) {
+          video.style.filter = (b > 0.99 && b < 1.01) ? '' : ('brightness(' + b + ')');
+        },
+        // In-player volume. Android honours it; iOS keeps media volume read-only (system volume).
+        setVolume: function(v) {
+          try { video.volume = Math.max(0, Math.min(1, v)); } catch (e) {}
+        },
         setAudioTrack: function(trackId) {
           if (hls && hls.audioTracks && hls.audioTracks.length > 0) {
-            hls.audioTrack = trackId;
+            if (trackId < 0 || trackId >= hls.audioTracks.length) return;   // never select "no audio"
+            if (hls.audioTrack !== trackId) hls.audioTrack = trackId;
           } else if (video.audioTracks && video.audioTracks[trackId]) {
             for (var i = 0; i < video.audioTracks.length; i++) {
               video.audioTracks[i].enabled = (i === trackId);
@@ -556,9 +609,31 @@ export function CustomPhonePlayer({
     preview: 'Skip Preview',
   };
 
+
   // UI Visibility & Gestures
   const [showControls, setShowControls] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(initialFullscreen);
+
+  const goNextEpisode = useCallback(async () => {
+    if (!onNextEpisode) return;
+    onNextEpisode();
+    // Re-lock landscape AFTER the episode changes, so the new one does not revert to portrait.
+    if (isFullscreen) {
+      try { await ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.LANDSCAPE); } catch {}
+    }
+  }, [onNextEpisode, isFullscreen]);
+
+  // "Next episode" is offered only when it is useful: once the credits start, or in the last 40s
+  // when the title has no credits marker. It takes the place of "Skip Credits", which would only
+  // jump to the end of the same episode. A permanent Next button in the bar was easy to hit by
+  // accident and crowded the controls.
+  const nearEnd = !!(hasNextEpisode && onNextEpisode && duration > 120 &&
+    (activeSeg?.kind === 'credits' || duration - currentTime <= 40));
+  const floatAction: { label: string; onPress: () => void; icon: 'play-skip-forward' } | null = nearEnd
+    ? { label: 'Next episode', onPress: goNextEpisode, icon: 'play-skip-forward' }
+    : activeSeg && skipMode === 'button'
+      ? { label: SEG_LABEL[activeSeg.kind], onPress: () => doSkip(activeSeg), icon: 'play-skip-forward' }
+      : null;
 
   // If we mount in fullscreen (e.g. next episode while in landscape), lock orientation immediately
   useEffect(() => {
@@ -568,8 +643,46 @@ export function CustomPhonePlayer({
   }, []);
   const controlsTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastTapRef = useRef<{ time: number; side: 'left' | 'right' } | null>(null);
-  const [seekBadge, setSeekBadge] = useState<{ side: 'left' | 'right'; id: number } | null>(null);
-  const seekBadgeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Projector motion. Transform + opacity only, each answers an action, nothing loops.
+  // Reduced-motion users get the static layout.
+  const reduceMotion = useReducedMotion();
+  const ringScale = useSharedValue(1);
+  const ringOpacity = useSharedValue(0);
+  const playPress = useSharedValue(1);
+  const ringStyle = useAnimatedStyle(() => ({
+    opacity: ringOpacity.value,
+    transform: [{ scale: ringScale.value }],
+  }));
+  const playPressStyle = useAnimatedStyle(() => ({ transform: [{ scale: playPress.value }] }));
+  // ±10: the circular-arrow glyph turns one full revolution in its own direction on each press.
+  // That spin is the only seek feedback; there is no separate preview badge.
+  const backSpin = useSharedValue(0);
+  const fwdSpin = useSharedValue(0);
+  const backSpinStyle = useAnimatedStyle(() => ({ transform: [{ rotate: `${backSpin.value}deg` }] }));
+  const fwdSpinStyle = useAnimatedStyle(() => ({ transform: [{ rotate: `${fwdSpin.value}deg` }] }));
+  const spinSeek = (side: 'left' | 'right') => {
+    if (reduceMotion) return;
+    const v = side === 'left' ? backSpin : fwdSpin;
+    // Continue from wherever it is, so rapid taps chain into one smooth turn instead of snapping.
+    v.value = withTiming(v.value + (side === 'left' ? -360 : 360), { duration: 420, easing: Easing.out(Easing.cubic) });
+  };
+  const pulseRing = () => {
+    if (reduceMotion) return;
+    ringScale.value = 1;
+    ringOpacity.value = 0.6;
+    ringScale.value = withTiming(1.6, { duration: 500, easing: Easing.out(Easing.quad) });
+    ringOpacity.value = withTiming(0, { duration: 500, easing: Easing.out(Easing.quad) });
+  };
+  const pressIn = () => { if (!reduceMotion) playPress.value = withTiming(0.94, { duration: 90 }); };
+  const pressOut = () => { if (!reduceMotion) playPress.value = withSequence(withTiming(1.03, { duration: 110 }), withTiming(1, { duration: 120 })); };
+  // Reanimated naming: FadeInUp starts above (translateY -25), FadeInDown starts below.
+  // Desktop drops the top bar 12px and raises the bottom bar 14px.
+  const enterTop = reduceMotion ? undefined : FadeInUp.duration(260).easing(Easing.out(Easing.cubic))
+    .withInitialValues({ opacity: 0, transform: [{ translateY: -12 }] });
+  const enterBottom = reduceMotion ? undefined : FadeInDown.duration(280).delay(20).easing(Easing.out(Easing.cubic))
+    .withInitialValues({ opacity: 0, transform: [{ translateY: 14 }] });
+  const enterCenter = reduceMotion ? undefined : FadeIn.duration(220).delay(60);
 
   // Settings: Quality, Speed, Subtitles
   const [qualities, setQualities] = useState<Array<{ height: number; level: number }>>([]);
@@ -581,15 +694,29 @@ export function CustomPhonePlayer({
   const [subtitleSearch, setSubtitleSearch] = useState('');
 
   // Drawers / Bottom Sheets
-  const [showSubtitlesSheet, setShowSubtitlesSheet] = useState(false);
-  const [showSettingsSheet, setShowSettingsSheet] = useState(false);
-  const [activeSettingsTab, setActiveSettingsTab] =
-    useState<'speed' | 'quality' | 'mirror' | 'language' | 'more'>('language');
+  // One panel at a time. Controls hide while it is open (it covers them) and come back after.
+  const [panel, setPanel] = useState<PanelKind | null>(null);
+
+  // Fullscreen gestures: zoom-to-fill, brightness and volume (see PlayerGestures.tsx).
+  const win = useWindowDimensions();
+  const [videoSize, setVideoSize] = useState<{ w: number; h: number } | null>(null);
+  const zoom = useSharedValue(1);
+  const zoomStyle = useAnimatedStyle(() => ({ transform: [{ scale: zoom.value }] }));
+  const appBrightness = usePlayerPreferencesStore(st => st.appBrightness);
+  const subtitleSize = usePlayerPreferencesStore(st => st.subtitleSize) ?? 100;
+  const setAppBrightness = usePlayerPreferencesStore(st => st.setAppBrightness);
+  const [volume, setVolume] = useState(1);
+  const brightnessRef = useRef(appBrightness);
+  brightnessRef.current = appBrightness;
+  // What the Quality control reads out: the picked level, or Auto.
+  const qualityLabel = selectedQuality === 'auto'
+    ? 'Auto'
+    : `${qualities.find(q => q.level === selectedQuality)?.height ?? ''}p`;
 
   const handleSelectLanguage = useCallback((langItem: AvailableLanguageItem | string) => {
     const label = typeof langItem === 'string' ? langItem : langItem.label;
     if (label.toLowerCase() === currentLanguage.toLowerCase()) {
-      setShowSettingsSheet(false);
+      setPanel(null);
       return;
     }
 
@@ -603,7 +730,7 @@ export function CustomPhonePlayer({
     if (hlsTrack) {
       webViewRef.current?.injectJavaScript(`window.__player?.setAudioTrack(${hlsTrack.id}); true;`);
       onLanguageChange?.(label);
-      setShowSettingsSheet(false);
+      setPanel(null);
       return;
     }
 
@@ -630,7 +757,7 @@ export function CustomPhonePlayer({
       `);
       onLanguageChange?.(label);
     }
-    setShowSettingsSheet(false);
+    setPanel(null);
   }, [currentLanguage, hlsAudioTracks, languages, onLanguageChange]);
 
   // Stalling detection timer
@@ -653,6 +780,17 @@ export function CustomPhonePlayer({
     return () => clearControlsTimer();
   }, [resetControlsTimer, clearControlsTimer]);
 
+  const openPanel = useCallback((kind: PanelKind) => {
+    clearControlsTimer();
+    setShowControls(false);
+    setPanel(kind);
+  }, [clearControlsTimer]);
+  const closePanel = useCallback(() => {
+    setPanel(null);
+    setShowControls(true);
+    resetControlsTimer();
+  }, [resetControlsTimer]);
+
   // Handle Fullscreen toggle
   const toggleFullscreen = useCallback(async () => {
     const next = !isFullscreen;
@@ -673,6 +811,10 @@ export function CustomPhonePlayer({
   // Handle hardware back on Android in fullscreen
   useEffect(() => {
     const backHandler = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (panel) {
+        closePanel();
+        return true;
+      }
       if (isFullscreen) {
         toggleFullscreen();
         return true;
@@ -680,7 +822,7 @@ export function CustomPhonePlayer({
       return false;
     });
     return () => backHandler.remove();
-  }, [isFullscreen, toggleFullscreen]);
+  }, [isFullscreen, toggleFullscreen, panel, closePanel]);
 
   // Clean up orientation when unmounting
   useEffect(() => {
@@ -708,9 +850,7 @@ export function CustomPhonePlayer({
     setCurrentTime(nextTime);
     onSeek?.(nextTime);
 
-    if (seekBadgeTimerRef.current) clearTimeout(seekBadgeTimerRef.current);
-    setSeekBadge({ side, id: Date.now() });
-    seekBadgeTimerRef.current = setTimeout(() => setSeekBadge(null), 700);
+    spinSeek(side);
     resetControlsTimer();
   };
 
@@ -851,8 +991,14 @@ export function CustomPhonePlayer({
     try {
       const data = JSON.parse(event.nativeEvent.data);
       switch (data.type) {
+        case 'VIDEO_SIZE':
+          if (data.w > 0 && data.h > 0) setVideoSize({ w: data.w, h: data.h });
+          break;
         case 'PLAYER_READY':
           console.log('[CustomPhonePlayer] WebView sent PLAYER_READY');
+          if (brightnessRef.current && Math.abs(brightnessRef.current - 1) > 0.01) {
+            webViewRef.current?.injectJavaScript(`window.__player?.setBrightness(${brightnessRef.current}); true;`);
+          }
           isWebViewReadyRef.current = true;
           loadActiveStream();
           break;
@@ -1034,7 +1180,25 @@ export function CustomPhonePlayer({
       <StatusBar hidden={isFullscreen} />
 
       {/* WebView Video Engine */}
-      <View style={styles.videoEngine} pointerEvents="none">
+      <PlayerGestureLayer
+        enabled={isFullscreen && !panel}
+        width={win.width}
+        height={win.height}
+        videoSize={videoSize}
+        zoom={zoom}
+        brightness={appBrightness ?? 1}
+        volume={volume}
+        accentColor={accentColor}
+        onBrightness={(b) => {
+          setAppBrightness(b);
+          webViewRef.current?.injectJavaScript(`window.__player?.setBrightness(${b.toFixed(3)}); true;`);
+        }}
+        onVolume={(v) => {
+          setVolume(v);
+          webViewRef.current?.injectJavaScript(`window.__player?.setVolume(${v.toFixed(3)}); true;`);
+        }}
+      >
+      <Animated.View style={[styles.videoEngine, zoomStyle]} pointerEvents="none">
         <WebView
           ref={webViewRef}
           source={{ html: PLAYER_HTML, baseUrl: playerBaseUrl }}
@@ -1065,7 +1229,7 @@ export function CustomPhonePlayer({
               : 'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36'
           }
         />
-      </View>
+      </Animated.View>
 
       {/* Double-tap Seek Zones (Transparent Overlays) */}
       <View
@@ -1090,30 +1254,12 @@ export function CustomPhonePlayer({
         </View>
       </View>
 
-      {/* Seek Badge Ripple (Rewind / Fast-Forward 10s) */}
-      {seekBadge && (
-        <View
-          style={[
-            styles.seekBadgeContainer,
-            seekBadge.side === 'left' ? styles.seekBadgeLeft : styles.seekBadgeRight,
-          ]}
-          pointerEvents="none"
-        >
-          <View style={styles.seekBadgeCircle}>
-            <Ionicons
-              name={seekBadge.side === 'left' ? 'play-back' : 'play-forward'}
-              size={24}
-              color="#FFF"
-            />
-            <Text style={styles.seekBadgeText}>{seekBadge.side === 'left' ? '-10s' : '+10s'}</Text>
-          </View>
-        </View>
-      )}
-
       {/* Skip Intro / Recap / Credits — phone-sized target, and deliberately shown even while the
           controls are hidden: it is only on screen for a few seconds, and making the viewer tap
           once to reveal the controls first would waste most of that window. */}
-      {activeSeg && skipMode === 'button' && (
+      {/* Inline with the controls up, the frame is too short for a floating button: it landed on
+          the +10 control. It moves into the top bar then (below), and floats everywhere else. */}
+      {floatAction && (isFullscreen || !showControls) && !panel && (
         <View
           style={[
             styles.skipSegWrap,
@@ -1126,11 +1272,11 @@ export function CustomPhonePlayer({
         >
           <TouchableOpacity
             style={styles.skipSegBtn}
-            onPress={() => doSkip(activeSeg)}
+            onPress={floatAction.onPress}
             hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
             activeOpacity={0.85}
           >
-            <Text style={styles.skipSegText}>{SEG_LABEL[activeSeg.kind]}</Text>
+            <Text style={styles.skipSegText}>{floatAction.label}</Text>
             <Ionicons name="play-skip-forward" size={15} color="#FFF" />
           </TouchableOpacity>
         </View>
@@ -1146,7 +1292,18 @@ export function CustomPhonePlayer({
           pointerEvents="none"
         >
           <View style={styles.subtitlePill}>
-            <Text style={styles.subtitleText}>{activeSubtitleText}</Text>
+            {/* Subtitle size from Player options (50–200%); fullscreen starts from a larger base. */}
+            <Text
+              style={[
+                styles.subtitleText,
+                {
+                  fontSize: (isFullscreen ? 19 : 15) * (subtitleSize / 100),
+                  lineHeight: (isFullscreen ? 25 : 20) * (subtitleSize / 100),
+                },
+              ]}
+            >
+              {activeSubtitleText}
+            </Text>
           </View>
         </View>
       )}
@@ -1193,104 +1350,143 @@ export function CustomPhonePlayer({
           />
 
           {/* Top Bar */}
-          <View
+          {/* Projector scrim: dense behind the top and bottom bars, clear through the middle so
+              the picture stays visible. Purely visual: taps fall through to the dismiss surface. */}
+          <LinearGradient
+            pointerEvents="none"
+            style={StyleSheet.absoluteFillObject}
+            colors={[
+              'rgba(7,6,12,0.82)',
+              'rgba(7,6,12,0.45)',
+              'rgba(7,6,12,0.12)',
+              'rgba(7,6,12,0.12)',
+              'rgba(7,6,12,0.55)',
+              'rgba(7,6,12,0.9)',
+            ]}
+            locations={[0, 0.2, 0.4, 0.58, 0.8, 1]}
+          />
+
+          <Animated.View
+            entering={enterTop}
             style={[
               styles.topBar,
               {
-                paddingTop: isFullscreen ? (Platform.OS === 'ios' ? insets.top || 14 : 12) : 10,
-                paddingHorizontal: isFullscreen ? 24 : 14,
+                paddingTop: isFullscreen ? (Platform.OS === 'ios' ? insets.top || 14 : 12) : 6,
+                paddingHorizontal: isFullscreen ? Math.max(20, insets.left) : 10,
               },
             ]}
           >
             <View style={styles.titleArea}>
-              <Text style={styles.titleText} numberOfLines={1}>
+              <Text style={[styles.titleText, isFullscreen && styles.titleTextFs]} numberOfLines={1}>
                 {cleanTitle || title}
               </Text>
               {mediaType === 'tv' && (
                 <Text style={styles.epSubText}>
-                  Season {season} • Episode {episode}
+                  S{season} · E{episode}
                 </Text>
               )}
             </View>
 
-            {/* Mirror Pill */}
-            <TouchableOpacity
-              style={[styles.glassPill, { borderColor: 'rgba(255,255,255,0.2)' }]}
-              onPress={() => {
-                setActiveSettingsTab('mirror');
-                setShowSettingsSheet(true);
-              }}
-            >
-              <Ionicons name="layers-outline" size={14} color="#FFF" />
-              <Text style={styles.pillText}>Mirror {currentMirrorIndex + 1}</Text>
-            </TouchableOpacity>
+            {floatAction && !isFullscreen && (
+              <TouchableOpacity
+                style={styles.skipSegBtnTop}
+                onPress={floatAction.onPress}
+                activeOpacity={0.85}
+                accessibilityLabel={floatAction.label}
+              >
+                <Text style={styles.skipSegText}>{floatAction.label}</Text>
+                <Ionicons name="play-skip-forward" size={14} color="#FFF" />
+              </TouchableOpacity>
+            )}
 
-            {/* Settings Gear */}
+            {/* The rarely-touched options (skip mode, subtitle size, audio-label fix) live behind one
+                control. Everything changed mid-film is a labelled button in the bottom bar. */}
             <TouchableOpacity
-              style={styles.circleBtn}
-              onPress={() => {
-                if (languages && languages.length > 0 && activeSettingsTab !== 'mirror' && activeSettingsTab !== 'quality' && activeSettingsTab !== 'speed') {
-                  setActiveSettingsTab('language');
-                } else if (!languages || languages.length === 0) {
-                  if (activeSettingsTab === 'language') setActiveSettingsTab('speed');
-                }
-                setShowSettingsSheet(true);
-              }}
+              style={styles.iconBtn}
+              activeOpacity={0.6}
+              accessibilityLabel="Player options"
+              onPress={() => openPanel('more')}
             >
-              <Ionicons name="settings-outline" size={19} color="#FFF" />
+              {PanelIcon.more(PJ.text, 22)}
             </TouchableOpacity>
-          </View>
+          </Animated.View>
 
-          {/* Center Play / Pause / Skip Buttons */}
-          <View style={styles.centerControls} pointerEvents="box-none">
+          {/* Center transport. Desktop puts play/±10 in the bottom bar for the mouse; on a phone
+              they sit in the middle where the thumbs already are, and stay large. */}
+          <Animated.View entering={enterCenter} style={[styles.centerControls, isFullscreen && styles.centerControlsFs]} pointerEvents="box-none">
             <TouchableOpacity
               style={styles.seekActionBtn}
               onPress={() => triggerSeek(-10)}
-              activeOpacity={0.7}
+              activeOpacity={0.6}
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+              accessibilityLabel="Rewind 10 seconds"
             >
-              <Ionicons name="play-back" size={28} color="#FFF" />
-              <Text style={styles.seekActionText}>10</Text>
+              <Animated.View style={[styles.seekGlyphWrap, backSpinStyle]}>
+                <SeekRing dir="back" color={PJ.text} size={isFullscreen ? 44 : 40} />
+              </Animated.View>
+              <View style={styles.seekNumWrap} pointerEvents="none">
+                <Text style={styles.seekActionText}>10</Text>
+              </View>
             </TouchableOpacity>
 
-            <TouchableOpacity
-              style={[styles.bigPlayBtn, { backgroundColor: accentColor }]}
+            {/* The one bold element: a ring in the accent colour around play/pause. A dark fill
+                behind the glyph keeps it legible over bright scenes, since there is no hover. */}
+            <Pressable
+              onPressIn={pressIn}
+              onPressOut={pressOut}
               onPress={() => {
                 if (isPlaying) {
                   webViewRef.current?.injectJavaScript(`window.__player?.pause(); true;`);
                 } else {
                   webViewRef.current?.injectJavaScript(`window.__player?.play(); true;`);
                 }
+                pulseRing();
                 resetControlsTimer();
               }}
-              activeOpacity={0.8}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={isPlaying ? 'Pause' : 'Play'}
             >
-              <Ionicons name={isPlaying ? 'pause' : 'play'} size={32} color="#FFF" />
-            </TouchableOpacity>
+              <Animated.View style={[styles.bigPlayBtn, isFullscreen && styles.bigPlayBtnFs, { borderColor: accentColor }, playPressStyle]}>
+                <Animated.View pointerEvents="none" style={[styles.playRing, { borderColor: accentColor }, ringStyle]} />
+                <Ionicons
+                  name={isPlaying ? 'pause' : 'play'}
+                  size={isFullscreen ? 34 : 30}
+                  color={PJ.text}
+                  style={!isPlaying ? { marginLeft: 3 } : undefined}
+                />
+              </Animated.View>
+            </Pressable>
 
             <TouchableOpacity
               style={styles.seekActionBtn}
               onPress={() => triggerSeek(10)}
-              activeOpacity={0.7}
+              activeOpacity={0.6}
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+              accessibilityLabel="Forward 10 seconds"
             >
-              <Ionicons name="play-forward" size={28} color="#FFF" />
-              <Text style={styles.seekActionText}>10</Text>
+              <Animated.View style={[styles.seekGlyphWrap, fwdSpinStyle]}>
+                <SeekRing dir="fwd" color={PJ.text} size={isFullscreen ? 44 : 40} />
+              </Animated.View>
+              <View style={styles.seekNumWrap} pointerEvents="none">
+                <Text style={styles.seekActionText}>10</Text>
+              </View>
             </TouchableOpacity>
-          </View>
+          </Animated.View>
 
           {/* Bottom Bar: Scrubber + Extra Actions */}
-          <View
+          <Animated.View
+            entering={enterBottom}
             style={[
               styles.bottomBar,
               {
-                paddingBottom: isFullscreen ? (Platform.OS === 'ios' ? insets.bottom || 16 : 14) : 10,
-                paddingHorizontal: isFullscreen ? 24 : 14,
+                paddingBottom: isFullscreen ? (Platform.OS === 'ios' ? insets.bottom || 14 : 12) : 4,
+                paddingHorizontal: isFullscreen ? Math.max(20, insets.left) : 10,
               },
             ]}
           >
             {/* Scrubber Row */}
             <View style={styles.scrubberRow}>
-              <Text style={styles.timeText}>{formatTime(isScrubbing ? scrubValue : currentTime)}</Text>
-
               {/* Progress Slider Track */}
               <View
                 ref={sliderContainerRef}
@@ -1306,7 +1502,7 @@ export function CustomPhonePlayer({
                 }}
                 {...panResponder.panHandlers}
               >
-                <View style={styles.sliderTrack} pointerEvents="none">
+                <View style={[styles.sliderTrack, isScrubbing && styles.sliderTrackActive]} pointerEvents="none">
                   {/* Buffer progress */}
                   <View style={[styles.sliderBuffered, { width: `${Math.min(100, bufferedProgress)}%` }]} />
                   {/* Intro / recap / credits markers, so the scrubber shows WHERE they are and
@@ -1333,139 +1529,126 @@ export function CustomPhonePlayer({
                     ]}
                   />
                 </View>
-                {/* Thumb Knob */}
+                {/* Thumb: always visible on touch (there is no hover to reveal it), and it grows
+                    under the finger while dragging. Centred on the playhead, not left-aligned. */}
                 <View
                   style={[
                     styles.sliderThumb,
+                    isScrubbing && styles.sliderThumbActive,
                     {
-                      left: `${Math.max(0, Math.min(97, activeProgress))}%`,
-                      backgroundColor: accentColor,
+                      left: `${Math.max(0, Math.min(100, activeProgress))}%`,
+                      backgroundColor: PJ.text,
                     },
                   ]}
                   pointerEvents="none"
                 />
               </View>
-
-              <Text style={styles.timeText}>{formatTime(duration)}</Text>
             </View>
 
-            {/* Quick Actions Row */}
+            {/* Quick Actions Row: time on the left, as on desktop, then the touch actions */}
             <View style={styles.actionsRow}>
-              {/* Subtitles Button */}
-              <TouchableOpacity
-                style={[
-                  styles.bottomActionBtn,
-                  selectedSubtitleIndex >= 0 && { backgroundColor: `${accentColor}33` },
-                ]}
-                onPress={() => setShowSubtitlesSheet(true)}
-              >
-                <Ionicons
-                  name="chatbox-ellipses-outline"
-                  size={18}
-                  color={selectedSubtitleIndex >= 0 ? accentColor : '#FFF'}
-                />
-                <Text
-                  style={[
-                    styles.bottomActionText,
-                    selectedSubtitleIndex >= 0 && { color: accentColor },
-                  ]}
-                >
-                  {selectedSubtitleIndex >= 0 ? subtitles[selectedSubtitleIndex]?.lang?.toUpperCase() : 'CC'}
-                </Text>
-              </TouchableOpacity>
-
-              {/* Next Episode Button */}
-              {hasNextEpisode && onNextEpisode && (
-                <TouchableOpacity
-                  style={styles.bottomActionBtn}
-                  onPress={async () => {
-                    // If in fullscreen, re-lock landscape AFTER episode changes
-                    // so the new episode doesn't revert to portrait
-                    if (isFullscreen) {
-                      onNextEpisode();
-                      try {
-                        await ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.LANDSCAPE);
-                      } catch {}
-                    } else {
-                      onNextEpisode();
-                    }
-                  }}
-                >
-                  <Text style={[styles.bottomActionText, { color: '#FFF' }]}>Next Ep</Text>
-                  <Ionicons name="play-skip-forward" size={15} color="#FFF" />
-                </TouchableOpacity>
-              )}
+              <Text style={styles.timeText}>
+                {formatTime(isScrubbing ? scrubValue : currentTime)}
+                <Text style={styles.timeTextMuted}>  /  {formatTime(duration)}</Text>
+              </Text>
 
               <View style={{ flex: 1 }} />
 
+              {/* One tap each to the panels people change while watching. Fullscreen has the width for
+                  labels (what Netflix and Prime do); the inline frame keeps the same buttons as icons. */}
+              <TouchableOpacity
+                style={[styles.barBtn, isFullscreen && styles.barBtnFs]}
+                activeOpacity={0.6}
+                accessibilityLabel={`Playback speed, ${selectedSpeed}x`}
+                onPress={() => openPanel('speed')}
+              >
+                <Text style={[styles.speedLabel, selectedSpeed !== 1 && { color: accentColor }]}>{selectedSpeed}x</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[styles.barBtn, isFullscreen && styles.barBtnFs]}
+                activeOpacity={0.6}
+                accessibilityLabel="Audio and subtitles"
+                onPress={() => openPanel('audiosubs')}
+              >
+                {PanelIcon.audiosubs(selectedSubtitleIndex >= 0 ? accentColor : PJ.text, 22)}
+                {isFullscreen ? (
+                  <Text style={styles.barLabel} numberOfLines={1}>
+                    {(currentLanguage || 'Audio')} · {selectedSubtitleIndex >= 0 ? (subtitles[selectedSubtitleIndex]?.lang?.toUpperCase() || 'CC') : 'Off'}
+                  </Text>
+                ) : null}
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[styles.barBtn, isFullscreen && styles.barBtnFs]}
+                activeOpacity={0.6}
+                accessibilityLabel={`Video quality, ${qualityLabel}`}
+                onPress={() => openPanel('quality')}
+              >
+                {PanelIcon.quality(selectedQuality === 'auto' ? PJ.text : accentColor, 22)}
+                {isFullscreen ? (
+                  <Text style={styles.barLabel} numberOfLines={1}>
+                    {qualityLabel}{streamUrls.length > 1 ? ` · M${currentMirrorIndex + 1}` : ''}
+                  </Text>
+                ) : null}
+              </TouchableOpacity>
+
+
               {/* Fullscreen Toggle */}
               <TouchableOpacity
-                style={styles.bottomActionBtn}
+                style={styles.iconBtn}
+                activeOpacity={0.6}
+                accessibilityLabel={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
                 onPress={toggleFullscreen}
-                hitSlop={{ top: 16, bottom: 16, left: 16, right: 16 }}
               >
-                <Ionicons name={isFullscreen ? 'contract' : 'expand'} size={18} color="#FFF" />
+                <MaterialCommunityIcons name={isFullscreen ? 'fullscreen-exit' : 'fullscreen'} size={26} color={PJ.text} />
               </TouchableOpacity>
             </View>
-          </View>
+          </Animated.View>
         </View>
       )}
 
-      {/* ── SETTINGS POPUP ── */}
-      <PlayerSettingsPopup
-        visible={showSettingsSheet}
-        onClose={() => setShowSettingsSheet(false)}
+      {/* ── PANELS ── one per job, opened straight from its control (see PlayerPanels.tsx) */}
+      <PlayerPanel
+        panel={panel}
+        onClose={closePanel}
+        fullscreen={isFullscreen}
         accentColor={accentColor}
-        activeTab={activeSettingsTab}
-        onTabChange={setActiveSettingsTab}
         providerId={providerId}
         availableLanguages={availableLanguages}
         currentLanguage={currentLanguage}
-        onSelectLanguage={(item) => handleSelectLanguage(item)}
+        onSelectLanguage={(item) => { handleSelectLanguage(item); closePanel(); }}
+        subtitles={subtitles}
+        selectedSubtitleIndex={selectedSubtitleIndex}
+        onSelectSubtitle={(index) => { setSelectedSubtitleIndex(index); closePanel(); }}
+        selectedSpeed={selectedSpeed}
+        onSelectSpeed={(sp) => {
+          setSelectedSpeed(sp);
+          webViewRef.current?.injectJavaScript(`window.__player?.setRate(${sp}); true;`);
+          closePanel();
+        }}
         streamUrls={streamUrls}
         currentMirrorIndex={currentMirrorIndex}
         onSelectMirror={(idx) => {
           setCurrentMirrorIndex(idx);
           onMirrorChange?.(idx);
-          setShowSettingsSheet(false);
-        }}
-        selectedSpeed={selectedSpeed}
-        onSelectSpeed={(s) => {
-          setSelectedSpeed(s);
-          webViewRef.current?.injectJavaScript(`window.__player?.setRate(${s}); true;`);
-          setShowSettingsSheet(false);
+          closePanel();
         }}
         qualities={qualities}
         selectedQuality={selectedQuality}
         onSelectQuality={(level) => {
           setSelectedQuality(level);
-          if (level === 'auto') {
-            webViewRef.current?.injectJavaScript(`window.__player?.setLevel(-1); true;`);
-          } else {
-            webViewRef.current?.injectJavaScript(`window.__player?.setLevel(${level}); true;`);
-          }
-          setShowSettingsSheet(false);
+          webViewRef.current?.injectJavaScript(`window.__player?.setLevel(${level === 'auto' ? -1 : level}); true;`);
+          closePanel();
         }}
       />
-
-      {/* ── SUBTITLES POPUP ── */}
-      <SubtitlesPopup
-        visible={showSubtitlesSheet}
-        onClose={() => setShowSubtitlesSheet(false)}
-        accentColor={accentColor}
-        subtitles={subtitles}
-        filteredSubtitles={filteredSubtitles}
-        selectedSubtitleIndex={selectedSubtitleIndex}
-        subtitleSearch={subtitleSearch}
-        onSearchChange={setSubtitleSearch}
-        onSelectSubtitle={(index) => {
-          setSelectedSubtitleIndex(index);
-          setShowSubtitlesSheet(false);
-        }}
-      />
+      </PlayerGestureLayer>
     </View>
   );
 }
+
+// Projector neutrals (desktop --pj-*). The accent stays the theme's `accentColor` prop.
+const PJ = { surface: '#14101F', line: 'rgba(243,241,250,0.14)', text: '#F3F1FA', muted: '#8D88A3' };
 
 const styles = StyleSheet.create({
   root: {
@@ -1542,36 +1725,12 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '700',
   },
-  seekBadgeContainer: {
-    position: 'absolute',
-    top: '40%',
-    zIndex: 100,
-  },
-  seekBadgeLeft: {
-    left: '15%',
-  },
-  seekBadgeRight: {
-    right: '15%',
-  },
-  seekBadgeCircle: {
-    width: 68,
-    height: 68,
-    borderRadius: 34,
-    backgroundColor: 'rgba(0,0,0,0.7)',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  seekBadgeText: {
-    color: '#FFF',
-    fontSize: 11,
-    fontWeight: '700',
-    marginTop: 2,
-  },
+
   sliderSegment: {
     position: 'absolute',
     top: 0,
     bottom: 0,
-    backgroundColor: 'rgba(255,255,255,0.38)',
+    backgroundColor: 'rgba(255,255,255,0.55)',
   },
   skipSegWrap: {
     position: 'absolute',
@@ -1582,18 +1741,29 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
     // 44pt tall so it clears the minimum touch target on both platforms.
-    minHeight: 44,
+    minHeight: 46,
     paddingHorizontal: 18,
-    borderRadius: 10,
-    backgroundColor: 'rgba(20,21,32,0.92)',
+    borderRadius: 12,
+    backgroundColor: 'rgba(20,16,31,0.9)',
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.22)',
+    borderColor: 'rgba(243,241,250,0.2)',
+  },
+  skipSegBtnTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    height: 40,
+    paddingHorizontal: 14,
+    borderRadius: 20,
+    backgroundColor: 'rgba(20,16,31,0.9)',
+    borderWidth: 1,
+    borderColor: 'rgba(243,241,250,0.2)',
   },
   skipSegText: {
-    color: '#FFF',
-    fontSize: 14,
-    fontWeight: '700',
-    letterSpacing: 0.2,
+    color: '#F3F1FA',
+    fontSize: 14.5,
+    fontFamily: 'Inter-Bold',
+    letterSpacing: 0.1,
   },
   subtitleContainer: {
     position: 'absolute',
@@ -1621,108 +1791,143 @@ const styles = StyleSheet.create({
   controlsLayer: {
     ...StyleSheet.absoluteFillObject,
     justifyContent: 'space-between',
-    backgroundColor: 'rgba(0,0,0,0.38)',
     zIndex: 100,
     elevation: 20,
   },
   topBar: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 4,
   },
-  circleBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: 'rgba(0,0,0,0.5)',
+  // Flat glyph buttons: no fill, 44pt target (desktop's 40px is a mouse size).
+  iconBtn: {
+    minWidth: 44,
+    height: 44,
+    borderRadius: 22,
+    flexDirection: 'row',
+    gap: 5,
     justifyContent: 'center',
     alignItems: 'center',
   },
+  iconBtnWide: { paddingHorizontal: 8 },
+  ccLang: { fontSize: 12.5, fontFamily: 'Inter-Bold', letterSpacing: 0.3 },
   titleArea: {
     flex: 1,
   },
   titleText: {
-    color: '#FFF',
-    fontSize: 14,
-    fontWeight: '700',
+    color: '#F3F1FA',
+    fontSize: 15,
+    fontFamily: 'Inter-Bold',
+    letterSpacing: -0.15,
+    textShadowColor: 'rgba(0,0,0,0.5)',
+    textShadowRadius: 3,
   },
+  titleTextFs: { fontSize: 18 },
   epSubText: {
-    color: 'rgba(255,255,255,0.65)',
-    fontSize: 11,
-    fontWeight: '500',
+    color: '#8D88A3',
+    fontSize: 12,
+    fontFamily: 'Inter-Medium',
+    marginTop: 1,
   },
-  glassPill: {
+  flatPill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    backgroundColor: 'rgba(0,0,0,0.5)',
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 14,
-    borderWidth: StyleSheet.hairlineWidth,
+    height: 44,
+    paddingHorizontal: 12,
+    borderRadius: 22,
   },
   pillText: {
-    color: '#FFF',
-    fontSize: 12,
-    fontWeight: '600',
+    color: '#F3F1FA',
+    fontSize: 13.5,
+    fontFamily: 'Inter-Bold',
+    letterSpacing: 0.1,
   },
   centerControls: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 36,
+    gap: 44,
   },
+  centerControlsFs: { gap: 72 },
+  // Desktop: 56px ring on a faint fill. Phone keeps a 64pt target and a darker fill, since a
+  // thin ring alone is hard to see at arm's length over a bright frame.
   bigPlayBtn: {
     width: 64,
     height: 64,
     borderRadius: 32,
+    borderWidth: 1.5,
+    backgroundColor: 'rgba(20,16,31,0.62)',
     justifyContent: 'center',
     alignItems: 'center',
-    elevation: 4,
+  },
+  bigPlayBtnFs: { width: 72, height: 72, borderRadius: 36 },
+  playRing: {
+    position: 'absolute',
+    top: -1.5,
+    left: -1.5,
+    right: -1.5,
+    bottom: -1.5,
+    borderRadius: 999,
+    borderWidth: 1.5,
+    opacity: 0,
   },
   seekActionBtn: {
+    width: 56,
+    height: 56,
     alignItems: 'center',
     justifyContent: 'center',
   },
+  seekGlyphWrap: { alignItems: 'center', justifyContent: 'center' },
+  // The "10" sits inside the circular arrow, as on most phone players.
+  // The number stays still while only the ring turns.
+  seekNumWrap: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center' },
   seekActionText: {
-    color: '#FFF',
-    fontSize: 10,
-    fontWeight: '700',
-    marginTop: -2,
+    color: '#F3F1FA',
+    fontSize: 12,
+    fontFamily: 'Inter-Bold',
+    letterSpacing: -0.3,
+    fontVariant: ['tabular-nums'],
+    includeFontPadding: false,
+    marginTop: 1,
   },
   bottomBar: {
-    gap: 8,
+    gap: 0,
   },
   scrubberRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
   },
   timeText: {
-    color: '#FFF',
-    fontSize: 12,
-    fontWeight: '600',
+    color: '#F3F1FA',
+    fontSize: 12.5,
+    fontFamily: 'Inter-Medium',
     fontVariant: ['tabular-nums'],
+    paddingLeft: 4,
   },
+  timeTextMuted: { color: '#8D88A3' },
+  // Hairline track with a 44pt hit area around it.
   sliderContainer: {
     flex: 1,
-    height: 38,
+    height: 44,
     justifyContent: 'center',
     position: 'relative',
+    marginHorizontal: 4,
   },
   sliderTrack: {
-    height: 4,
-    backgroundColor: 'rgba(255,255,255,0.25)',
+    height: 3,
+    backgroundColor: 'rgba(255,255,255,0.22)',
     borderRadius: 2,
     overflow: 'hidden',
     position: 'relative',
   },
+  sliderTrackActive: { height: 6, borderRadius: 3 },
   sliderBuffered: {
     position: 'absolute',
     top: 0,
     bottom: 0,
     left: 0,
-    backgroundColor: 'rgba(255,255,255,0.4)',
+    backgroundColor: 'rgba(255,255,255,0.32)',
   },
   sliderActive: {
     position: 'absolute',
@@ -1735,29 +1940,34 @@ const styles = StyleSheet.create({
     width: 14,
     height: 14,
     borderRadius: 7,
-    top: 12,
-    borderWidth: 2,
-    borderColor: '#FFF',
+    top: 15,
+    marginLeft: -7,
   },
+  sliderThumbActive: { width: 22, height: 22, borderRadius: 11, top: 11, marginLeft: -11 },
   actionsRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
+    gap: 4,
+    marginTop: -6,
   },
-  bottomActionBtn: {
+  nextBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 12,
-    backgroundColor: 'rgba(0,0,0,0.5)',
+    height: 36,
+    paddingHorizontal: 14,
+    borderRadius: 18,
+    borderWidth: 1,
+    marginRight: 4,
   },
-  bottomActionText: {
-    color: '#FFF',
-    fontSize: 12,
-    fontWeight: '600',
-  },
+  nextBtnText: { color: '#F3F1FA', fontSize: 13, fontFamily: 'Inter-Bold' },
+  // Bar buttons: 44pt targets; in fullscreen they carry a label beside the icon.
+  barBtn: { minWidth: 44, height: 44, borderRadius: 22, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
+  barBtnFs: { paddingHorizontal: 12 },
+  barLabel: { color: '#F3F1FA', fontSize: 13.5, fontFamily: 'Inter-Bold', maxWidth: 150 },
+  speedLabel: { color: '#F3F1FA', fontSize: 15, fontFamily: 'Inter-Bold', fontVariant: ['tabular-nums'] },
+
+
   sheetContent: {
     paddingHorizontal: 16,
     paddingBottom: 20,

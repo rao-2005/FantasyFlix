@@ -26,9 +26,9 @@ export interface ExtractedStreamData {
   selectedLanguage?: string;
 }
 
-import { extractVidukiStreamDirect, getVidukiWasmExtractorHtml } from './vidukiExtraction';
+import { extractVidukiStreamDirect, getVidukiWasmExtractorHtml, getVidukiWasmExtractorScript, VIDUKI_BRIDGE_PAGE } from './vidukiExtraction';
 import { extractFilmuStreamDirect } from './filmuExtraction';
-export { getVidukiWasmExtractorHtml };
+export { getVidukiWasmExtractorHtml, getVidukiWasmExtractorScript, VIDUKI_BRIDGE_PAGE };
 
 const CHROME_MOBILE_UA =
   'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1';
@@ -97,9 +97,21 @@ export function parseSubtitles(content: string): SubtitleCue[] {
     const text = lines
       .slice(timeLineIdx + 1)
       .join('\n')
-      .replace(/<font[^>]*>/gi, '')
-      .replace(/<\/font>/gi, '')
-      .replace(/<(?!\/?(i|b|em|u)\b)[^>]+>/gi, '')
+      // React Native's <Text> has no HTML parser, so any markup left here is drawn
+      // literally ("<i>Suspect is 5'8\"</i>"). Strip tags and ASS override blocks
+      // outright, then decode the entities SRT/VTT escape, leaving the spoken line.
+      .replace(/<[^>]*>/g, '')
+      .replace(/\{\\[^}]*\}/g, '')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .replace(/&quot;/gi, '"')
+      .replace(/&#34;/g, '"')
+      .replace(/&apos;/gi, "'")
+      .replace(/&#39;/g, "'")
+      // &amp; last, so an escaped entity such as &amp;lt; is not decoded twice.
+      .replace(/&amp;/gi, '&')
+      .replace(/[ \t]+\n/g, '\n')
       .trim();
 
     if (text) {
@@ -1080,6 +1092,10 @@ export function resolvePlayerBaseUrl(providerId?: string, streamUrl?: string, em
   ) {
     return 'https://embed.filmu.in';
   }
+  // VidFast's CDN answers 403 unless the request comes from the VidFast page.
+  if (streamUrl?.includes('goldenkite.top') || streamUrl?.includes('vidfast.')) {
+    return 'https://vidfast.vc';
+  }
   if (
     streamUrl?.includes('viduki') ||
     streamUrl?.includes('slast430did') ||
@@ -1090,6 +1106,7 @@ export function resolvePlayerBaseUrl(providerId?: string, streamUrl?: string, em
 
   // 2. Fall back to provider ID mappings
   if (providerId === 'vaplayer') return 'https://nextgencloudfabric.com';
+  if (providerId === 'vidfast') return 'https://vidfast.vc';
   if (providerId === 'viduki') return 'https://slast430did.com';
   if (providerId === 'filmu') return 'https://embed.filmu.in';
   if (providerId === 'vidrock') return 'https://vidrock.net';

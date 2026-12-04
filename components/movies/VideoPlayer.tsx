@@ -22,7 +22,8 @@ import { Image } from 'expo-image';
 
 import { fetchAnilistId } from '../../api/anilist';
 import { fetchMalId } from '../../api/mal';
-import { fetchSeasonDetails, getImageUrl } from '../../api/tmdb';
+import { fetchMovieDetails, fetchSeasonDetails, getImageUrl } from '../../api/tmdb';
+import { isUnreleased, formatReleaseDate, releaseCountdown } from '../../utils/releaseGate';
 import { ProviderConfig, buildEmbedUrl } from '../../constants/providers';
 
 const AnimatedExpoImage: any = Animated.createAnimatedComponent(Image);
@@ -40,17 +41,23 @@ import {
   extractVidRockStream,
   extractVidLinkStream,
   extractVidukiStream,
-  getVidukiWasmExtractorHtml,
+  getVidukiWasmExtractorScript, VIDUKI_BRIDGE_PAGE,
   extractFilmuStream,
   fetchSubtitlesForTitle,
   ExtractedStreamData,
   SubtitleTrack,
 } from '../../api/streamExtraction';
 import { runServerRace, RACEABLE_SERVERS, type ServerStatus } from '../../api/serverRace';
+import { HiddenWebJobsHost, sniffEmbed, runPageScript, cancelAllWebJobs } from './HiddenWebJobs';
+import { MUTE_MEDIA_JS } from '../../constants/snifferScripts';
 import { extractVidoraStream } from '../../api/vidoraExtraction';
 import { fetchSegments, type Segments } from '../../api/segmentsApi';
 
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
+// The inline player is only shown in portrait, so size it from the screen's SHORT side. Reading
+// `width` alone broke whenever this module loaded while the phone was landscape (a launch or a
+// reload during fullscreen): the inline frame kept the landscape width and overflowed the screen.
+const _win = Dimensions.get('window');
+const SCREEN_WIDTH = Math.min(_win.width, _win.height);
 export const PLAYER_HEIGHT = Math.round(SCREEN_WIDTH * (9 / 16));
 
 /**
@@ -350,6 +357,11 @@ interface VideoPlayerProps {
   resumeProviderIndex?: number;
   isFullscreen?: boolean;
   onFullscreenChange?: (isFullscreen: boolean) => void;
+  /**
+   * Air/release date of exactly what is being played, when the caller already knew it.
+   * Lets the release gate answer on the first render instead of waiting for TMDB.
+   */
+  airDate?: string;
 }
 
 export function VideoPlayer({
@@ -369,6 +381,7 @@ export function VideoPlayer({
   resumeProviderIndex,
   isFullscreen: isFullscreenProp,
   onFullscreenChange,
+  airDate: airDateProp,
 }: VideoPlayerProps) {
   const providers = useProviderStore(s => s.providers);
   const selectedId = useProviderStore(s => s.selectedProviderId);
@@ -392,7 +405,14 @@ export function VideoPlayer({
   const [season, setSeason] = useState(initialSeason || 1);
   const [episode, setEpisode] = useState(initialEpisode || 1);
   const [seasonData, setSeasonData] = useState<any>(null);
-  const [notReleased, setNotReleased] = useState(false);
+  /**
+   * Release gate — see utils/releaseGate.ts. Holds the air/release date when it is still in the
+   * future, null otherwise. Nothing is searched while it is set: no server can have a file for an
+   * episode that has not aired, so the race could only burn the usage budget and end on a generic
+   * "no stream found", which reads as a broken app rather than "come back on the 11th".
+   */
+  const [unreleasedDate, setUnreleasedDate] = useState<string | null>(null);
+  const notReleased = !!unreleasedDate;
   const [isLoading, setIsLoading] = useState(true);
   const [isCustomPlayerFullscreen, setIsCustomPlayerFullscreen] = useState(false);
   const isFs = isFullscreenProp || isCustomPlayerFullscreen;
@@ -421,7 +441,6 @@ export function VideoPlayer({
   const bump = useCallback(() => {
     setIsLoading(true);
     setHasError(false);
-    setNotReleased(false);
     setPlayerKey(k => k + 1);
   }, []);
 
@@ -553,6 +572,10 @@ export function VideoPlayer({
       const match = providers.find(p => p.name === item.selectedProvider);
       if (match) {
         selectProvider(match.id);
+        // Desktop tries the server a title last played on by itself first. A direct server gets
+        // that through the race's sticky resume; a sniffer-only one cannot join the race, so it is
+        // played as if picked by hand, with the race's winner kept as its fallback.
+        if (!RACEABLE_SERVERS.includes(match.id as any)) manualPickRef.current = true;
       } else if (item.selectedProviderIndex !== undefined && providers[item.selectedProviderIndex]) {
         selectProvider(providers[item.selectedProviderIndex].id);
       }
@@ -588,6 +611,29 @@ export function VideoPlayer({
       });
     }
   }, [mediaType, tmdbId, season]);
+
+  /**
+   * Release gate. The date is taken from the caller when it already knew it (details screen), so
+   * the usual case decides on the first render; otherwise TMDB answers a moment later and the
+   * race is dropped then. An unknown or missing date never blocks: TMDB omits the field for
+   * plenty of released catalogue items, and refusing to play those is far worse than one wasted
+   * search. Offline playback is never gated either — a downloaded file beats any date.
+   */
+  useEffect(() => {
+    let live = true;
+    setUnreleasedDate(isUnreleased(airDateProp) ? (airDateProp as string) : null);
+
+    const lookup: Promise<string | undefined> = mediaType === 'tv'
+      ? fetchSeasonDetails(tmdbId, season).then((d: any) =>
+          d?.episodes?.find((e: any) => e.episode_number === episode)?.air_date)
+      : fetchMovieDetails(tmdbId, 'movie').then((d: any) => d?.release_date);
+
+    lookup
+      .then(date => { if (live) setUnreleasedDate(isUnreleased(date) ? (date as string) : null); })
+      .catch(() => { /* unknown date never blocks playback */ });
+
+    return () => { live = false; };
+  }, [tmdbId, mediaType, season, episode, airDateProp]);
 
   // Sync Watch Party Guest State — detect host seeks vs normal playback
   useEffect(() => {
@@ -731,6 +777,11 @@ export function VideoPlayer({
         }
       }
     }
+    // An episode that has not aired can never have progress, and saying so in the list stops the
+    // trip to a dead player.
+    if (isUnreleased(epData?.air_date)) {
+      return { label: `${label}  · not out yet`, value: epNum };
+    }
     const hItem = historyList.find(h => h.type === mediaType && (String(h.id) === String(tmdbId) || h.aliases?.includes(String(tmdbId)) || h.title === title));
     const rec = hItem?.episodes?.[`s${season}e${epNum}`]
       ?? (hItem?.seasonNumber === season && hItem?.episodeNumber === epNum ? hItem : undefined);
@@ -779,10 +830,38 @@ export function VideoPlayer({
   const [raceStatuses, setRaceStatuses] = useState<Record<string, ServerStatus>>({});
   const [raceProgress, setRaceProgress] = useState<{ done: number; total: number } | null>(null);
   const [raceExhausted, setRaceExhausted] = useState(false);
+  // Which title/episode the race has finished for, and what it chose. While this does not match
+  // `raceKey` the race is still deciding, and (as on desktop) nothing else may extract: the old
+  // per-server path used to run beside the race on whatever server happened to be selected, so two
+  // searches fought over the player and the screen flipped between them.
+  const [raceResult, setRaceResult] = useState<{ key: string; winner?: string } | null>(null);
+  /** The viewer chose the current server themselves (or it is the sniffer-only server this title
+   *  last played on). That server is extracted on its own and the race may not replace it. */
+  const manualPickRef = useRef(false);
+  /** Sniffer-only servers already tried for this title after the race found nothing. */
+  const triedSequentialRef = useRef<Set<string>>(new Set());
 
   // A watch-party guest must play whatever the host picked, so it never races.
   const isWPGuest = isWPActive && !wpStore.isHost;
   const raceKey = `${tmdbId}:${mediaType}:${season}:${episode}`;
+  // Derived in render, not set by an effect, so a new episode counts as pending on its very first
+  // render and the extraction effect cannot slip one sequential attempt in before the race starts.
+  const racePending = raceResult?.key !== raceKey;
+  const autoModeEarly = () => !manualPickRef.current && !isWPGuest;
+  const pillScrollRef = useRef<ScrollView>(null);
+  const pillXRef = useRef<Record<string, number>>({});
+  // Keep the playing server's pill in view: the search can choose one that is scrolled off-screen.
+  useEffect(() => {
+    if (racePending) return;
+    const x = pillXRef.current[selectedId];
+    if (x !== undefined) pillScrollRef.current?.scrollTo({ x: Math.max(0, x - 16), animated: true });
+  }, [selectedId, racePending]);
+  // New title/episode: a pick made for the previous one does not carry over.
+  const manualKeyRef = useRef(raceKey);
+  if (manualKeyRef.current !== raceKey) {
+    manualKeyRef.current = raceKey;
+    manualPickRef.current = false;
+  }
 
   // Read through refs inside the effect. The provider store hands back a NEW array on every
   // refresh, so depending on `providers` directly re-ran this effect, and its cleanup then
@@ -795,23 +874,57 @@ export function VideoPlayer({
   selectedIdRef.current = selectedId;
   const providersReady = providers.length > 0;
 
+  // Extractors that need a real browser page. Results use the same shape as the HTTP extractors.
+  const extractInWebView = {
+    /** Sniff-only servers: load the embed in a hidden, muted page and capture its stream. */
+    sniff: async (provider?: ProviderConfig): Promise<ExtractedStreamData> => {
+      if (!provider) return { success: false, providerId: 'unknown', error: 'Server is not configured' } as ExtractedStreamData;
+      const template = mediaType === 'tv' ? (provider.tvUrl || provider.movieUrl) : provider.movieUrl;
+      const url = buildEmbedUrl(template, { tmdbId, imdbId, season, episode });
+      const urls = await sniffEmbed(url, 14000);
+      if (urls.length === 0) return { success: false, providerId: provider.id, error: `No stream found on ${provider.name}` } as ExtractedStreamData;
+      console.info(`[ParallelSearch] ${provider.name} sniffed ${urls.length} stream(s): ${urls[0]}`);
+      const subtitles = await fetchSubtitlesForTitle({ tmdbId, imdbId, type: mediaType, season, episode, defaultSubs: [], providerId: provider.id, embedUrl: url });
+      return { success: true, providerId: provider.id, streamUrls: urls, subtitles, embedUrl: url } as ExtractedStreamData;
+    },
+    viduki: async (): Promise<ExtractedStreamData> => {
+      const result = await runPageScript<any>(
+        VIDUKI_BRIDGE_PAGE,
+        getVidukiWasmExtractorScript({ tmdbId, imdbId, type: mediaType, season, episode }),
+        (data) => data?.type === 'VIDUKI_SUCCESS' ? data.result : data?.type === 'VIDUKI_ERROR' ? null : undefined,
+        null,
+        15000,
+      );
+      if (!result?.streamUrls?.length) return { success: false, providerId: 'viduki', error: 'No stream found on Viduki' } as ExtractedStreamData;
+      const subtitles = await fetchSubtitlesForTitle({ tmdbId, imdbId, type: mediaType, season, episode, providerId: 'viduki' });
+      return {
+        success: true, providerId: 'viduki', streamUrls: result.streamUrls, languages: result.languages,
+        selectedLanguage: result.selectedLanguage, title: result.title, subtitles,
+      } as ExtractedStreamData;
+    },
+  };
+
   useEffect(() => {
     if (!providersReady || fallbackToWebPlayer || isWPGuest) return;
+    if (notReleased) return;                          // not aired yet: nothing to find
     if (raceKeyRef.current === raceKey) return;       // already raced this title/episode
 
     const providerList = providersRef.current;
     const eligible = providerList
-      .filter(p => p.enabled && RACEABLE_SERVERS.includes(p.id as any) && DIRECT_EXTRACTORS[p.id])
+      .filter(p => p.enabled && RACEABLE_SERVERS.includes(p.id as any))
       .map(p => ({ id: p.id, name: p.name }));
     if (eligible.length === 0) {
       console.warn('[ParallelSearch] no eligible direct-API servers; using the sequential path');
       setRaceStatuses({});
       setRaceProgress(null);
+      setRaceExhausted(true);
+      setRaceResult({ key: raceKey, winner: undefined });
       return;
     }
 
     raceKeyRef.current = raceKey;
     raceCacheRef.current.clear();
+    triedSequentialRef.current.clear();
     setRaceExhausted(false);
 
     const runId = ++raceIdRef.current;
@@ -835,28 +948,51 @@ export function VideoPlayer({
       isStale: stale,
       onStatus: setRaceStatuses,
       onProgress: (done, total) => setRaceProgress({ done, total }),
-      extract: (server) =>
-        DIRECT_EXTRACTORS[server.id]({
-          tmdbId, type: mediaType, season, episode, imdbId,
-        }),
+      extract: (server) => {
+        // Browser-only servers race through the hidden WebView pool (see HiddenWebJobs).
+        if (server.id === 'viduki' && !DIRECT_EXTRACTORS.viduki) return extractInWebView.viduki();
+        if (DIRECT_EXTRACTORS[server.id]) return DIRECT_EXTRACTORS[server.id]({ tmdbId, type: mediaType, season, episode, imdbId });
+        return extractInWebView.sniff(providerList.find(p => p.id === server.id));
+      },
     }).then(outcome => {
       if (stale()) return;
+      // The race is decided: stop the hidden pages still loading losers (desktop aborts its
+      // losers the same way), so they stop using memory, CPU and data behind the playback.
+      cancelAllWebJobs();
       setRaceProgress(null);
       raceCacheRef.current = outcome.cache;
       if (!outcome.providerId) {
         // No direct server has it. The sequential sniffer path is still untried, so this is not
         // the end of the road — it just means the race cannot help with this title.
         setRaceExhausted(true);
+        setRaceResult({ key: raceKey, winner: undefined });
         return;
       }
-      if (outcome.providerId !== selectedIdRef.current) selectProvider(outcome.providerId);
+      setRaceResult({ key: raceKey, winner: outcome.providerId });
+      // A server the viewer picked by hand keeps playing; the winner is cached for a failover.
+      if (!manualPickRef.current && outcome.providerId !== selectedIdRef.current) {
+        selectProvider(outcome.providerId);
+      }
     });
     // No cleanup that cancels the run: a re-render must not abandon a search that is still going.
     // A new title/episode bumps `raceKey`, and the branch below invalidates the previous run.
-  }, [raceKey, providersReady, fallbackToWebPlayer, isWPGuest, tmdbId, mediaType, season, episode, imdbId, getHistoryItem, selectProvider]);
+  }, [raceKey, providersReady, fallbackToWebPlayer, isWPGuest, notReleased, tmdbId, mediaType, season, episode, imdbId, getHistoryItem, selectProvider]);
 
   // Abandon any in-flight race when the player goes away for good.
   useEffect(() => () => { raceIdRef.current++; }, []);
+
+  // The gate can answer after a race has already begun (the date was not passed in). Drop that
+  // race, and every hidden page it opened, the moment the date says the episode is not out.
+  useEffect(() => {
+    if (!notReleased) return;
+    raceIdRef.current++;
+    raceKeyRef.current = null;
+    cancelAllWebJobs();
+    setRaceProgress(null);
+    setRaceStatuses({});
+    // No WebView will load, so nothing would ever clear the "Loading player…" overlay.
+    setIsLoading(false);
+  }, [notReleased]);
 
 
   // Hidden background sniffer state for iframe-based providers (TouStream, CineSrc, VidSync, etc.)
@@ -934,27 +1070,6 @@ export function VideoPlayer({
         embedUrl,
       });
       setIsExtracting(false);
-    } else if (selectedProvider?.id !== 'vaplayer') {
-      // Seamlessly fallback to VaPlayer direct extraction (matching Flix_Win desktop behavior)
-      console.info(`[StreamExtractor] Sniffer found no stream for ${selectedProvider?.id}, seamlessly falling back to VaPlayer`);
-      try {
-        const vaRes = await extractVaPlayerStream({
-          tmdbId,
-          type: mediaType,
-          season,
-          episode,
-          imdbId,
-        });
-        if (vaRes.success && vaRes.streamUrls && vaRes.streamUrls.length > 0) {
-          setExtractedStreamData(vaRes);
-          setIsExtracting(false);
-          return;
-        }
-      } catch (vaErr: any) {
-        console.warn('[StreamExtractor] VaPlayer fallback error:', vaErr.message);
-      }
-      setIsExtracting(false);
-      setExtractError(`Could not extract direct stream from ${selectedProvider?.name || 'this server'}.`);
     } else {
       setIsExtracting(false);
       setExtractError(`Could not extract direct stream from ${selectedProvider?.name || 'this server'}.`);
@@ -977,8 +1092,9 @@ export function VideoPlayer({
 
   const handleVidukiExtractorMessage = useCallback(async (event: any) => {
     try {
-      if (vidukiTimeoutRef.current) clearTimeout(vidukiTimeoutRef.current);
       const data = JSON.parse(event.nativeEvent.data);
+      if (data?.type === 'VIDUKI_STEP') { console.info(`[VidukiBridge] ${data.step} at ${data.ms}ms`); return; }
+      if (vidukiTimeoutRef.current) clearTimeout(vidukiTimeoutRef.current);
       if (data?.type === 'VIDUKI_SUCCESS' && data.result?.streamUrls?.length > 0) {
         setVidukiExtractorParams(null);
         const fullSubs = await fetchSubtitlesForTitle({
@@ -1045,6 +1161,22 @@ export function VideoPlayer({
       return;
     }
 
+    // Not aired yet: no server can have it, so nothing is extracted or sniffed either. The
+    // release overlay tells the viewer when it lands.
+    if (notReleased) {
+      snifferDoneRef.current = true;
+      if (snifferTimeoutRef.current) {
+        clearTimeout(snifferTimeoutRef.current);
+        snifferTimeoutRef.current = null;
+      }
+      setSniffingUrl(null);
+      setIsSniffing(false);
+      setIsExtracting(false);
+      setExtractError(null);
+      setExtractedStreamData(null);
+      return;
+    }
+
     // The parallel race may already have a probed, playable result for this server — either
     // because it won, or because it was a loser the viewer has now selected by hand. Playing it
     // straight from the cache avoids a second extraction of something already proven to work.
@@ -1066,6 +1198,34 @@ export function VideoPlayer({
       setExtractedStreamData(cached);
       return;
     }
+
+    // Auto mode: the race decides. Until it has finished, show the search and extract nothing.
+    const autoMode = autoModeEarly();
+    if (autoMode && racePending) {
+      snifferDoneRef.current = true;
+      if (snifferTimeoutRef.current) {
+        clearTimeout(snifferTimeoutRef.current);
+        snifferTimeoutRef.current = null;
+      }
+      setSniffingUrl(null);
+      setIsSniffing(false);
+      setExtractError(null);
+      setExtractedStreamData(null);
+      setIsExtracting(true);
+      return;
+    }
+    // The race found nothing on any direct server. Those servers are already known to fail, so
+    // move straight on to the sniffer-only servers, one at a time (they share one WebView).
+    if (autoMode && RACEABLE_SERVERS.includes(selectedProvider.id as any)) {
+      const nextSniffer = providers.find(p =>
+        p.enabled && !RACEABLE_SERVERS.includes(p.id as any) && !triedSequentialRef.current.has(p.id));
+      if (nextSniffer) {
+        console.info(`[ParallelSearch] no direct server has it; trying ${nextSniffer.name}`);
+        selectProvider(nextSniffer.id);
+        return;
+      }
+    }
+    if (autoMode) triedSequentialRef.current.add(selectedProvider.id);
 
     let isCancelled = false;
     setIsExtracting(true);
@@ -1198,6 +1358,17 @@ export function VideoPlayer({
       return () => { isCancelled = true; };
     }
 
+    // VidFast: sniffed in a hidden page (as on desktop) and played in the custom player.
+    if (providerId === 'vidfast') {
+      extractInWebView.sniff(selectedProvider).then(res => {
+        if (isCancelled) return;
+        setIsExtracting(false);
+        if (res.success && res.streamUrls?.length) setExtractedStreamData(res);
+        else setExtractError(res.error || 'Could not extract a stream from VidFast');
+      });
+      return () => { isCancelled = true; };
+    }
+
     // Strategy 1.7: Vidora Direct API (four parallel backends, multi-language)
     if (providerId === 'vidora') {
       extractVidoraStream({ tmdbId, type: mediaType, season, episode, imdbId })
@@ -1307,7 +1478,30 @@ export function VideoPlayer({
       if (snifferTimeoutRef.current) clearTimeout(snifferTimeoutRef.current);
       if (vidukiTimeoutRef.current) clearTimeout(vidukiTimeoutRef.current);
     };
-  }, [selectedProvider?.id, tmdbId, mediaType, season, episode, imdbId, fallbackToWebPlayer, playerKey, embedUrl]);
+  }, [selectedProvider?.id, tmdbId, mediaType, season, episode, imdbId, fallbackToWebPlayer, playerKey, embedUrl, racePending, notReleased]);
+
+  // A failed server is not the end. After a manual pick, fall back to the race's winner (as desktop
+  // falls back into the parallel search). In auto mode after the race found nothing, move on to the
+  // next untried sniffer-only server; only when those run out does the error screen stay up.
+  useEffect(() => {
+    if (!extractError || !selectedProvider || isWPGuest) return;
+    if (manualPickRef.current) {
+      const winner = raceResult?.key === raceKey ? raceResult.winner : undefined;
+      if (winner && winner !== selectedProvider.id) {
+        console.warn(`[Player] ${selectedProvider.name} failed after a manual pick; using the search's pick`);
+        manualPickRef.current = false;
+        selectProvider(winner);
+      }
+      return;
+    }
+    if (racePending) return;
+    const next = providers.find(p =>
+      p.enabled && !RACEABLE_SERVERS.includes(p.id as any) && !triedSequentialRef.current.has(p.id));
+    if (next) {
+      const t = setTimeout(() => selectProvider(next.id), 400);
+      return () => clearTimeout(t);
+    }
+  }, [extractError, selectedProvider, isWPGuest, raceResult, raceKey, racePending, providers, selectProvider]);
 
   const isCustomPlayerActive =
     !fallbackToWebPlayer &&
@@ -1474,6 +1668,7 @@ export function VideoPlayer({
 
 
   const handleProviderChange = useCallback((id: string) => {
+    manualPickRef.current = true;
     selectProvider(id);
     bump();
     if (isWPActive && wpStore.isHost) {
@@ -1482,7 +1677,6 @@ export function VideoPlayer({
   }, [selectProvider, bump, isWPActive, wpStore]);
 
   // ─── Style tokens ──────────────────────────────────────────────────────────
-  const bg = 'transparent';
   const textColor = isDark ? '#FFFFFF' : '#0A0A0F';
   const subColor = isDark ? '#A9B1D6' : '#5A5A62';
   const borderColor = isDark ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.07)';
@@ -1661,6 +1855,19 @@ export function VideoPlayer({
             targetMirrorIndex={isWPActive && !wpStore.isHost ? wpStore.mirror : undefined}
             autoPlay={isWPActive && !wpStore.isHost ? wpStore.isPlaying : true}
           />
+        ) : notReleased ? (
+          // Not aired yet: no embed is loaded and no server is searched. The date is the answer.
+          <View style={styles.overlay}>
+            <Ionicons name="calendar-outline" size={44} color={accentColor} />
+            <Text style={styles.errTitle}>
+              {mediaType === 'tv' ? `S${season}:E${episode} hasn't aired yet` : "Not out yet"}
+            </Text>
+            <Text style={styles.errSub}>
+              {mediaType === 'tv' ? 'Airs on ' : 'Releases on '}
+              {formatReleaseDate(unreleasedDate)}
+              {releaseCountdown(unreleasedDate) ? ` · ${releaseCountdown(unreleasedDate)}` : ''}
+            </Text>
+          </View>
         ) : !hasError && embedUrl && !playbackTakenOver ? (
           <WebView
             key={`${playerKey}_${embedUrl}`}
@@ -1749,6 +1956,9 @@ export function VideoPlayer({
           />
         ) : null}
 
+        {/* Hidden WebViews for browser-only servers taking part in the parallel race */}
+        <HiddenWebJobsHost />
+
         {/* Hidden Background Stream Sniffer for Embed Providers */}
         {isSniffing && sniffingUrl ? (
           <View
@@ -1767,8 +1977,10 @@ export function VideoPlayer({
             <WebView
               ref={snifferWebViewRef}
               source={{ uri: sniffingUrl }}
-              injectedJavaScriptBeforeContentLoaded={SNIFFER_INJECTED_JS}
+              injectedJavaScriptBeforeContentLoaded={MUTE_MEDIA_JS + SNIFFER_INJECTED_JS}
+              injectedJavaScriptBeforeContentLoadedForMainFrameOnly={false}
               injectedJavaScript={SNIFFER_INJECTED_JS}
+              injectedJavaScriptForMainFrameOnly={false}
               onMessage={handleSnifferMessage}
               javaScriptEnabled={true}
               domStorageEnabled={true}
@@ -1819,10 +2031,8 @@ export function VideoPlayer({
           >
             <WebView
               ref={vidukiWebViewRef}
-              source={{
-                html: getVidukiWasmExtractorHtml(vidukiExtractorParams),
-                baseUrl: 'https://viduki.net',
-              }}
+              source={{ uri: VIDUKI_BRIDGE_PAGE }}
+              injectedJavaScript={getVidukiWasmExtractorScript(vidukiExtractorParams)}
               onMessage={handleVidukiExtractorMessage}
               javaScriptEnabled={true}
               domStorageEnabled={true}
@@ -1858,7 +2068,12 @@ export function VideoPlayer({
                 },
               ]}
             >
-              Extracting direct stream from {selectedProvider?.name || 'server'}…
+              {/* While the race decides no single server is being used, so name none. */}
+              {racePending && !manualPickRef.current && !isWPGuest
+                ? (raceProgress
+                    ? `Finding a stream… ${raceProgress.done}/${raceProgress.total} servers checked`
+                    : 'Finding a stream…')
+                : `Extracting direct stream from ${selectedProvider?.name || 'server'}…`}
             </Text>
           </View>
         )}
@@ -1970,7 +2185,9 @@ export function VideoPlayer({
 
       {/* ── Controls Bar ── */}
       {!isFs && (
-        <View style={[styles.controlsBar, { backgroundColor: bg, borderColor }]}>
+        <View style={[styles.controlsBar, { borderColor }]}>
+          {/* No fill of its own: the bar sits on the screen's blurred backdrop, exactly like the
+              details below it. The black came from the player wrapper, not from here. */}
 
         <View style={styles.wpBar}>
           <Text style={[styles.wpLabel, { color: textColor }]}>Watch Party</Text>
@@ -2025,24 +2242,34 @@ export function VideoPlayer({
           </View>
         )}
 
-        {/* Provider Selector */}
+        {/* Provider Selector. The pills mirror the parallel search as it runs (desktop shows the same
+            states in its server list): checking → spinner, failed → dimmed, works → check. Nothing is
+            filled until the search has chosen, so the highlight never points at a server that is not
+            what is playing. */}
         <ScrollView
+          ref={pillScrollRef}
           horizontal
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.providerRow}
         >
           {providers.map(p => {
-            const active = p.id === selectedId;
+            const searching = racePending && !manualPickRef.current && !isWPGuest;
+            const active = !searching && p.id === selectedId;
+            const st = raceKeyRef.current === raceKey ? raceStatuses[p.id] : undefined;
+            const failed = st === 'failed' && !active;
             return (
               <TouchableOpacity
                 key={p.id}
+                onLayout={e => { pillXRef.current[p.id] = e.nativeEvent.layout.x; }}
                 onPress={() => handleProviderChange(p.id)}
                 activeOpacity={0.7}
+                accessibilityLabel={`${p.name}${active ? ', playing' : st === 'trying' ? ', checking' : failed ? ', unavailable' : ''}`}
                 style={[
                   styles.pill,
                   {
                     backgroundColor: active ? accentColor : 'transparent',
-                    borderColor: active ? accentColor : borderColor,
+                    borderColor: active ? accentColor : st === 'trying' ? `${accentColor}99` : borderColor,
+                    opacity: failed ? 0.42 : 1,
                   },
                 ]}
               >
@@ -2052,9 +2279,13 @@ export function VideoPlayer({
                 <Text style={[styles.pillText, { color: active ? '#FFF' : subColor }]}>
                   {p.name}
                 </Text>
-                {active && (
+                {active ? (
                   <View style={styles.activeDot} />
-                )}
+                ) : st === 'trying' && searching ? (
+                  <ActivityIndicator size="small" color={accentColor} style={styles.pillSpinner} />
+                ) : st === 'ok' ? (
+                  <Ionicons name="checkmark" size={13} color="#34C759" />
+                ) : null}
               </TouchableOpacity>
             );
           })}
@@ -2368,6 +2599,7 @@ const styles = StyleSheet.create({
     fontFamily: Theme.typography.fontFamily.bold,
     letterSpacing: 0.2,
   },
+  pillSpinner: { transform: [{ scale: 0.7 }], marginLeft: -2, marginRight: -4 },
   activeDot: {
     width: 5,
     height: 5,

@@ -4,11 +4,11 @@
   "_comment": "Host this on a static URL and set PROVIDER_CONFIG_URL in constants/providers.ts. Placeholders: {tmdbId} {imdbId} {season} {episode}",
   "providers": [
     {
-      "id": "vaplayer",
-      "name": "VaPlayer",
+      "id": "vidfast",
+      "name": "VidFast",
       "enabled": true,
-      "movieUrl": "https://vaplayer.ru/embed/movie/{tmdbId}",
-      "tvUrl": "https://vaplayer.ru/embed/tv/{tmdbId}/{season}/{episode}"
+      "movieUrl": "https://vidfast.vc/movie/{tmdbId}?autoplay=true",
+      "tvUrl": "https://vidfast.vc/tv/{tmdbId}/{season}/{episode}?autoplay=true"
     },
     {
       "id": "viduki",

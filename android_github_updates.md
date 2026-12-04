@@ -1,0 +1,111 @@
+# Android updates — GitHub Releases
+
+The Android app no longer talks to the Expo/EAS update backend. It updates
+itself by downloading a **full APK** from
+<https://github.com/rao-2005/FantasyFlix-Android-Releases> and handing it to the
+Android package installer, so a release can change native code, native modules,
+the Expo SDK and app config — not just the JS bundle.
+
+**iOS is unchanged.** It still uses `expo-updates` against `u.expo.dev`, the
+`preview` channel and runtime `1.1.0`. See `ota_update_guide.md`, which now
+applies to iOS only.
+
+## How it is wired
+
+| Piece | What it does |
+|---|---|
+| `plugins/withAndroidGithubUpdates.js` | Config plugin. On Android sets `expo.modules.updates.ENABLED=false`, strips the update URL / channel / check-on-launch / wait / runtime-version meta-data, and adds `REQUEST_INSTALL_PACKAGES`. iOS untouched. |
+| `utils/githubUpdates.ts` | Reads the update feed. `latest.json` on the releases repo first, GitHub Releases API as fallback. Picks the APK matching the device ABI. |
+| `store/updateStore.ts` | Check, download with progress, remember a deferred install, launch the system installer. |
+| `components/ui/UpdateModal.tsx` | Progress bar while downloading, then **Install Now / Later**. |
+| `app/(main)/settings.tsx` | Manual "Check for Updates" with the same progress bar. |
+| `app/_layout.tsx` | Checks on open and on close; a deferred APK installs on the next open. |
+| `scripts/publish-android-release.sh` | Cuts the release and rewrites `latest.json`. |
+
+Because `android.runtimeVersion` is gone and the native module is disabled,
+`eas update` can no longer reach Android devices at all — publishing an OTA only
+affects iOS.
+
+## Update behaviour on device
+
+1. **On open** — a previously downloaded APK goes straight to the system
+   installer, no prompt. Otherwise the app checks the feed ~6s after launch.
+2. **On close** (`AppState` → `background`) — checks and downloads quietly, so
+   the next open has it ready.
+3. **On foreground** — installs anything pending, else checks.
+4. Automatic checks are throttled to one per 5 minutes; the Settings button
+   ignores the throttle.
+5. When a download finishes the modal offers **Install Now** (straight to the
+   system installer) or **Later** (installs on the next open).
+
+The pending-install record survives a cancelled installer, so backing out of the
+system dialog just means it is offered again next time. It is cleared once the
+running app reports the new version.
+
+## Cutting a release
+
+```bash
+# 1. bump both — they must move together
+#    app.json  -> expo.version, expo.android.versionCode
+#    (android/app/build.gradle picks these up on the next prebuild)
+
+# 2. build the per-ABI release APKs
+scripts/export-android-apks.sh
+
+# 3. tag, upload, and repoint the feed
+scripts/publish-android-release.sh --notes "What changed in this build"
+```
+
+`publish-android-release.sh` reads the version and versionCode out of
+`app.json`, uploads `FantasyFlix-<version>-<abi>.apk` to the tag `v<version>`,
+and rewrites `latest.json`:
+
+```json
+{
+  "version": "1.2.5",
+  "versionCode": 125,
+  "notes": "...",
+  "apkUrl": "https://github.com/.../FantasyFlix-1.2.5-arm64-v8a.apk",
+  "sizeBytes": 123456789,
+  "abis": {
+    "arm64-v8a":   { "url": "...", "sizeBytes": 123456789 },
+    "armeabi-v7a": { "url": "...", "sizeBytes": 118000000 }
+  }
+}
+```
+
+The app compares `version` against `Application.nativeApplicationVersion`
+(semver), so **`expo.version` must increase on every release** or installed apps
+will not see it.
+
+### Why `latest.json` and not the API
+
+`raw.githubusercontent.com` is CDN-backed with a 5-minute `max-age` and no rate
+limit. The GitHub Releases API is always fresh but caps unauthenticated clients
+at 60 requests/hour **per IP**, which breaks down for users sharing a carrier
+NAT — so it is the fallback, not the primary. The request sends
+`Cache-Control: no-cache` plus a cache-busting query parameter, and in testing a
+freshly published manifest was visible to the device immediately; if you ever do
+hit a stale read right after publishing, confirm with
+
+```bash
+curl -s https://raw.githubusercontent.com/rao-2005/FantasyFlix-Android-Releases/main/latest.json
+```
+
+before assuming the app is at fault.
+
+## Rules
+
+- **Same signing key every time.** A different key fails with
+  `INSTALL_FAILED_UPDATE_INCOMPATIBLE` and the only way out is uninstall +
+  reinstall, which wipes user data. Keep using the one EAS credential set (or
+  the local keystore) for this app forever.
+- **Never ship this flow through the Play Store.** Self-updating APKs violate
+  Play policy. This distribution channel is sideload only.
+- `REQUEST_INSTALL_PACKAGES` is declared, but the user still has to allow
+  installs from FantasyFlix once in Android settings, and confirms every
+  install in the system dialog. There is no silent install without
+  device-owner privileges.
+- `android/` is gitignored and regenerated by `expo prebuild`. The config plugin
+  is what makes these settings survive a regeneration — do not hand-edit
+  `AndroidManifest.xml` and expect it to stick.
