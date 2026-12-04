@@ -4,7 +4,7 @@
  *  - Pinch: zoom the picture between "fit" (whole frame, letterboxed) and "fill" (no bars), and no
  *    further. The limit is computed from the video's real size, so a 2.39:1 film stops exactly when
  *    it fills a phone's screen. Releasing snaps to whichever end is nearer, as YouTube does.
- *  - Vertical swipe on the left side: in-player brightness. On the right side: volume.
+ *  - Vertical swipe on the right side: volume (Android only).
  *    A swipe only starts after a clear vertical move, and never on the top bar or the scrubber, so
  *    it cannot be confused with a tap, a double-tap seek or a scrub.
  *
@@ -21,24 +21,22 @@ import { gsap } from 'gsap';
 
 const PJ = { surface: 'rgba(20,16,31,0.86)', line: 'rgba(243,241,250,0.14)', text: '#F3F1FA', muted: '#8D88A3' };
 
-export const BRIGHTNESS_MIN = 0.2;
-export const BRIGHTNESS_MAX = 1.5;
 /** iOS keeps a web video's volume read-only, so the volume swipe is Android-only for now. */
 export const VOLUME_GESTURE_SUPPORTED = Platform.OS === 'android';
 
 interface Props {
   enabled: boolean;
+  /** Zoom is kept for as long as this is true, even while gestures are disabled by a panel. */
+  fullscreen: boolean;
   width: number;
   height: number;
   videoSize: { w: number; h: number } | null;
   /** Scale applied to the video layer by the parent. */
   zoom: SharedValue<number>;
-  brightness: number;
   volume: number;
   accentColor: string;
-  onBrightness: (b: number) => void;
   onVolume: (v: number) => void;
-  /** Called while a brightness/volume swipe is in progress, so the parent can keep controls hidden. */
+  /** Called while a volume swipe is in progress, so the parent can keep controls hidden. */
   onSwipeActive?: (active: boolean) => void;
   children: React.ReactNode;
 }
@@ -63,8 +61,8 @@ export function PlayerGestureLayer(p: Props) {
   const maxZoom = fillScaleFor(width, height, p.videoSize);
   const zoomStart = useSharedValue(1);
 
-  // HUD state: which slider, its level (0..1) and its visibility, all on the UI thread.
-  const [hudKind, setHudKind] = React.useState<'brightness' | 'volume' | null>(null);
+  // HUD state: whether the slider is mounted, its level (0..1) and its visibility, all on the UI thread.
+  const [hudMounted, setHudMounted] = React.useState(false);
   const level = useSharedValue(0);
   const hudOpacity = useSharedValue(0);
   const hudShift = useSharedValue(0);
@@ -77,11 +75,11 @@ export function PlayerGestureLayer(p: Props) {
   const toastProxy = React.useRef({ v: 0 }).current;
   const toastYProxy = React.useRef({ v: 8 }).current;
 
-  const showHud = React.useCallback((kind: 'brightness' | 'volume') => {
+  const showHud = React.useCallback(() => {
     if (hideTimer.current) clearTimeout(hideTimer.current);
-    setHudKind(kind);
-    // Slides in from its own edge and fades up; GSAP owns the motion.
-    hudShift.value = kind === 'brightness' ? -14 : 14;
+    setHudMounted(true);
+    // Slides in from the right edge and fades up; GSAP owns the motion.
+    hudShift.value = 14;
     tweenShared(hudOpacity, hudProxy, 1, { duration: 0.18, ease: 'power2.out' });
     tweenShared(hudShift, shiftProxy, 0, { duration: 0.26, ease: 'back.out(1.6)' });
   }, [hudOpacity, hudShift, hudProxy, shiftProxy]);
@@ -106,8 +104,8 @@ export function PlayerGestureLayer(p: Props) {
 
   // Leaving fullscreen always returns to the original framing.
   React.useEffect(() => {
-    if (!enabled) p.zoom.value = withTiming(1, { duration: 200 });
-  }, [enabled, p.zoom]);
+    if (!p.fullscreen) p.zoom.value = withTiming(1, { duration: 200 });
+  }, [p.fullscreen, p.zoom]);
 
   // Every function handed to runOnJS is registered on the UI runtime and kept for the
   // app's lifetime (software-mansion/react-native-reanimated#9661). The player re-renders
@@ -118,22 +116,19 @@ export function PlayerGestureLayer(p: Props) {
   latest.current = p;
 
   // JS-side appliers for the swipe (called with runOnJS, coalesced to one per frame).
-  const pending = React.useRef<{ kind: 'brightness' | 'volume'; v: number } | null>(null);
+  const pending = React.useRef<number | null>(null);
   const raf = React.useRef<number | null>(null);
-  const applyLevel = React.useCallback((kind: 'brightness' | 'volume', v: number) => {
-    pending.current = { kind, v };
+  const applyLevel = React.useCallback((v: number) => {
+    pending.current = v;
     if (raf.current != null) return;
     raf.current = requestAnimationFrame(() => {
       raf.current = null;
-      const job = pending.current;
-      if (!job) return;
-      if (job.kind === 'brightness') latest.current.onBrightness(BRIGHTNESS_MIN + job.v * (BRIGHTNESS_MAX - BRIGHTNESS_MIN));
-      else latest.current.onVolume(job.v);
+      if (pending.current != null) latest.current.onVolume(pending.current);
     });
   }, []);
-  const startSwipe = React.useCallback((kind: 'brightness' | 'volume') => {
+  const startSwipe = React.useCallback(() => {
     latest.current.onSwipeActive?.(true);
-    showHud(kind);
+    showHud();
   }, [showHud]);
   const endSwipe = React.useCallback(() => {
     latest.current.onSwipeActive?.(false);
@@ -141,18 +136,15 @@ export function PlayerGestureLayer(p: Props) {
   }, [hideHudSoon]);
   const announceZoom = React.useCallback((filled: boolean) => flashToast(filled ? 'Zoomed to fill' : 'Original'), [flashToast]);
 
-  const brightnessLevel = (p.brightness - BRIGHTNESS_MIN) / (BRIGHTNESS_MAX - BRIGHTNESS_MIN);
-  const volumeLevel = p.volume;
-
   // ── Gestures ──
   const TOP_GUARD = 64;      // title bar
   const BOTTOM_GUARD = 110;  // scrubber + bar
-  const side = useSharedValue<0 | 1 | 2>(0);   // 0 none, 1 brightness, 2 volume
+  const armed = useSharedValue(false);   // touch started in the volume band
   const startLevel = useSharedValue(0);
   const startX = useSharedValue(0);
   const startY = useSharedValue(0);
-  const levels = useSharedValue({ b: brightnessLevel, v: volumeLevel });
-  React.useEffect(() => { levels.value = { b: brightnessLevel, v: volumeLevel }; }, [levels, brightnessLevel, volumeLevel]);
+  const volumeNow = useSharedValue(p.volume);
+  React.useEffect(() => { volumeNow.value = p.volume; }, [volumeNow, p.volume]);
 
   const pinch = React.useMemo(() => Gesture.Pinch()
     .enabled(enabled && maxZoom > 1.01)
@@ -175,8 +167,8 @@ export function PlayerGestureLayer(p: Props) {
       startX.value = t.x;
       startY.value = t.y;
       const inBand = t.y > TOP_GUARD && t.y < height - BOTTOM_GUARD;
-      side.value = !inBand ? 0 : t.x < width * 0.4 ? 1 : t.x > width * 0.6 ? (VOLUME_GESTURE_SUPPORTED ? 2 : 0) : 0;
-      if (side.value === 0) state.fail();
+      armed.value = VOLUME_GESTURE_SUPPORTED && inBand && t.x > width * 0.6;
+      if (!armed.value) state.fail();
     })
     .onTouchesMove((e, state) => {
       const t = e.allTouches[0];
@@ -187,18 +179,18 @@ export function PlayerGestureLayer(p: Props) {
       else if (dy > 12) state.activate();
     })
     .onStart(() => {
-      startLevel.value = side.value === 1 ? levels.value.b : levels.value.v;
+      startLevel.value = volumeNow.value;
       level.value = startLevel.value;
-      runOnJS(startSwipe)(side.value === 1 ? 'brightness' : 'volume');
+      runOnJS(startSwipe)();
     })
     .onUpdate(e => {
       // A full swipe across 70% of the screen height covers the whole range.
       const next = Math.max(0, Math.min(1, startLevel.value - e.translationY / (height * 0.7)));
       level.value = next;
-      runOnJS(applyLevel)(side.value === 1 ? 'brightness' : 'volume', next);
+      runOnJS(applyLevel)(next);
     })
-    .onFinalize(() => { if (side.value !== 0) runOnJS(endSwipe)(); }),
-    [enabled, width, height, side, startX, startY, startLevel, level, levels, startSwipe, applyLevel, endSwipe]);
+    .onFinalize(() => { if (armed.value) runOnJS(endSwipe)(); }),
+    [enabled, width, height, armed, startX, startY, startLevel, level, volumeNow, startSwipe, applyLevel, endSwipe]);
 
   const gesture = React.useMemo(() => Gesture.Simultaneous(pinch, swipe), [pinch, swipe]);
 
@@ -207,29 +199,23 @@ export function PlayerGestureLayer(p: Props) {
   const fillStyle = useAnimatedStyle(() => ({ height: `${Math.round(level.value * 100)}%` }));
   const toastStyle = useAnimatedStyle(() => ({ opacity: toastOpacity.value, transform: [{ translateY: toastY.value }] }));
 
-  const hudLevel = hudKind === 'brightness' ? brightnessLevel : volumeLevel;
-  const icon = hudKind === 'brightness'
-    ? (hudLevel < 0.3 ? 'brightness-4' : hudLevel < 0.7 ? 'brightness-5' : 'brightness-7')
-    : (hudLevel <= 0.001 ? 'volume-off' : hudLevel < 0.34 ? 'volume-low' : hudLevel < 0.67 ? 'volume-medium' : 'volume-high');
-  const pct = hudKind === 'brightness'
-    ? `${Math.round((BRIGHTNESS_MIN + hudLevel * (BRIGHTNESS_MAX - BRIGHTNESS_MIN)) * 100)}%`
-    : `${Math.round(hudLevel * 100)}%`;
+  const icon = p.volume <= 0.001 ? 'volume-off' : p.volume < 0.34 ? 'volume-low' : p.volume < 0.67 ? 'volume-medium' : 'volume-high';
 
   return (
     <GestureDetector gesture={gesture}>
       <View style={StyleSheet.absoluteFill} collapsable={false}>
         {p.children}
 
-        {enabled && hudKind && (
+        {enabled && hudMounted && (
           <Animated.View
             pointerEvents="none"
-            style={[styles.hud, hudKind === 'brightness' ? { left: Math.max(28, width * 0.06) } : { right: Math.max(28, width * 0.06) }, hudStyle]}
+            style={[styles.hud, { right: Math.max(28, width * 0.06) }, hudStyle]}
           >
             <MaterialCommunityIcons name={icon as any} size={22} color={PJ.text} />
             <View style={styles.track}>
-              <Animated.View style={[styles.fill, { backgroundColor: hudKind === 'brightness' ? '#F3F1FA' : p.accentColor }, fillStyle]} />
+              <Animated.View style={[styles.fill, { backgroundColor: p.accentColor }, fillStyle]} />
             </View>
-            <Text style={styles.pct}>{pct}</Text>
+            <Text style={styles.pct}>{`${Math.round(p.volume * 100)}%`}</Text>
           </Animated.View>
         )}
 

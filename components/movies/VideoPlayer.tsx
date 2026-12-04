@@ -1589,6 +1589,15 @@ export function VideoPlayer({
     };
   }, []);
 
+  // If the next episode ends on an error screen there is no player left to exit fullscreen
+  // with, so leave it here.
+  useEffect(() => {
+    if (!isCustomPlayerFullscreen || !(extractError || hasError || notReleased)) return;
+    setIsCustomPlayerFullscreen(false);
+    onFullscreenChange?.(false);
+    applyFullscreen(false);
+  }, [extractError, hasError, notReleased, isCustomPlayerFullscreen, onFullscreenChange, applyFullscreen]);
+
   const handleMessage = useCallback((event: any) => {
     try {
       const raw = event.nativeEvent.data;
@@ -1840,6 +1849,7 @@ export function VideoPlayer({
                 wpStore.updateRoomState({ mirror: mirrorIdx });
               }
             }}
+            initialFullscreen={isCustomPlayerFullscreen}
             onFullscreenChange={(fs) => {
               setIsCustomPlayerFullscreen(fs);
               onFullscreenChange?.(fs);

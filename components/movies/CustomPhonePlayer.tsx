@@ -390,10 +390,6 @@ const PLAYER_HTML = `
         setLevel: function(level) {
           if (hls) hls.currentLevel = level;
         },
-        // In-player brightness: a filter on the picture only, so the controls are unaffected.
-        setBrightness: function(b) {
-          video.style.filter = (b > 0.99 && b < 1.01) ? '' : ('brightness(' + b + ')');
-        },
         // In-player volume. Android honours it; iOS keeps media volume read-only (system volume).
         setVolume: function(v) {
           try { video.volume = Math.max(0, Math.min(1, v)); } catch (e) {}
@@ -614,15 +610,6 @@ export function CustomPhonePlayer({
   const [showControls, setShowControls] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(initialFullscreen);
 
-  const goNextEpisode = useCallback(async () => {
-    if (!onNextEpisode) return;
-    onNextEpisode();
-    // Re-lock landscape AFTER the episode changes, so the new one does not revert to portrait.
-    if (isFullscreen) {
-      try { await ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.LANDSCAPE); } catch {}
-    }
-  }, [onNextEpisode, isFullscreen]);
-
   // "Next episode" is offered only when it is useful: once the credits start, or in the last 40s
   // when the title has no credits marker. It takes the place of "Skip Credits", which would only
   // jump to the end of the same episode. A permanent Next button in the bar was easy to hit by
@@ -630,7 +617,7 @@ export function CustomPhonePlayer({
   const nearEnd = !!(hasNextEpisode && onNextEpisode && duration > 120 &&
     (activeSeg?.kind === 'credits' || duration - currentTime <= 40));
   const floatAction: { label: string; onPress: () => void; icon: 'play-skip-forward' } | null = nearEnd
-    ? { label: 'Next episode', onPress: goNextEpisode, icon: 'play-skip-forward' }
+    ? { label: 'Next episode', onPress: () => onNextEpisode?.(), icon: 'play-skip-forward' }
     : activeSeg && skipMode === 'button'
       ? { label: SEG_LABEL[activeSeg.kind], onPress: () => doSkip(activeSeg), icon: 'play-skip-forward' }
       : null;
@@ -697,17 +684,13 @@ export function CustomPhonePlayer({
   // One panel at a time. Controls hide while it is open (it covers them) and come back after.
   const [panel, setPanel] = useState<PanelKind | null>(null);
 
-  // Fullscreen gestures: zoom-to-fill, brightness and volume (see PlayerGestures.tsx).
+  // Fullscreen gestures: zoom-to-fill and volume (see PlayerGestures.tsx).
   const win = useWindowDimensions();
   const [videoSize, setVideoSize] = useState<{ w: number; h: number } | null>(null);
   const zoom = useSharedValue(1);
   const zoomStyle = useAnimatedStyle(() => ({ transform: [{ scale: zoom.value }] }));
-  const appBrightness = usePlayerPreferencesStore(st => st.appBrightness);
   const subtitleSize = usePlayerPreferencesStore(st => st.subtitleSize) ?? 100;
-  const setAppBrightness = usePlayerPreferencesStore(st => st.setAppBrightness);
   const [volume, setVolume] = useState(1);
-  const brightnessRef = useRef(appBrightness);
-  brightnessRef.current = appBrightness;
   // What the Quality control reads out: the picked level, or Auto.
   const qualityLabel = selectedQuality === 'auto'
     ? 'Auto'
@@ -824,12 +807,8 @@ export function CustomPhonePlayer({
     return () => backHandler.remove();
   }, [isFullscreen, toggleFullscreen, panel, closePanel]);
 
-  // Clean up orientation when unmounting
-  useEffect(() => {
-    return () => {
-      ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => {});
-    };
-  }, []);
+  // No portrait restore on unmount: an episode change remounts this player while still
+  // fullscreen. VideoPlayer restores portrait when the viewer actually leaves.
 
   // Format seconds to mm:ss or hh:mm:ss
   const formatTime = (secs: number) => {
@@ -996,9 +975,6 @@ export function CustomPhonePlayer({
           break;
         case 'PLAYER_READY':
           console.log('[CustomPhonePlayer] WebView sent PLAYER_READY');
-          if (brightnessRef.current && Math.abs(brightnessRef.current - 1) > 0.01) {
-            webViewRef.current?.injectJavaScript(`window.__player?.setBrightness(${brightnessRef.current}); true;`);
-          }
           isWebViewReadyRef.current = true;
           loadActiveStream();
           break;
@@ -1098,6 +1074,27 @@ export function CustomPhonePlayer({
     }
   };
 
+  // Touch and hold anywhere that is not a control: 2x until the finger lifts.
+  const holdingRef = useRef(false);
+  const [holding, setHolding] = useState(false);
+  const startHold = () => {
+    if (isWPActive && !isWPHost) return; // a guest changing rate would drift from the host
+    holdingRef.current = true;
+    setHolding(true);
+    // The controls must not auto-hide mid-hold: that would unmount the pressed surface and
+    // lose the release.
+    clearControlsTimer();
+    webViewRef.current?.injectJavaScript(`window.__player?.setRate(2); true;`);
+  };
+  const endHold = () => {
+    if (!holdingRef.current) return;
+    holdingRef.current = false;
+    setHolding(false);
+    if (showControls) resetControlsTimer();
+    webViewRef.current?.injectJavaScript(`window.__player?.setRate(${selectedSpeed}); true;`);
+  };
+  const holdProps = { onLongPress: startHold, onPressOut: endHold, delayLongPress: 350 };
+
   // Scrubber touch drag handler
   const [isScrubbing, setIsScrubbing] = useState(false);
   const [scrubValue, setScrubValue] = useState(0);
@@ -1182,17 +1179,13 @@ export function CustomPhonePlayer({
       {/* WebView Video Engine */}
       <PlayerGestureLayer
         enabled={isFullscreen && !panel}
+        fullscreen={isFullscreen}
         width={win.width}
         height={win.height}
         videoSize={videoSize}
         zoom={zoom}
-        brightness={appBrightness ?? 1}
         volume={volume}
         accentColor={accentColor}
-        onBrightness={(b) => {
-          setAppBrightness(b);
-          webViewRef.current?.injectJavaScript(`window.__player?.setBrightness(${b.toFixed(3)}); true;`);
-        }}
         onVolume={(v) => {
           setVolume(v);
           webViewRef.current?.injectJavaScript(`window.__player?.setVolume(${v.toFixed(3)}); true;`);
@@ -1245,11 +1238,13 @@ export function CustomPhonePlayer({
             style={styles.touchZone}
             pointerEvents="auto"
             onPress={() => handleTouchZone('left')}
+            {...holdProps}
           />
           <Pressable
             style={styles.touchZone}
             pointerEvents="auto"
             onPress={() => handleTouchZone('right')}
+            {...holdProps}
           />
         </View>
       </View>
@@ -1347,6 +1342,7 @@ export function CustomPhonePlayer({
           <Pressable
             style={StyleSheet.absoluteFillObject}
             onPress={() => setShowControls(false)}
+            {...holdProps}
           />
 
           {/* Top Bar */}
@@ -1608,6 +1604,12 @@ export function CustomPhonePlayer({
         </View>
       )}
 
+      {holding && (
+        <View pointerEvents="none" style={styles.holdBadge}>
+          <Text style={styles.holdBadgeText}>2x speed</Text>
+        </View>
+      )}
+
       {/* ── PANELS ── one per job, opened straight from its control (see PlayerPanels.tsx) */}
       <PlayerPanel
         panel={panel}
@@ -1734,7 +1736,9 @@ const styles = StyleSheet.create({
   },
   skipSegWrap: {
     position: 'absolute',
-    zIndex: 30,
+    // Above controlsLayer (zIndex 100, elevation 20), or its dismiss surface eats the tap.
+    zIndex: 110,
+    elevation: 21,
   },
   skipSegBtn: {
     flexDirection: 'row',
@@ -1965,6 +1969,8 @@ const styles = StyleSheet.create({
   barBtn: { minWidth: 44, height: 44, borderRadius: 22, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
   barBtnFs: { paddingHorizontal: 12 },
   barLabel: { color: '#F3F1FA', fontSize: 13.5, fontFamily: 'Inter-Bold', maxWidth: 150 },
+  holdBadge: { position: 'absolute', top: 14, alignSelf: 'center', zIndex: 200, paddingHorizontal: 14, paddingVertical: 6, borderRadius: 16, backgroundColor: 'rgba(20,16,31,0.86)' },
+  holdBadgeText: { color: '#F3F1FA', fontSize: 13, fontFamily: 'Inter-Bold' },
   speedLabel: { color: '#F3F1FA', fontSize: 15, fontFamily: 'Inter-Bold', fontVariant: ['tabular-nums'] },
 
 
