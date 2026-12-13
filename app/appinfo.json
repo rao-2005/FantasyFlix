@@ -1,0 +1,14 @@
+{
+  "id": "app.fantasyflix.webos",
+  "version": "0.1.0",
+  "vendor": "Fantasy Group",
+  "type": "web",
+  "main": "index.html",
+  "title": "FantasyFlix",
+  "icon": "icon.png",
+  "largeIcon": "largeIcon.png",
+  "bgColor": "#000000",
+  "resolution": "1920x1080",
+  "disableBackHistoryAPI": true,
+  "requiredACG": []
+}

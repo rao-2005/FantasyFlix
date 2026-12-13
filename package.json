@@ -1,0 +1,16 @@
+{
+  "name": "flix-webos",
+  "private": true,
+  "version": "0.1.0",
+  "description": "FantasyFlix for LG webOS TV",
+  "scripts": {
+    "build:web": "bash scripts/build-web.sh",
+    "package": "bash scripts/package-ipk.sh",
+    "build": "bash scripts/build-web.sh && bash scripts/package-ipk.sh"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.2.0",
+    "@webos-tools/cli": "^3.2.0",
+    "vite": "^5.0.0"
+  }
+}
