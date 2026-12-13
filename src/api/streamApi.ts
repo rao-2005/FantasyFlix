@@ -92,6 +92,12 @@ export interface StreamQuality {
   height: number;
   bpp: number;
   plausible: boolean;
+  /** Runtime in seconds read from the playlist; 0 when unknown. */
+  seconds?: number;
+  /** True when the playlist outran the window read, so `seconds` is a lower bound. */
+  truncated?: boolean;
+  /** Approximate bytes this stream would take to download; 0 when the runtime is unknown. */
+  estimatedBytes?: number;
 }
 
 /**

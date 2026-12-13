@@ -331,25 +331,54 @@ function releaseSnifferSlot(slot: number) {
 
 // imdb -> tmdb, resolved once per title. Providers are addressed by TMDB id; without this a title
 // opened by IMDb id reaches them as tmdb=0 and they answer with nothing.
+//
+// Both outcomes are cached, and concurrent callers share one in-flight lookup. A regional title
+// that TMDB does not carry at all used to be looked up again by every racer of every episode (12
+// servers x 2 bases x 4 s), because only a hit was ever stored. "TMDB has never heard of this
+// title" is now remembered as 0 - but ONLY when TMDB actually answered and had no match. A network
+// failure is left uncached, so a blip does not condemn the title for the rest of the session.
 const tmdbIdByImdb = new Map<string, number>();
-async function getTmdbId(imdbId: string, type: 'movie' | 'tv', http: AxiosInstance = axios): Promise<number> {
-  const cached = tmdbIdByImdb.get(imdbId);
+const tmdbIdInFlight = new Map<string, Promise<number>>();
+async function getTmdbId(imdbId: string, type: 'movie' | 'tv', _http: AxiosInstance = axios): Promise<number> {
+  const key = `${type}:${imdbId}`;
+  const cached = tmdbIdByImdb.get(key);
   if (cached !== undefined) return cached;
+
+  const pending = tmdbIdInFlight.get(key);
+  if (pending) return await pending;
+
   const pick = (data: any): number => {
     const list = type === 'tv' ? data?.tv_results : data?.movie_results;
     return Number(list?.[0]?.id) || Number(data?.tv_results?.[0]?.id) || Number(data?.movie_results?.[0]?.id) || 0;
   };
-  for (const base of [
-    `https://tmdb-proxy.rakshakraoemail.workers.dev/3/find/${imdbId}`,
-    `https://api.themoviedb.org/3/find/${imdbId}`,
-  ]) {
-    try {
-      const res = await http.get(`${base}?api_key=${TMDB_API_KEY}&external_source=imdb_id`, { timeout: 4000 });
-      const id = pick(res.data);
-      if (id > 0) { tmdbIdByImdb.set(imdbId, id); return id; }
-    } catch {}
+
+  // The shared lookup deliberately uses the module-level `axios`, not the caller's job-scoped
+  // instance: cancelling one racer's job must not abort a lookup the other racers are awaiting.
+  const task = (async (): Promise<{ id: number; answered: boolean }> => {
+    let answered = false;
+    for (const base of [
+      `https://tmdb-proxy.rakshakraoemail.workers.dev/3/find/${imdbId}`,
+      `https://api.themoviedb.org/3/find/${imdbId}`,
+    ]) {
+      try {
+        const res = await axios.get(`${base}?api_key=${TMDB_API_KEY}&external_source=imdb_id`, { timeout: 4000 });
+        answered = true;
+        const id = pick(res.data);
+        if (id > 0) return { id, answered };
+      } catch {}
+    }
+    return { id: 0, answered };
+  })();
+
+  tmdbIdInFlight.set(key, task.then(r => r.id));
+  try {
+    const { id, answered } = await task;
+    if (id > 0 || answered) tmdbIdByImdb.set(key, id);
+    if (id === 0 && answered) log.info(`[StreamExtractor] ${imdbId} has no TMDB record (cached for this session)`);
+    return id;
+  } finally {
+    tmdbIdInFlight.delete(key);
   }
-  return 0;
 }
 
 /**
@@ -1334,6 +1363,16 @@ export interface StreamQuality {
   bpp: number;
   /** False when the declared resolution is not backed by enough bitrate to be real. */
   plausible: boolean;
+  /** Runtime in seconds, summed from the playlist window that was read. 0 when unknown. */
+  seconds: number;
+  /** True when the playlist was longer than the window read, so `seconds` is a lower bound. */
+  truncated: boolean;
+  /**
+   * Approximate bytes a download of this stream would take: the MEASURED bitrate times the
+   * runtime. The phone has shown this for a while; desktop asked people to download blind.
+   * 0 when the runtime could not be read.
+   */
+  estimatedBytes: number;
 }
 
 /**
@@ -1437,8 +1476,20 @@ async function measureStreamQuality(
 
     const bitrate = (bytes * 8) / secs;
     const bpp = width && height ? bitrate / (width * height * fps) : 0;
+
+    // Runtime: every segment duration in the window that was read. A 128 KB window holds a couple
+    // of thousand segment lines, which covers a feature film; when the playlist ran past it the
+    // total is flagged as a lower bound rather than quietly under-reporting.
+    const seconds = segs.reduce((a, x) => a + (x.d || 0), 0);
+    const truncated = text.length >= QUALITY_PLAYLIST_BYTES - 2048 && !/#EXT-X-ENDLIST/.test(text);
+    const estimatedBytes = seconds > 0 ? Math.round((bitrate / 8) * seconds) : 0;
+
     // 0.04 bpp is the floor where an H.264 encode still looks like its claimed resolution.
-    return { bitrate, width, height, bpp, plausible: bpp === 0 ? true : bpp >= 0.04 };
+    return {
+      bitrate, width, height, bpp,
+      plausible: bpp === 0 ? true : bpp >= 0.04,
+      seconds, truncated, estimatedBytes,
+    };
   } catch { return null; }
 }
 

@@ -10,7 +10,7 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, Download, Loader, CheckCircle, AlertCircle, Globe, Zap, ChevronDown, Server } from 'lucide-react';
 import { DEFAULT_PROVIDERS, buildEmbedUrl } from '../../constants/providers';
-import { fetchProviderStream, isHlsStreamUrl } from '../../api/streamApi';
+import { fetchProviderStream, isHlsStreamUrl, measureStreamQuality, type StreamQuality } from '../../api/streamApi';
 import { findTmdbByImdbId } from '../../api/tmdb';
 import { useDownloadStore, buildDownloadKey, DownloadItem } from '../../store/downloadStore';
 import { EASE_OUT_EXPO } from '../../utils/animations';
@@ -62,6 +62,20 @@ function detectQuality(url: string, index: number): string {
   if (index === 1) return 'High Quality';
   if (index === 2) return 'Medium Quality';
   return `Quality ${index + 1}`;
+}
+
+/** "1.2 GB", "843 MB" — the same wording the phone's download sheet uses. */
+function formatDownloadSize(bytes: number): string {
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(bytes >= 10 * 1024 ** 3 ? 0 : 1)} GB`;
+  return `${Math.max(1, Math.round(bytes / 1024 ** 2))} MB`;
+}
+
+/** "1h 48m" / "47m", for the runtime the size was worked out from. */
+function formatRuntime(seconds: number): string {
+  const total = Math.max(0, Math.round(seconds));
+  const h = Math.floor(total / 3600);
+  const m = Math.round((total % 3600) / 60);
+  return h > 0 ? `${h}h ${m}m` : `${m}m`;
 }
 
 /** Score a provider result: more quality options + more language options = better */
@@ -295,6 +309,43 @@ export function DownloadModal({ targets, onClose }: DownloadModalProps) {
     }));
   })();
 
+  // ─── How big is this download? ─────────────────────────────────────────────
+  // The phone has shown an estimate under the Download button for a while; desktop asked people to
+  // commit blind. The number comes from the stream's MEASURED bitrate times its runtime (the same
+  // native measurement the player uses to judge picture quality), so it reflects what the server
+  // actually delivers rather than what its manifest claims. A batch multiplies by the episode
+  // count: episodes run about the same length, and it is labelled as an estimate throughout.
+  const [sizeInfo, setSizeInfo] = useState<StreamQuality | null>(null);
+  const [sizeState, setSizeState] = useState<'idle' | 'loading' | 'ready' | 'failed'>('idle');
+
+  useEffect(() => {
+    if (!selectedQuality?.url) { setSizeInfo(null); setSizeState('idle'); return; }
+    let live = true;
+    setSizeInfo(null);
+    setSizeState('loading');
+    const headers = selectedResult?.languages?.find(l => l.url === selectedQuality.url)?.headers;
+    measureStreamQuality(
+      { success: true, providerId: selectedResult?.providerId ?? '', streamUrls: [selectedQuality.url],
+        ...(headers ? { languages: [{ language: selectedLanguage || '', url: selectedQuality.url, headers }] } : {}) } as any,
+      8000,
+    )
+      .then(info => { if (live) { setSizeInfo(info); setSizeState(info?.estimatedBytes ? 'ready' : 'failed'); } })
+      .catch(() => { if (live) setSizeState('failed'); });
+    return () => { live = false; };
+  }, [selectedQuality?.url, selectedResult?.providerId, selectedLanguage]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const episodeBytes = sizeInfo?.estimatedBytes || 0;
+  const totalBytes = episodeBytes * (isBatch ? Math.max(1, targets.length) : 1);
+  const sizeLine = !selectedQuality
+    ? null
+    : sizeState === 'loading'
+      ? 'Working out the size…'
+      : totalBytes > 0
+        ? `${sizeInfo?.truncated ? 'At least' : 'About'} ${formatDownloadSize(totalBytes)}`
+          + (isBatch ? ` for ${targets.length} episodes` : '')
+          + (sizeInfo?.seconds ? ` · ${formatRuntime(sizeInfo.seconds)}` : '')
+        : 'Size unknown for this stream';
+
   // Auto-select first quality option when result/language changes
   useEffect(() => {
     if (qualityOptions.length > 0 && !selectedQuality) {
@@ -472,6 +523,10 @@ export function DownloadModal({ targets, onClose }: DownloadModalProps) {
       }
       onClose();
       (async () => {
+        // Every episode of a batch is the same title, so its ids are resolved ONCE here. This used
+        // to run inside the loop below: a season of a title TMDB does not carry paid the full
+        // /find cost (6 s, retried) before each episode even started.
+        const idsForBatch = await resolveProviderIds(targets[0]);
         for (let i = 0; i < targets.length; i++) {
           const tgt = targets[i];
           const tgtKey = keyOf(tgt);
@@ -480,7 +535,9 @@ export function DownloadModal({ targets, onClose }: DownloadModalProps) {
           try {
             const enabledProviders = DEFAULT_PROVIDERS.filter(p => p.enabled);
             const provider = enabledProviders.find(p => p.id === selectedResult.providerId) || enabledProviders[0];
-            const ids = await resolveProviderIds(tgt);
+            const ids = String(tgt.tmdbId) === String(targets[0].tmdbId)
+              ? idsForBatch
+              : await resolveProviderIds(tgt);   // mixed-title batch: should not happen, still correct
             const embedUrl = tgt.media_type === 'tv'
               ? buildEmbedUrl(provider.tvUrl, { tmdbId: ids.tmdbId, imdbId: ids.imdbId, season: tgt.season, episode: tgt.episode })
               : buildEmbedUrl(provider.movieUrl, { tmdbId: ids.tmdbId, imdbId: ids.imdbId });
@@ -868,6 +925,15 @@ export function DownloadModal({ targets, onClose }: DownloadModalProps) {
                     );
                   })}
                 </div>
+              </div>
+            )}
+
+            {/* Approximate download size */}
+            {sizeLine && (
+              <div style={{
+                fontSize: '0.78rem', color: 'var(--muted)', textAlign: 'center', marginBottom: 10,
+              }}>
+                {sizeLine}
               </div>
             )}
 

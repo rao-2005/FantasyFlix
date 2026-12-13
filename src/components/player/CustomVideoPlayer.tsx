@@ -1121,9 +1121,19 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     const STALL_MS = 20000;
     let lastPos = video.currentTime;
     let since = Date.now();
+    // Temporary diagnostic (VidFast 4K flicker): dropped frames are the only signal that tells
+    // "decoding fine" apart from "decoding badly" — neither raises an HLS error. Remove once settled.
+    let lastDropped = 0;
     const timer = setInterval(() => {
       const v = videoRef.current;
       if (!v) return;
+      try {
+        const q = (v as any).getVideoPlaybackQuality?.();
+        if (q && q.droppedVideoFrames > lastDropped) {
+          console.warn(`[Video] dropped ${q.droppedVideoFrames - lastDropped} frames (total ${q.droppedVideoFrames}/${q.totalVideoFrames}) at ${v.videoWidth}x${v.videoHeight}`);
+          lastDropped = q.droppedVideoFrames;
+        }
+      } catch {}
       if (v.paused || v.ended) { lastPos = v.currentTime; since = Date.now(); return; }
       if (Math.abs(v.currentTime - lastPos) > 0.25 && v.readyState >= 2) {
         lastPos = v.currentTime;
@@ -1364,6 +1374,9 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       });
 
       hls.on(Hls.Events.LEVEL_SWITCHED, (_event, data) => {
+        // warn, not info: main.ts only forwards level >= 2 to the log file, and level churn is
+        // invisible there otherwise — it re-renders on every switch without any error.
+        console.warn(`[HLS] level -> ${data.level} (${hls.levels?.[data.level]?.height ?? '?'}p)`);
         // Track current ABR level without overwriting user's Auto preference
         setActiveHlsLevel(data.level);
       });
@@ -1381,7 +1394,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                 networkRetryCountRef.current = 0;
                 hls.destroy();
                 if (effectiveStreamUrls.length > currentStreamIndex + 1) {
-                  console.info('[HLS] Switching to next stream mirror after network failure');
+                  console.warn('[HLS] Switching to next stream mirror after network failure');
                   setCurrentStreamIndex((prev) => prev + 1);
                 } else {
                   setIsLoading(false);
@@ -1410,7 +1423,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
                 console.warn('[HLS] Media error is unrecoverable — this stream cannot be decoded');
                 hls.destroy();
                 if (effectiveStreamUrls.length > currentStreamIndex + 1) {
-                  console.info('[HLS] Switching to next stream mirror after decode failure');
+                  console.warn('[HLS] Switching to next stream mirror after decode failure');
                   setCurrentStreamIndex((prev) => prev + 1);
                 } else {
                   setIsLoading(false);
@@ -1475,7 +1488,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
         clearMirrorStallTimer();
         console.warn('[Video] Playback error on:', activeStreamUrl);
         if (effectiveStreamUrls.length > currentStreamIndex + 1) {
-          console.info('[Video] Switching to next stream mirror');
+          console.warn('[Video] Switching to next stream mirror');
           setCurrentStreamIndex((prev) => prev + 1);
         } else {
           setIsLoading(false);

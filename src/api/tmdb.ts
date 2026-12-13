@@ -302,18 +302,38 @@ export const fetchRegionalHero = async (countryCode: string, signal?: AbortSigna
   return out;
 };
 
+type TmdbFindResult = { tmdbId: number; type: 'movie' | 'tv' } | null;
+
+/**
+ * Cache for findTmdbByImdbId, holding BOTH outcomes.
+ *
+ * A `null` - "TMDB does not carry this title" - is cached too, because it is the expensive answer:
+ * each miss costs 6 s x 2 attempts, and a season download used to pay it once per episode. A
+ * request that failed to reach TMDB at all is NOT cached, so an outage or an aborted request does
+ * not condemn the title for the rest of the session.
+ */
+const tmdbByImdbCache = new Map<string, TmdbFindResult>();
+const tmdbByImdbInFlight = new Map<string, Promise<TmdbFindResult>>();
+
 /** Resolves an IMDb ID (tt-prefixed) to a TMDB numeric ID via the /find endpoint.
- *  Returns { tmdbId, type } or null if not found. */
+ *  Returns { tmdbId, type } or null if not found. Cached per session; concurrent
+ *  callers for the same id share one request. */
 export const findTmdbByImdbId = async (
   imdbId: string,
   signal?: AbortSignal
-): Promise<{ tmdbId: number; type: 'movie' | 'tv' } | null> => {
-  try {
+): Promise<TmdbFindResult> => {
+  const cached = tmdbByImdbCache.get(imdbId);
+  if (cached !== undefined) return cached;
+
+  const pending = tmdbByImdbInFlight.get(imdbId);
+  if (pending) return await pending;
+
+  const task = (async (): Promise<TmdbFindResult> => {
     const res = await fetchWithTimeout(
       buildUrl(`/find/${imdbId}`, { external_source: 'imdb_id' }),
       { signal, timeoutMs: 6000, retries: 1 }
     );
-    if (!res.ok) return null;
+    if (!res.ok) throw new Error(`find ${imdbId}: HTTP ${res.status}`);
     const data = await res.json();
     if (data.tv_results?.length > 0) {
       return { tmdbId: data.tv_results[0].id, type: 'tv' };
@@ -321,9 +341,19 @@ export const findTmdbByImdbId = async (
     if (data.movie_results?.length > 0) {
       return { tmdbId: data.movie_results[0].id, type: 'movie' };
     }
-    return null;
+    return null;   // TMDB answered and has no such title
+  })();
+
+  tmdbByImdbInFlight.set(imdbId, task);
+  try {
+    const result = await task;
+    tmdbByImdbCache.set(imdbId, result);   // caches the `null` as well
+    if (result === null) console.warn(`[TMDB] ${imdbId} has no TMDB record (cached for this session)`);
+    return result;
   } catch {
-    return null;
+    return null;                           // transport failure: deliberately left uncached
+  } finally {
+    tmdbByImdbInFlight.delete(imdbId);
   }
 };
 

@@ -22,10 +22,14 @@ import './scrubPreview.css';
 const W = 192;
 const H = 108;
 const TIP_W = W + 16;
-const BUCKET_S = 5;
+const BUCKET_S = 10;          // wider slots: more cache hits, and 10 s is invisible at 192px wide
 const CACHE_MAX = 48;
-const IDLE_MS = 6000;
-const SEEK_DEBOUNCE_MS = 140;
+const IDLE_MS = 15000;       // the decoder is expensive to rebuild; hold it a little longer
+const SEEK_DEBOUNCE_MS = 40; // only to coalesce a fast sweep, not to delay a frame
+/** How long after the stream starts the hidden decoder is built, before anyone hovers. */
+const WARM_DELAY_MS = 1200;
+/** Nearest cached frame shown while the exact one loads, in slots either side. */
+const NEAR_SLOTS = 2;
 
 const pad = (n: number) => String(n).padStart(2, '0');
 const fmt = (secs: number): string => {
@@ -79,12 +83,28 @@ export const ScrubPreview: React.FC<Props> = ({ src, duration }) => {
     let idle: ReturnType<typeof setTimeout> | undefined;
     const xTo = gsap.quickTo(root, 'x', { duration: 0.12, ease: EASE.out });
 
+    /** Paints slot `b` if it is cached. True only for an exact hit. */
     const paintFromCache = (b: number): boolean => {
       const c = cache.get(b);
       if (!c) return false;
       ctx.drawImage(c, 0, 0, W, H);
       frame.classList.add('has');
       return true;
+    };
+
+    /**
+     * Paints the nearest cached frame within NEAR_SLOTS.
+     *
+     * Blanking the box on every new slot is what made the preview feel slow even when a frame was
+     * a few hundred milliseconds away: the eye reads an empty box as "nothing is happening". A
+     * neighbouring frame is a few seconds off at worst and is replaced the moment the real one
+     * lands.
+     */
+    const paintNearest = (b: number) => {
+      for (let step = 1; step <= NEAR_SLOTS; step++) {
+        if (paintFromCache(b - step * BUCKET_S) || paintFromCache(b + step * BUCKET_S)) return;
+      }
+      frame.classList.remove('has');
     };
 
     const teardown = () => {
@@ -194,9 +214,12 @@ export const ScrubPreview: React.FC<Props> = ({ src, duration }) => {
       if (b === wantBucket) return;
       wantBucket = b;
       if (paintFromCache(b)) return;
-      frame.classList.remove('has');           // slot not fetched yet: dark placeholder, never a stale frame
+      paintNearest(b);                         // keep something on screen while this slot loads
       if (debounce) clearTimeout(debounce);
-      debounce = setTimeout(() => { if (seekingBucket === -1 || !ready) seekTo(b); }, SEEK_DEBOUNCE_MS);
+      // Nothing in flight: go straight there. The debounce exists only to avoid queueing a seek
+      // for every slot crossed during a fast sweep, not to put a delay in front of the first frame.
+      if (seekingBucket === -1 && ready) seekTo(b);
+      else debounce = setTimeout(() => { if (seekingBucket === -1 || !ready) seekTo(b); }, SEEK_DEBOUNCE_MS);
     };
 
     const onLeave = () => {
@@ -207,10 +230,17 @@ export const ScrubPreview: React.FC<Props> = ({ src, duration }) => {
       idle = setTimeout(teardown, IDLE_MS);    // free the hidden decoder; cached frames stay
     };
 
+    // Build the decoder up front. Creating it on the first hover meant the first frame waited for
+    // a manifest fetch, a fragment fetch and a decode — seconds, every time the player opened.
+    // It is one lowest-quality rendition with a 4 s buffer, and it is torn down IDLE_MS after the
+    // pointer leaves the timeline.
+    const warm = setTimeout(() => { if (!failed && !video) createVideo(); }, WARM_DELAY_MS);
+
     track.addEventListener('mouseenter', onEnter);
     track.addEventListener('mousemove', onMove);
     track.addEventListener('mouseleave', onLeave);
     return () => {
+      clearTimeout(warm);
       track.removeEventListener('mouseenter', onEnter);
       track.removeEventListener('mousemove', onMove);
       track.removeEventListener('mouseleave', onLeave);

@@ -1336,12 +1336,30 @@ export function Player() {
   // Fetch metadata and broadcast playback state to linked devices.
   useEffect(() => {
     if (!id) return;
-    fetchMovieDetails(detailsId, mediaType).then(data => {
-      if (!data) return;
-      setMovieTitle(data.title || data.name || '');
-      setPosterPath(data.poster_path || data.backdrop_path || '');
-      if (data.backdrop_path) setBackdropPath(data.backdrop_path);
-    });
+    // The title is what lets watch history save at all (see the history effect below), so a
+    // failed lookup must not leave it blank: regional titles TMDB does not carry, or a flaky
+    // network at the moment playback opens, used to mean the title never reached Continue
+    // Watching. Retry a few times, and never overwrite a title we already have with an empty one.
+    let live = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const attempt = (n: number) => {
+      fetchMovieDetails(detailsId, mediaType).then(data => {
+        if (!live) return;
+        if (!data) {
+          if (n < 4) timer = setTimeout(() => attempt(n + 1), 2500 * (n + 1));
+          return;
+        }
+        const t = data.title || data.name;
+        if (t) setMovieTitle(t);
+        const poster = data.poster_path || data.backdrop_path;
+        if (poster) setPosterPath(poster);
+        if (data.backdrop_path) setBackdropPath(data.backdrop_path);
+      }).catch(() => {
+        if (live && n < 4) timer = setTimeout(() => attempt(n + 1), 2500 * (n + 1));
+      });
+    };
+    attempt(0);
+    return () => { live = false; if (timer) clearTimeout(timer); };
   }, [id, mediaType]);
 
 
@@ -1365,7 +1383,14 @@ export function Player() {
   // tab can resume exactly where playback stopped.
   const addToHistory = useHistoryStore(s => s.addToHistory);
   useEffect(() => {
-    if (!id || !movieTitle) return;
+    // Fall back to the title already on file (or passed in), so an episode whose metadata lookup
+    // is slow or failed still records its progress instead of vanishing from history.
+    if (!id) return;
+    const titleForHistory = movieTitle
+      || locationState?.title
+      || useHistoryStore.getState().getHistoryItem(id)?.title
+      || '';
+    if (!titleForHistory) return;
 
     const save = () => {
       const curProg = Math.floor(progressRef.current);
@@ -1384,8 +1409,8 @@ export function Player() {
       addToHistory({
         id: String(id),
         type: mediaType,
-        title: movieTitle,
-        thumbnail: posterPath,
+        title: titleForHistory,
+        thumbnail: posterPath || locationState?.poster || '',
         backdrop: backdropPath || undefined,
         progress: finalProg,
         duration: finalDur,
