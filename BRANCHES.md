@@ -1,6 +1,6 @@
 # Branch layout — FantasyFlix
 
-This repo is **one repo, four platforms, four branches**. Each branch holds exactly one
+This repo is **one repo, one platform per branch**. Each branch holds exactly one
 platform, with that platform's project at the repository root. Branches are *parallel*,
 not meant to be merged into each other.
 
@@ -9,7 +9,8 @@ not meant to be merged into each other.
 | `main`       | Phone app (iOS/Android) | React Native + Expo      | repo root            |
 | `desktop`    | Windows/macOS desktop | Electron + Vite + React    | `Flix_Win/`          |
 | `android-tv` | Android TV            | Kotlin + Gradle            | `Flix_AndTV/`        |
-| `pwa`        | Progressive web app   | Vite + React               | `Flix_PWA/`          |
+| `pwa`        | Progressive web app   | Vite + React (ABANDONED 2026-12-04) | `Flix_PWA/` |
+| `webos`      | LG webOS TV           | Desktop renderer + Node JS service | new 2026-12-13 |
 
 ## Rules for AI agents and contributors
 
