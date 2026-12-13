@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 #
-# Build the desktop web renderer and stage it as a webOS app in build/app/.
+# Build the desktop web renderer and stage it as a webOS app in build/app/ (+ the Node service in service/).
 #   1. vite build (renderer only, scripts/vite.webos.config.mjs) from a desktop-branch checkout
-#   2. copy app/ (appinfo.json, icons) and web-shim/*.js
-#   3. make index.html file://-safe (classic deferred script, no crossorigin) and inject the shims
+#   2. copy app/ (appinfo.json, icons), web-shim/*.js and service/lib/policy.js (shared header policy)
+#   3. make index.html file://-safe and boot through shim/webos-boot.js, which starts the service,
+#      then loads the shims and the app bundle in order.
 #
 set -euo pipefail
 
@@ -16,6 +17,10 @@ DESKTOP_DIR="$(cd "$DESKTOP_DIR" && pwd)"
 
 OUT="$HERE/build/app"
 VERSION="$(node -p "require('$HERE/app/appinfo.json').version")"
+# keep the service's reported version in step with the app
+node -e "
+const fs=require('fs');const f='$HERE/service/package.json';const j=JSON.parse(fs.readFileSync(f));
+if(j.version!=='$VERSION'){j.version='$VERSION';fs.writeFileSync(f,JSON.stringify(j,null,2)+'\n');}"
 REV="$(git -C "$DESKTOP_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 echo "▶ Building FantasyFlix webOS v$VERSION from desktop@$REV (target ${WEBOS_TARGET:-chrome79})…"
 
@@ -26,19 +31,25 @@ VITE_APP_VERSION="$VERSION" \
 
 cp "$HERE/app/appinfo.json" "$HERE/app/icon.png" "$HERE/app/largeIcon.png" "$OUT/"
 mkdir -p "$OUT/shim"; cp "$HERE/web-shim/"*.js "$OUT/shim/"
+cp "$HERE/service/lib/policy.js" "$OUT/shim/flix-policy.js"
 echo "$REV" > "$OUT/desktop-rev.txt"
 
 node - "$OUT/index.html" <<'NODE'
 const fs = require('fs');
 const f = process.argv[2];
 let h = fs.readFileSync(f, 'utf8');
-// file:// cannot load module scripts: emit classic deferred scripts instead.
-h = h.replace(/<script type="module"[^>]*?src="([^"]+)"[^>]*><\/script>/g, '<script defer src="$1"></script>');
+// Pull the bundle out of the page: webos-boot.js loads it after the service is up.
+const m = /<script (?:type="module"[^>]*?|defer[^>]*?)src="([^"]+)"[^>]*><\/script>/.exec(h);
+if (!m) throw new Error('app bundle <script> not found in index.html');
+const bundle = m[1];
+h = h.replace(m[0], '');
 h = h.replace(/\scrossorigin(="[^"]*")?/g, '');
 if (/type="module"/.test(h)) throw new Error('module script left in index.html');
-const pre = ['webos-bridge'].map(n => `\n    <script src="./shim/${n}.js"></script>`).join('');
-const post = ['spatial-nav', 'tv-media-keys', 'tv-theme', 'webos-keys'].map(n => `\n    <script src="./shim/${n}.js"></script>`).join('');
-h = h.replace(/<head[^>]*>/i, m => m + pre + post);
+const scripts = ['flix-policy', 'webos-native', 'tv-bridge', 'tv-downloads', 'tv-extract', 'tv-calls',
+  'spatial-nav', 'tv-media-keys', 'tv-theme', 'webos-keys'].map(n => `./shim/${n}.js`);
+const boot = `\n    <script>window.__FLIX_BOOT=${JSON.stringify({ scripts, bundle })};</script>` +
+             `\n    <script src="./shim/webos-boot.js"></script>`;
+h = h.replace(/<head[^>]*>/i, m2 => m2 + boot);
 fs.writeFileSync(f, h);
 NODE
 echo "✔ staged at build/app"

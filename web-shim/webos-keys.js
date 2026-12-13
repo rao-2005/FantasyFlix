@@ -10,9 +10,13 @@
 (function () {
   'use strict';
 
-  function leave() {
+  function exitApp() {
     try { if (window.webOS && webOS.platformBack) return webOS.platformBack(); } catch (e) {}
     try { window.close(); } catch (e) {}
+  }
+  // Leave a hosted watch-party room first (webos-native.js), then exit.
+  function leave() {
+    if (window.__flixBeforeExit) window.__flixBeforeExit(exitApp); else exitApp();
   }
 
   function atRoot() {

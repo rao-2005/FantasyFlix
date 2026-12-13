@@ -1,0 +1,10 @@
+{
+  "id": "app.fantasyflix.webos.service",
+  "description": "FantasyFlix native helpers",
+  "services": [
+    {
+      "name": "app.fantasyflix.webos.service",
+      "description": "Local extraction, stream proxy, downloads and LAN server for FantasyFlix"
+    }
+  ]
+}

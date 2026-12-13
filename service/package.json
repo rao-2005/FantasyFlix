@@ -1,0 +1,7 @@
+{
+  "name": "app.fantasyflix.webos.service",
+  "version": "0.1.0",
+  "description": "FantasyFlix webOS native service",
+  "main": "service.js",
+  "private": true
+}
