@@ -29,6 +29,14 @@ pnpm exec ares-launch --device tv app.fantasyflix.webos
 pnpm exec ares-inspect --device tv app.fantasyflix.webos --open   # remote DevTools
 pnpm exec ares-inspect --device tv --service app.fantasyflix.webos.service --open   # service logs
 ```
+## Releasing
+```bash
+# bump "version" in app/appinfo.json, then:
+bash scripts/build-web.sh && bash scripts/package-ipk.sh
+bash scripts/publish-release.sh [--notes "text"] [--draft]
+```
+The in-app updater reads `releases/latest` of the releases repo: tag must be `v<version>` and the `.ipk` attached.
+
 Developer Mode sessions expire (default 50 h) until extended in the Dev Mode app.
 
 Local dev without a TV: `node service/lib/main.js` (prints a token), serve `build/app` over http, open
@@ -48,8 +56,8 @@ Tested: service (Node, locally), page layer in desktop Chrome (RPC, extract roun
 downloads + Range playback URL), `.ipk` builds. NOT tested on the TV itself:
 - Luna `start` + keep-alive, the `/media/internal` downloads path, `getSystemInfo` model name.
 - Voice search launch-param shape (`query`/`searchText`/`intent.value` are guesses), mic permission prompt.
-- In-app update install (`com.webos.appInstallService/dev/install`) and the release repo name
-  (`rao-2005/FantasyFlix-WebOS-Releases` — create it and attach the `.ipk`).
+- In-app update install (`com.webos.appInstallService/dev/install`). Update channel:
+  `rao-2005/FantasyFlix-webOS-Releases` (public). Publish with `bash scripts/publish-release.sh`.
 
 ## Known limits
 - Sniffer runs in an iframe, not a real browser: pages that need Cloudflare Turnstile, cookies, or a Referer the

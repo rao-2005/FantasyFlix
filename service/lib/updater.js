@@ -6,7 +6,7 @@ var path = require('path');
 var http = require('http');
 var hc = require('./http');
 
-var OWNER = 'rao-2005', REPO = 'FantasyFlix-WebOS-Releases';
+var OWNER = 'rao-2005', REPO = 'FantasyFlix-webOS-Releases';
 var state = {
   status: 'idle', currentVersion: '0.0.0', latestVersion: null, releaseNotes: null, releaseUrl: null,
   progress: null, error: null, lastCheckedAt: null, autoCheck: true, installMode: 'auto', manualReason: null,
