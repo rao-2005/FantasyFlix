@@ -1,167 +1,175 @@
-import React, { useRef, useState, useCallback, useEffect } from 'react';
-import { View, StyleSheet, TouchableOpacity, Platform, Text } from 'react-native';
-import { VLCPlayer } from 'react-native-vlc-media-player';
-import { useLocalSearchParams, useRouter, useFocusEffect } from 'expo-router';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, AppState, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as ScreenOrientation from 'expo-screen-orientation';
-import { Ionicons } from '@expo/vector-icons';
-import { useTheme } from '../constants/ThemeContext';
 import { StatusBar } from 'expo-status-bar';
+import { Ionicons } from '@expo/vector-icons';
+import { VLCPlayer } from 'react-native-vlc-media-player';
+import { CustomPhonePlayer } from '../components/movies/CustomPhonePlayer';
+import { useTheme } from '../constants/ThemeContext';
+import type { SubtitleTrack } from '../api/streamExtraction';
+import { useDownloadStore } from '../store/downloadStore';
+import { nextDownloadedEpisode, offlineSource } from '../store/downloadService';
 import { useHistoryStore } from '../store/historyStore';
+import { saveProgress } from '../store/providerStore';
+import { titleSettingsKey } from '../store/titleSettingsStore';
+import { toFileUri } from '../utils/hlsDownload';
 
-const isIOS = Platform.OS === 'ios';
+/** Containers the player page cannot open; VLC plays these. */
+const VLC_ONLY = /\.(mkv|ts|avi)$/i;
+
+interface Source { uri: string; subtitles: SubtitleTrack[]; resumeAt: number }
 
 /**
- * Local offline playback — every container goes through VLC:
- *   - .m3u8  — generated offline-HLS playlists (Layout B: folder of raw
- *     segments + index.m3u8 with EXTINF + absolute file:// segment URIs).
- *     VLC's HLS demux reads the EXTINF durations, so duration + seeking are
- *     correct, unlike AVPlayer/ExoPlayer on a concatenated single file.
- *   - .mp4 / .mkv / .ts — VLC decodes all of these reliably on both OS.
+ * Plays a download full screen in the app's own player, with no network needed.
+ *
+ * `key` names a download. `filePath` opens a bare file instead (the old downloads folder view),
+ * which has no title to keep history or settings for.
  */
 export default function LocalPlayerScreen() {
-  const { filePath, title, tmdbId, mediaType, season, episode, poster } = useLocalSearchParams<{
-    filePath?: string; title?: string; tmdbId?: string; mediaType?: string;
-    season?: string; episode?: string; poster?: string;
-  }>();
+  const { key: initialKey, filePath, title: fileTitle } = useLocalSearchParams<{ key?: string; filePath?: string; title?: string }>();
   const router = useRouter();
   const theme = useTheme();
+  // Changes when the viewer moves on to the next downloaded episode.
+  const [key, setKey] = useState(initialKey);
+  const item = useDownloadStore((s) => s.downloads.find((d) => d.key === key));
+  const next = useMemo(() => (item ? nextDownloadedEpisode(item) : undefined), [item]);
 
-  const vlcRef = useRef<any>(null);
-  const [orientationReady, setOrientationReady] = useState(false);
+  const [source, setSource] = useState<Source | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [useVlc, setUseVlc] = useState(false);
 
-  // ── Unified watch history: offline plays read/write the same entry as online ──
-  const addToHistory = useHistoryStore(s => s.addToHistory);
-  const getHistoryItem = useHistoryStore(s => s.getHistoryItem);
-  const type: 'movie' | 'tv' = mediaType === 'tv' ? 'tv' : 'movie';
-  const sNum = season ? parseInt(season, 10) : undefined;
-  const eNum = episode ? parseInt(episode, 10) : undefined;
-  const trackable = !!tmdbId;
-  const lastSavedRef = useRef(0);
   const progressRef = useRef({ t: 0, d: 0 });
-  const seekedRef = useRef(false);
-  const [seekFraction, setSeekFraction] = useState<number | undefined>(undefined);
 
-  const saveHistory = useCallback(() => {
-    if (!trackable) return;
-    const { t, d } = progressRef.current;
-    if (t < 1) return;
-    addToHistory({
-      id: String(tmdbId), type,
-      title: String(title || ''),
-      thumbnail: String(poster || ''),
-      progress: Math.floor(t), duration: Math.floor(d),
-      seasonNumber: type === 'tv' ? sNum : undefined,
-      episodeNumber: type === 'tv' ? eNum : undefined,
+  useEffect(() => {
+    let live = true;
+    setSource(null);
+    setProblem(null);
+    setUseVlc(false);
+    progressRef.current = { t: 0, d: 0 };
+    (async () => {
+      const row = useDownloadStore.getState().downloads.find((d) => d.key === key);
+      const found = row
+        ? await offlineSource(row)
+        : filePath ? { uri: toFileUri(filePath), subtitles: [] as SubtitleTrack[] } : null;
+      if (!live) return;
+      if (!found) {
+        setProblem('The downloaded file is gone from this phone. Remove it from your downloads and download it again.');
+        return;
+      }
+      let resumeAt = 0;
+      if (row) {
+        const h = useHistoryStore.getState().getHistoryItem(row.tmdbId, row.title);
+        const rec = row.media_type === 'tv'
+          ? (h?.episodes?.[`s${row.season}e${row.episode}`]
+              ?? (h?.seasonNumber === row.season && h?.episodeNumber === row.episode ? h : undefined))
+          : h;
+        // A finished title starts over.
+        if (rec && rec.progress > 5 && !(rec.duration > 0 && rec.progress / rec.duration >= 0.95)) resumeAt = rec.progress;
+      }
+      setUseVlc(VLC_ONLY.test(found.uri));
+      setSource({ ...found, resumeAt });
+    })().catch((e) => {
+      console.warn('[LocalPlayer] Could not open the download:', e?.message ?? e);
+      if (live) setProblem('This download could not be opened.');
     });
-  }, [trackable, tmdbId, type, title, poster, sNum, eNum, addToHistory]);
+    return () => { live = false; };
+  }, [key, filePath]);
 
-  const handleProgress = useCallback((e: any) => {
-    const cur = (e?.currentTime ?? 0) / 1000;
-    const dur = (e?.duration ?? 0) / 1000;
-    if (dur > 0) progressRef.current.d = dur;
-    // Resume from saved position once duration is known
-    if (!seekedRef.current && dur > 0) {
-      seekedRef.current = true;
-      const h = trackable ? getHistoryItem(String(tmdbId), String(title || '')) : undefined;
-      const rec = type === 'tv'
-        ? (h?.episodes?.[`s${sNum}e${eNum}`] ?? (h?.seasonNumber === sNum && h?.episodeNumber === eNum ? h : undefined))
-        : h;
-      if (rec && rec.progress > 5 && rec.progress < dur * 0.95) setSeekFraction(rec.progress / dur);
-      return;
-    }
-    if (!seekedRef.current) return;
-    progressRef.current.t = cur;
-    if (Date.now() - lastSavedRef.current > 5000) {
-      lastSavedRef.current = Date.now();
-      saveHistory();
-    }
-  }, [trackable, tmdbId, title, type, sNum, eNum, getHistoryItem, saveHistory]);
+  // ── History: the same entry streamed playback uses, so either one resumes the other ──
+  const save = useCallback(() => {
+    const { t, d } = progressRef.current;
+    if (!item || t < 1) return;
+    saveProgress(item.tmdbId, item.season ?? 1, item.episode ?? 1, t);
+    useHistoryStore.getState().addToHistory({
+      id: String(item.tmdbId),
+      type: item.media_type,
+      title: item.title,
+      thumbnail: item.poster_path,
+      progress: Math.floor(t),
+      duration: Math.floor(d),
+      seasonNumber: item.media_type === 'tv' ? item.season : undefined,
+      episodeNumber: item.media_type === 'tv' ? item.episode : undefined,
+    });
+  }, [item]);
+  const saveRef = useRef(save);
+  saveRef.current = save;
+  useEffect(() => {
+    const timer = setInterval(() => saveRef.current(), 5000);
+    const sub = AppState.addEventListener('change', (s) => { if (s !== 'active') saveRef.current(); });
+    return () => { clearInterval(timer); sub.remove(); saveRef.current(); };
+  }, []);
 
-  // Final save on leave
-  useEffect(() => () => { saveHistory(); }, [saveHistory]);
+  useEffect(() => {
+    ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.LANDSCAPE).catch(() => {});
+    return () => { ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => {}); };
+  }, []);
 
-  // Lock orientation to landscape on mount, restore on unmount
-  useFocusEffect(
-    useCallback(() => {
-      let cancelled = false;
-      ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.LANDSCAPE)
-        .then(() => { if (!cancelled) setOrientationReady(true); });
+  const close = useCallback(() => {
+    if (router.canGoBack()) router.back();
+    else router.replace('/downloads' as any);
+  }, [router]);
 
-      return () => {
-        cancelled = true;
-        setOrientationReady(false);
-        setTimeout(() => {
-          ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => {});
-        }, isIOS ? 350 : 0);
-      };
-    }, [])
-  );
-
-  const rawUri = typeof filePath === 'string'
-    ? (filePath.startsWith('file://') ? filePath : `file://${filePath}`)
-    : '';
-  // Percent-encode once. VLC resolves file:// URIs with spaces/hash safety.
-  const sourceUri = encodeURI(rawUri).replace(/%2520/g, '%20');
+  const title = item?.title ?? fileTitle ?? '';
 
   return (
-    <View style={[styles.container, { backgroundColor: '#000' }]}>
-      <StatusBar style="light" hidden={orientationReady} />
-
-      {/* Absolute Back Button */}
-      {orientationReady && (
-        <TouchableOpacity
-          style={styles.backButton}
-          onPress={() => router.back()}
-          hitSlop={{top:20, bottom:20, left:20, right:20}}
-        >
-          <View style={styles.backBtnInner}>
-            <Ionicons name="close" size={28} color="#FFF" />
-          </View>
-        </TouchableOpacity>
-      )}
-
-      {!orientationReady ? (
-        <View style={styles.loadingContainer}>
-          <Text style={{ color: '#FFF', fontFamily: theme.typography.fontFamily.body }}>Preparing player...</Text>
+    <View style={styles.container}>
+      <StatusBar style="light" hidden />
+      {problem ? (
+        <View style={styles.center}>
+          <Text style={[styles.problem, { fontFamily: theme.typography.fontFamily.body }]}>{problem}</Text>
         </View>
-      ) : sourceUri ? (
+      ) : !source ? (
+        <View style={styles.center}><ActivityIndicator size="large" color={theme.colors.accent} /></View>
+      ) : useVlc ? (
         <VLCPlayer
-          ref={vlcRef}
           style={StyleSheet.absoluteFill}
           resizeMode="contain"
-          source={{ uri: sourceUri }}
-          seek={seekFraction}
-          onProgress={handleProgress}
-          // @ts-ignore
-          options={['--avcodec-hw=any', '--avcodec-fast']}
+          source={{ uri: source.uri }}
+          onProgress={(e: any) => { progressRef.current = { t: (e?.currentTime ?? 0) / 1000, d: (e?.duration ?? 0) / 1000 }; }}
         />
-      ) : null}
+      ) : (
+        <CustomPhonePlayer
+          key={source.uri}
+          offline
+          streamUrls={[source.uri]}
+          title={title}
+          posterPath={item?.poster_path}
+          initialTime={source.resumeAt}
+          subtitles={source.subtitles}
+          selectedLanguage={item?.language}
+          settingsKey={item ? titleSettingsKey(item.media_type, item.tmdbId) : undefined}
+          mediaType={item?.media_type}
+          season={item?.season}
+          episode={item?.episode}
+          accentColor={theme.colors.accent}
+          initialFullscreen
+          onFullscreenChange={(fs) => { if (!fs) close(); }}
+          onClose={close}
+          hasNextEpisode={!!next}
+          onNextEpisode={() => { if (next) { save(); setKey(next.key); } }}
+          onTimeUpdate={(t, d) => { progressRef.current = { t, d: d > 0 ? d : progressRef.current.d }; }}
+          onPause={save}
+          onSeek={(t) => { progressRef.current.t = t; }}
+          // iPhones before iOS 17.1 cannot play HLS files inside a web page.
+          onAllMirrorsFailed={() => setUseVlc(true)}
+        />
+      )}
+      {(problem || !source || useVlc) && (
+        <TouchableOpacity style={styles.close} onPress={close} hitSlop={20} accessibilityLabel="Close player">
+          <Ionicons name="chevron-back" size={26} color="#FFF" />
+        </TouchableOpacity>
+      )}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#000',
+  container: { flex: 1, backgroundColor: '#000' },
+  center: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 48 },
+  problem: { color: '#FFF', fontSize: 16, lineHeight: 23, textAlign: 'center' },
+  close: {
+    position: 'absolute', top: 16, left: 20, width: 44, height: 44, borderRadius: 22,
+    alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.5)',
   },
-  loadingContainer: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  backButton: {
-    position: 'absolute',
-    top: 20,
-    left: 20,
-    zIndex: 100,
-  },
-  backBtnInner: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: 'rgba(0,0,0,0.5)',
-    justifyContent: 'center',
-    alignItems: 'center',
-  }
 });

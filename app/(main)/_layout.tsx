@@ -9,13 +9,25 @@ export default function MainTabLayout() {
 
   if (Platform.OS === 'ios') {
     const isDark = theme.id !== 'light';
+    // iOS 26 and up draw the tab bar as Liquid Glass. Forcing a translucent fill and a blur
+    // effect on top of that fought the system material and left the bar looking like the wrong
+    // mode; there the bar is left alone and only its tints are ours. Older iOS has no glass, so
+    // it still gets an explicit material.
+    const liquidGlass = parseInt(String(Platform.Version), 10) >= 26;
     return (
       <NativeTabs
+        // Remount when the mode flips: the native bar keeps the appearance it was built with.
+        key={isDark ? 'dark' : 'light'}
         // Top-level props for the bar itself (stable across navigation)
-        backgroundColor={isDark ? 'rgba(15, 15, 15, 0.4)' : 'rgba(255, 255, 255, 0.4)'}
-        blurEffect={isDark ? 'systemMaterialDark' : 'systemMaterialLight'}
+        backgroundColor={liquidGlass ? undefined : (isDark ? 'rgba(15, 15, 15, 0.4)' : 'rgba(255, 255, 255, 0.4)')}
+        blurEffect={liquidGlass ? undefined : (isDark ? 'systemMaterialDark' : 'systemMaterialLight')}
         minimizeBehavior="onScrollDown"
         tintColor={theme.colors.primary}
+        iconColor={{ default: theme.colors.textMuted, selected: theme.colors.primary }}
+        labelStyle={{
+          default: { color: theme.colors.textMuted },
+          selected: { color: theme.colors.primary },
+        }}
       >
         <NativeTabs.Trigger
           name="index"

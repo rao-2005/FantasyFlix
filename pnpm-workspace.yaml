@@ -1,0 +1,2 @@
+patchedDependencies:
+  react-native-vlc-media-player@1.0.98: patches/react-native-vlc-media-player@1.0.98.patch

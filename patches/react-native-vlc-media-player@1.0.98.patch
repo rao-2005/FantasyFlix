@@ -1,0 +1,17 @@
+diff --git a/VLCPlayer.js b/VLCPlayer.js
+index 9b914420143b8f9b76d5d76e8aab5cc99cfcd5e3..c2f32fdaeac622243479c45aab6636e16552f4ba 100755
+--- a/VLCPlayer.js
++++ b/VLCPlayer.js
+@@ -188,6 +188,12 @@ export default class VLCPlayer extends Component {
+     if (uri && uri.match(/^\//)) {
+       isNetwork = false;
+     }
++    // Android hands a non-network source to `new Media(libvlc, String path)`, which treats a
++    // file:// URI as a relative path ("//file:///data/...", No such file). Send file URIs down the
++    // Uri branch instead; iOS always uses URLWithString, so this changes nothing there.
++    if (uri && uri.match(/^file:/)) {
++      isNetwork = true;
++    }
+     source.isNetwork = isNetwork;
+     source.autoplay = this.props.autoplay;
+     source.initOptions = source.initOptions || [];

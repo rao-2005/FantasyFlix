@@ -151,7 +151,7 @@ export const DEFAULT_PROVIDERS: ProviderConfig[] = [
 export function buildEmbedUrl(
   template: string,
   ctx: {
-    tmdbId: number;
+    tmdbId: number | string;
     imdbId?: string;
     malId?: number | null;
     anilistId?: number | null;
@@ -159,11 +159,19 @@ export function buildEmbedUrl(
     episode?: number;
   }
 ): string {
+  // A title TMDB does not carry arrives with no usable TMDB id (0, or the "tt…" id itself in the
+  // tmdbId slot). Servers are addressed by TMDB id, so the IMDb id is the only thing left to ask
+  // with: some of them do answer it. Without this the request went out as `/movie/0`.
+  const effectiveId =
+    ctx.tmdbId && !isNaN(Number(ctx.tmdbId)) && Number(ctx.tmdbId) > 0
+      ? String(ctx.tmdbId)
+      : ctx.imdbId || String(ctx.tmdbId || '');
+
   let url = template
-    .replace('{tmdbId}',    String(ctx.tmdbId))
-    .replace('{imdbId}',    ctx.imdbId ?? String(ctx.tmdbId))
-    .replace('{malId}',     ctx.malId     != null ? String(ctx.malId)     : String(ctx.tmdbId))
-    .replace('{anilistId}', ctx.anilistId != null ? String(ctx.anilistId) : String(ctx.tmdbId))
+    .replace('{tmdbId}',    effectiveId)
+    .replace('{imdbId}',    ctx.imdbId ?? effectiveId)
+    .replace('{malId}',     ctx.malId     != null ? String(ctx.malId)     : effectiveId)
+    .replace('{anilistId}', ctx.anilistId != null ? String(ctx.anilistId) : effectiveId)
     .replace('{season}',    String(ctx.season  ?? 1))
     .replace('{episode}',   String(ctx.episode ?? 1));
 

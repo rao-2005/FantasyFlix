@@ -35,6 +35,11 @@ import Animated, {
 } from 'react-native-reanimated';
 import { SubtitleCue, SubtitleTrack, parseSubtitles, fetchSubtitleContent, resolvePlayerBaseUrl } from '../../api/streamExtraction';
 import { HLS_JS_SOURCE } from '../../constants/hlsScript';
+import { canonAudioLang } from '../../utils/hlsDownload';
+import {
+  describeSubtitle, findSubtitle, getTitleSettings, levelForHeight, useTitleSettingsStore, type TitleSettings,
+} from '../../store/titleSettingsStore';
+import * as FileSystem from 'expo-file-system/legacy';
 import { PlayerPanel, PanelIcon, type PanelKind } from './PlayerPanels';
 import { PlayerGestureLayer } from './PlayerGestures';
 import type { Segment, Segments } from '../../api/segmentsApi';
@@ -64,12 +69,19 @@ export const DEFAULT_PLAYER_HEIGHT = Math.round(SCREEN_WIDTH * (9 / 16));
 
 const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
+/** One shared empty list: a new one per render would restart the subtitle effects each time. */
+const NO_SUBTITLES: SubtitleTrack[] = [];
+
 export interface AvailableLanguageItem {
   label: string;
   type: 'stream' | 'hls';
   url?: string;
   trackId?: number;
 }
+
+/** Scrub-preview frame size: 16:9, and the same 192x108 the page renders. */
+const PREVIEW_W = 128;
+const PREVIEW_H = 72;
 
 export interface CustomPhonePlayerProps {
   streamUrls: string[];
@@ -114,7 +126,29 @@ export interface CustomPhonePlayerProps {
    * Empty or absent simply means no skip button, which is the common case.
    */
   segments?: Segments;
-  /** Servers for the Source panel, so the server can be changed from fullscreen too. */
+  /** Streams are files on this phone (a download) rather than web addresses. */
+  offline?: boolean;
+  /** Where this title's player settings are remembered (see titleSettingsStore). */
+  settingsKey?: string;
+  /** Shows a close button in the top bar; for screens that are nothing but the player. */
+  onClose?: () => void;
+}
+
+/**
+ * A page loaded from a string may not read local files, so for downloads the same page is saved
+ * next to them and opened from there. Written once per run: the folder's path can change between
+ * app updates on iOS, and the page itself changes with the app.
+ */
+const OFFLINE_DIR = `${FileSystem.documentDirectory}Downloads/`;
+let offlinePage: Promise<string> | null = null;
+function prepareOfflinePage(): Promise<string> {
+  offlinePage ??= (async () => {
+    const uri = `${OFFLINE_DIR}.player.html`;
+    await FileSystem.makeDirectoryAsync(OFFLINE_DIR, { intermediates: true }).catch(() => {});
+    await FileSystem.writeAsStringAsync(uri, PLAYER_HTML);
+    return uri;
+  })().catch((e) => { offlinePage = null; throw e; });
+  return offlinePage;
 }
 
 const PLAYER_HTML = `
@@ -128,6 +162,25 @@ const PLAYER_HTML = `
     #video { width: 100%; height: 100%; object-fit: contain; background: #000; display: block; }
   </style>
   <script>
+    // Reading a local file reports status 0 even when it worked; hls.js only accepts 2xx.
+    (function() {
+      var proto = XMLHttpRequest.prototype;
+      var open = proto.open;
+      var status = Object.getOwnPropertyDescriptor(proto, 'status');
+      proto.open = function(method, u) {
+        this.__local = String(u).indexOf('file:') === 0;
+        return open.apply(this, arguments);
+      };
+      Object.defineProperty(proto, 'status', {
+        configurable: true,
+        get: function() {
+          var s = status.get.call(this);
+          if (s !== 0 || !this.__local || this.readyState !== 4) return s;
+          var r = this.response;
+          return r && (r.byteLength || r.length) ? 200 : 404;
+        }
+      });
+    })();
     ${HLS_JS_SOURCE}
     if (typeof Hls !== 'undefined') {
       window.Hls = Hls;
@@ -146,6 +199,11 @@ const PLAYER_HTML = `
 </head>
 <body>
   <video id="video" playsinline webkit-playsinline disableRemotePlayback x-webkit-airplay="allow" preload="auto"></video>
+  <!-- Scrub preview: a second, muted, lowest-quality copy of the same stream, kept off-screen. It
+       seeks to the scrubbed moment and one frame is painted into the canvas, which is handed to the
+       app as a small JPEG. Never visible itself. -->
+  <video id="pv" playsinline webkit-playsinline muted preload="auto" style="position:absolute;width:1px;height:1px;opacity:0;pointer-events:none;left:-9999px;top:-9999px"></video>
+  <canvas id="pvc" width="192" height="108" style="position:absolute;left:-9999px;top:-9999px;pointer-events:none"></canvas>
   <script>
     (function() {
       var video = document.getElementById('video');
@@ -394,6 +452,22 @@ const PLAYER_HTML = `
         setVolume: function(v) {
           try { video.volume = Math.max(0, Math.min(1, v)); } catch (e) {}
         },
+        /**
+         * Scrub preview, in three calls: previewOpen() warms a hidden decoder, previewAt(t) asks
+         * for one frame, previewClose() frees it.
+         *
+         * Warming matters: building the decoder costs a manifest fetch, a fragment fetch and a
+         * decode, so doing it on the first scrub made the first thumbnail arrive seconds late,
+         * which is the whole complaint. previewOpen() is called as soon as the controls appear,
+         * long before a finger lands on the timeline.
+         *
+         * Frames leave as data URLs. Where the stream plays through hls.js the pixels come from
+         * MSE and the canvas is readable; a natively-played stream (iOS falls back to that) taints
+         * the canvas, toDataURL throws, and the app is told once to show the time alone.
+         */
+        previewOpen: function() { preview.open(); },
+        previewAt: function(t) { preview.at(t); },
+        previewClose: function() { preview.close(); },
         setAudioTrack: function(trackId) {
           if (hls && hls.audioTracks && hls.audioTracks.length > 0) {
             if (trackId < 0 || trackId >= hls.audioTracks.length) return;   // never select "no audio"
@@ -405,6 +479,111 @@ const PLAYER_HTML = `
           }
         }
       };
+
+      // ─── Scrub preview ────────────────────────────────────────────────────
+      var preview = (function() {
+        var pv = document.getElementById('pv');
+        var cv = document.getElementById('pvc');
+        var ctx = cv.getContext('2d');
+        var phls = null;
+        var ready = false;
+        var dead = false;          // canvas not readable, or the copy would not load
+        var wanted = -1;           // the moment asked for most recently
+        var inflight = -1;         // the moment being decoded now
+        var openedFor = '';
+
+        function fail(why) {
+          if (dead) return;
+          dead = true;
+          close();
+          post({ type: 'PREVIEW_UNAVAILABLE', reason: String(why || '') });
+        }
+
+        function grab() {
+          try {
+            ctx.drawImage(pv, 0, 0, cv.width, cv.height);
+            // 0.5 keeps one frame near 6 KB, which crosses the bridge without a stutter.
+            var uri = cv.toDataURL('image/jpeg', 0.5);
+            post({ type: 'PREVIEW_FRAME', time: inflight, uri: uri });
+          } catch (e) {
+            fail(e && e.message);                 // tainted canvas (native HLS playback)
+            return;
+          }
+          var done = inflight;
+          inflight = -1;
+          if (wanted >= 0 && wanted !== done) seek(wanted);
+        }
+
+        function seek(t) {
+          if (dead || !ready) return;
+          inflight = t;
+          try { pv.currentTime = Math.max(0, t); } catch (e) { fail(e && e.message); }
+        }
+
+        function open() {
+          if (dead || phls || !activeUrl) return;
+          if (openedFor === activeUrl && ready) return;
+          openedFor = activeUrl;
+          pv.addEventListener('seeked', grab);
+          pv.addEventListener('error', function() { fail('preview video error'); });
+          var isHls = activeUrl.indexOf('.m3u8') !== -1 || activeUrl.indexOf('/playlist/') !== -1;
+          if (isHls && window.Hls && Hls.isSupported()) {
+            phls = new Hls({
+              enableWorker: false,
+              lowLatencyMode: false,
+              startLevel: 0,              // smallest rendition: the frame is 192px wide
+              maxBufferLength: 4,
+              maxMaxBufferLength: 8,
+              backBufferLength: 0,
+              fragLoadingMaxRetry: 1,
+              manifestLoadingMaxRetry: 1,
+              levelLoadingMaxRetry: 1,
+              xhrSetup: function(xhr) { xhr.withCredentials = false; }
+            });
+            phls.on(Hls.Events.MANIFEST_PARSED, function() {
+              if (!phls) return;
+              phls.currentLevel = 0;
+              ready = true;
+              post({ type: 'PREVIEW_READY' });
+              if (wanted >= 0) seek(wanted);
+            });
+            phls.on(Hls.Events.ERROR, function(_e, data) { if (data && data.fatal) fail('hls ' + data.details); });
+            phls.loadSource(activeUrl);
+            phls.attachMedia(pv);
+          } else {
+            pv.addEventListener('loadedmetadata', function() {
+              ready = true;
+              post({ type: 'PREVIEW_READY' });
+              if (wanted >= 0) seek(wanted);
+            }, { once: true });
+            pv.src = activeUrl;
+            pv.load();
+          }
+        }
+
+        function at(t) {
+          if (dead) return;
+          if (typeof t !== 'number' || isNaN(t)) return;
+          wanted = t;
+          if (!phls && !pv.src) open();
+          if (inflight < 0) seek(t);        // idle: go straight there, no waiting
+        }
+
+        function close() {
+          wanted = -1;
+          inflight = -1;
+          ready = false;
+          openedFor = '';
+          if (phls) { try { phls.destroy(); } catch (e) {} phls = null; }
+          try {
+            pv.removeEventListener('seeked', grab);
+            pv.removeAttribute('src');
+            pv.load();
+          } catch (e) {}
+        }
+
+        return { open: open, at: at, close: close };
+      })();
 
       function notifyReady() {
         if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
@@ -426,7 +605,7 @@ export function CustomPhonePlayer({
   cleanTitle,
   posterPath,
   initialTime = 0,
-  subtitles = [],
+  subtitles = NO_SUBTITLES,
   mediaType = 'movie',
   season = 1,
   episode = 1,
@@ -455,7 +634,33 @@ export function CustomPhonePlayer({
   selectedLanguage,
   onLanguageChange,
   segments,
+  offline = false,
+  settingsKey,
+  onClose,
 }: CustomPhonePlayerProps) {
+  // What the viewer chose for this title before. Read once: from here on this player is the one
+  // changing it. A watch-party guest follows the host, so nothing is restored or stored there.
+  const savedRef = useRef<TitleSettings | null>(null);
+  if (!savedRef.current) savedRef.current = isWPActive && !isWPHost ? {} : { ...getTitleSettings(settingsKey) };
+  const saved = savedRef.current;
+  const remember = useCallback((patch: TitleSettings) => {
+    Object.assign(savedRef.current!, patch);
+    if (settingsKey && !(isWPActive && !isWPHost)) useTitleSettingsStore.getState().remember(settingsKey, patch);
+  }, [settingsKey, isWPActive, isWPHost]);
+
+  const [offlinePageUri, setOfflinePageUri] = useState<string | null>(null);
+  useEffect(() => {
+    if (!offline) return;
+    let live = true;
+    prepareOfflinePage()
+      .then((uri) => { if (live) setOfflinePageUri(uri); })
+      .catch((e) => {
+        console.warn('[CustomPhonePlayer] Could not prepare the offline page:', e?.message ?? e);
+        if (live) onAllMirrorsFailed?.();
+      });
+    return () => { live = false; };
+  }, [offline]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const insets = useSafeAreaInsets();
   const webViewRef = useRef<WebView>(null);
   const isWebViewReadyRef = useRef(false);
@@ -496,7 +701,15 @@ export function CustomPhonePlayer({
     return list;
   }, [languages, hlsAudioTracks]);
 
+  const findLanguage = (list: string[]) => {
+    const want = canonAudioLang(saved.language);
+    return want
+      ? list.find(l => l.toLowerCase() === saved.language!.toLowerCase()) ?? list.find(l => canonAudioLang(l) === want)
+      : undefined;
+  };
   const [currentLanguage, setCurrentLanguage] = useState<string>(() => {
+    const remembered = findLanguage((languages ?? []).map(l => l.language));
+    if (remembered) return remembered;
     if (selectedLanguage) return selectedLanguage;
     if (languages && languages.length > 0) {
       return (languages.find(l => l.language?.toLowerCase() === 'english')?.language) || languages[0].language;
@@ -505,7 +718,10 @@ export function CustomPhonePlayer({
   });
 
   useEffect(() => {
-    if (selectedLanguage) {
+    const remembered = findLanguage(availableLanguages.map(l => l.label));
+    if (remembered) {
+      setCurrentLanguage(remembered);
+    } else if (selectedLanguage) {
       setCurrentLanguage(selectedLanguage);
     } else if (availableLanguages.length > 0) {
       setCurrentLanguage((curr: string) => {
@@ -531,7 +747,10 @@ export function CustomPhonePlayer({
   }, [currentLanguage, hlsAudioTracks]);
 
   // Playback & mirror state
-  const [currentMirrorIndex, setCurrentMirrorIndex] = useState(0);
+  const [currentMirrorIndex, setCurrentMirrorIndex] = useState(() => {
+    const m = saved.mirror;
+    return m && !offline && m.providerId === providerId && m.index < streamUrls.length ? m.index : 0;
+  });
 
   const activeLangStream = React.useMemo(() => {
     if (languages && languages.length > 0) {
@@ -674,7 +893,7 @@ export function CustomPhonePlayer({
   // Settings: Quality, Speed, Subtitles
   const [qualities, setQualities] = useState<Array<{ height: number; level: number }>>([]);
   const [selectedQuality, setSelectedQuality] = useState<number | 'auto'>('auto');
-  const [selectedSpeed, setSelectedSpeed] = useState<number>(1);
+  const [selectedSpeed, setSelectedSpeed] = useState<number>(saved.speed ?? 1);
   const [selectedSubtitleIndex, setSelectedSubtitleIndex] = useState<number>(-1);
   const [subCues, setSubCues] = useState<SubtitleCue[]>([]);
   const [activeSubtitleText, setActiveSubtitleText] = useState<string | null>(null);
@@ -704,6 +923,7 @@ export function CustomPhonePlayer({
     }
 
     setCurrentLanguage(label);
+    remember({ language: label });
 
     // 1. Check if it is an internal HLS audio track
     const hlsTrack = hlsAudioTracks.find(
@@ -741,7 +961,7 @@ export function CustomPhonePlayer({
       onLanguageChange?.(label);
     }
     setPanel(null);
-  }, [currentLanguage, hlsAudioTracks, languages, onLanguageChange]);
+  }, [currentLanguage, hlsAudioTracks, languages, onLanguageChange, remember]);
 
   // Stalling detection timer
   const mirrorStallTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -875,7 +1095,7 @@ export function CustomPhonePlayer({
     const referer = playerBaseUrl || 'https://nextgencloudfabric.com';
     webViewRef.current?.injectJavaScript(`
       window.__playerReferer = '${referer}/';
-      window.__player?.load('${activeStreamUrl}', ${startT}, ${autoPlay});
+      window.__player?.load(${JSON.stringify(activeStreamUrl)}, ${startT}, ${autoPlay});
       true;
     `);
   }, [activeStreamUrl, initialTime, autoPlay, failoverToNextMirror]);
@@ -898,15 +1118,11 @@ export function CustomPhonePlayer({
     };
   }, []);
 
-  // Subtitle auto-select first English track
+  // Subtitles: what was chosen for this title before (including Off), else English. Runs per
+  // track list, not per selection, so turning subtitles off stays off.
   useEffect(() => {
-    if (subtitles && subtitles.length > 0 && selectedSubtitleIndex === -1) {
-      const engIdx = subtitles.findIndex(s => s.label?.toLowerCase().includes('english'));
-      if (engIdx >= 0) {
-        setSelectedSubtitleIndex(engIdx);
-      }
-    }
-  }, [subtitles, selectedSubtitleIndex]);
+    setSelectedSubtitleIndex(findSubtitle(subtitles, savedRef.current!.subtitle, canonAudioLang));
+  }, [subtitles]);
 
   // Load selected subtitle cues
   useEffect(() => {
@@ -992,7 +1208,42 @@ export function CustomPhonePlayer({
               (v: any, i: number, a: any[]) => a.findIndex((t: any) => t.height === v.height) === i
             );
             setQualities(unique);
+            // Levels are numbered per stream, so the remembered height is looked up in this one.
+            // Nothing is stored here: a stream without that height must not change the choice.
+            const want = savedRef.current!.quality;
+            const level = typeof want === 'number' ? levelForHeight(unique, want) : null;
+            setSelectedQuality(level ?? 'auto');
+            if (level !== null) webViewRef.current?.injectJavaScript(`window.__player?.setLevel(${level}); true;`);
           }
+          // Loading a stream puts the rate back to 1.
+          if (selectedSpeed !== 1) webViewRef.current?.injectJavaScript(`window.__player?.setRate(${selectedSpeed}); true;`);
+          break;
+        case 'PREVIEW_FRAME': {
+          previewInflightRef.current = false;
+          if (typeof data.time === 'number' && typeof data.uri === 'string') {
+            const cache = previewCacheRef.current;
+            cache.set(data.time, data.uri);
+            if (cache.size > PREVIEW_CACHE_MAX) {
+              const oldest = cache.keys().next().value;
+              if (oldest !== undefined) cache.delete(oldest);
+            }
+            // Only paint it if the finger is still on (or near) the moment it was asked for.
+            if (isScrubbingRef.current && Math.abs(bucketOf(scrubValueRef.current) - data.time) < 1) {
+              setPreviewUri(data.uri);
+            }
+          }
+          break;
+        }
+        case 'PREVIEW_READY':
+          previewOpenedRef.current = true;
+          // Decoder warm: whatever moment is under the finger right now can be fetched at once.
+          if (isScrubbingRef.current) requestPreviewRef.current(scrubValueRef.current);
+          break;
+        case 'PREVIEW_UNAVAILABLE':
+          // Natively-played stream: the frame cannot be read out, so the box shows the time only.
+          console.info('[CustomPhonePlayer] Scrub previews unavailable:', data.reason);
+          setPreviewOff(true);
+          setPreviewUri(null);
           break;
         case 'AUDIO_TRACKS_UPDATED':
           if (Array.isArray(data.audioTracks) && data.audioTracks.length > 0) {
@@ -1095,6 +1346,102 @@ export function CustomPhonePlayer({
   };
   const holdProps = { onLongPress: startHold, onPressOut: endHold, delayLongPress: 350 };
 
+  // ─── Scrub preview ─────────────────────────────────────────────────────────
+  // A small frame from the moment under the finger. Frames are produced in the player page (a
+  // hidden, lowest-quality copy of the same stream) and arrive as JPEG data URLs.
+  //
+  // Instant is the whole point, so: the hidden decoder is warmed as soon as the controls show,
+  // moments are bucketed and cached, and while a new bucket loads the nearest cached frame stays
+  // on screen instead of a blank box.
+  const PREVIEW_BUCKET_S = 10;
+  const PREVIEW_CACHE_MAX = 40;
+  const previewCacheRef = useRef<Map<number, string>>(new Map());
+  const previewInflightRef = useRef(false);
+  const [previewUri, setPreviewUri] = useState<string | null>(null);
+  const [previewOff, setPreviewOff] = useState(false);     // the page said it cannot make frames
+  const previewOpenedRef = useRef(false);
+  const previewCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const bucketOf = (t: number) => Math.max(0, Math.round(t / PREVIEW_BUCKET_S) * PREVIEW_BUCKET_S);
+
+  /** Nearest cached frame within a couple of buckets, so the box is never empty while loading. */
+  const nearestCachedPreview = (bucket: number): string | null => {
+    const cache = previewCacheRef.current;
+    const exact = cache.get(bucket);
+    if (exact) return exact;
+    for (let step = 1; step <= 2; step++) {
+      const before = cache.get(bucket - step * PREVIEW_BUCKET_S);
+      if (before) return before;
+      const after = cache.get(bucket + step * PREVIEW_BUCKET_S);
+      if (after) return after;
+    }
+    return null;
+  };
+
+  // The warm-up can land before the page has defined its player bridge (the injected call is then
+  // a no-op), so "opened" only counts once the page answers PREVIEW_READY; until then another
+  // attempt is allowed every second.
+  const previewOpenAtRef = useRef(0);
+  const openPreview = useCallback(() => {
+    if (previewOff || previewOpenedRef.current) return;
+    const now = Date.now();
+    if (now - previewOpenAtRef.current < 1000) return;
+    previewOpenAtRef.current = now;
+    webViewRef.current?.injectJavaScript(`window.__player?.previewOpen(); true;`);
+  }, [previewOff]);
+
+  const requestPreview = useCallback((time: number) => {
+    if (previewOff) return;
+    const bucket = bucketOf(time);
+    const cached = nearestCachedPreview(bucket);
+    if (cached) setPreviewUri(cached);
+    if (previewCacheRef.current.has(bucket)) return;      // exact frame already shown
+    openPreview();
+    previewInflightRef.current = true;
+    webViewRef.current?.injectJavaScript(`window.__player?.previewAt(${bucket}); true;`);
+  }, [openPreview, previewOff]);
+
+  // Warm the decoder while the controls are up: by the time a finger reaches the timeline the
+  // first frame is a seek away rather than a whole manifest-and-fragment round trip.
+  useEffect(() => {
+    if (!showControls || previewOff || !activeStreamUrl) return;
+    const t = setTimeout(openPreview, 250);
+    const retry = setInterval(() => {
+      if (previewOpenedRef.current) clearInterval(retry);
+      else openPreview();
+    }, 1200);
+    return () => { clearTimeout(t); clearInterval(retry); };
+  }, [showControls, previewOff, openPreview, activeStreamUrl]);
+
+  // A new stream invalidates every frame.
+  useEffect(() => {
+    previewCacheRef.current.clear();
+    previewInflightRef.current = false;
+    previewOpenedRef.current = false;
+    setPreviewUri(null);
+    setPreviewOff(false);
+  }, [activeStreamUrl]);
+
+  useEffect(() => () => {
+    if (previewCloseTimerRef.current) clearTimeout(previewCloseTimerRef.current);
+  }, []);
+
+  // The PanResponder is built once, so it reaches these through refs.
+  const requestPreviewRef = useRef(requestPreview);
+  requestPreviewRef.current = requestPreview;
+  const closePreviewSoonRef = useRef<() => void>(() => {});
+  closePreviewSoonRef.current = () => {
+    if (previewCloseTimerRef.current) clearTimeout(previewCloseTimerRef.current);
+    // Held briefly: scrubbing twice in a row is common, and rebuilding the decoder is the slow
+    // part. The cached frames outlive it either way.
+    previewCloseTimerRef.current = setTimeout(() => {
+      previewOpenedRef.current = false;
+      previewOpenAtRef.current = 0;
+      previewInflightRef.current = false;
+      webViewRef.current?.injectJavaScript(`window.__player?.previewClose(); true;`);
+    }, 8000);
+  };
+
   // Scrubber touch drag handler
   const [isScrubbing, setIsScrubbing] = useState(false);
   const [scrubValue, setScrubValue] = useState(0);
@@ -1124,6 +1471,10 @@ export function CustomPhonePlayer({
       onPanResponderGrant: (evt) => {
         isScrubbingRef.current = true;
         setIsScrubbing(true);
+        if (previewCloseTimerRef.current) {
+          clearTimeout(previewCloseTimerRef.current);
+          previewCloseTimerRef.current = null;
+        }
         clearControlsTimer();
         sliderContainerRef.current?.measureInWindow((x, _y, width) => {
           if (width > 0) {
@@ -1134,11 +1485,13 @@ export function CustomPhonePlayer({
         console.log('[CustomPhonePlayer] Scrubber grant, target:', target, 'dur:', durationRef.current);
         scrubValueRef.current = target;
         setScrubValue(target);
+        requestPreviewRef.current(target);
       },
       onPanResponderMove: (evt) => {
         const target = calculateScrubTimeRef.current(evt);
         scrubValueRef.current = target;
         setScrubValue(target);
+        requestPreviewRef.current(target);
       },
       onPanResponderRelease: () => {
         const finalTime = scrubValueRef.current;
@@ -1150,11 +1503,13 @@ export function CustomPhonePlayer({
         currentTimeRef.current = finalTime;
         onSeek?.(finalTime);
         resetControlsTimer();
+        closePreviewSoonRef.current();
       },
       onPanResponderTerminate: () => {
         isScrubbingRef.current = false;
         setIsScrubbing(false);
         resetControlsTimer();
+        closePreviewSoonRef.current();
       },
     })
   ).current;
@@ -1192,9 +1547,10 @@ export function CustomPhonePlayer({
         }}
       >
       <Animated.View style={[styles.videoEngine, zoomStyle]} pointerEvents="none">
-        <WebView
+        {(!offline || offlinePageUri) && <WebView
           ref={webViewRef}
-          source={{ html: PLAYER_HTML, baseUrl: playerBaseUrl }}
+          source={offline ? { uri: offlinePageUri! } : { html: PLAYER_HTML, baseUrl: playerBaseUrl }}
+          allowingReadAccessToURL={offline ? OFFLINE_DIR : undefined}
           style={StyleSheet.absoluteFillObject}
           allowsInlineMediaPlayback={true}
           mediaPlaybackRequiresUserAction={false}
@@ -1221,7 +1577,7 @@ export function CustomPhonePlayer({
               ? 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1'
               : 'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36'
           }
-        />
+        />}
       </Animated.View>
 
       {/* Double-tap Seek Zones (Transparent Overlays) */}
@@ -1372,6 +1728,11 @@ export function CustomPhonePlayer({
               },
             ]}
           >
+            {onClose && (
+              <TouchableOpacity style={styles.iconBtn} activeOpacity={0.6} accessibilityLabel="Close player" onPress={onClose}>
+                <Ionicons name="chevron-back" size={26} color={PJ.text} />
+              </TouchableOpacity>
+            )}
             <View style={styles.titleArea}>
               <Text style={[styles.titleText, isFullscreen && styles.titleTextFs]} numberOfLines={1}>
                 {cleanTitle || title}
@@ -1481,6 +1842,45 @@ export function CustomPhonePlayer({
               },
             ]}
           >
+            {/* Scrub preview: the frame at the moment under the finger, pinned above the thumb.
+                Shown only while scrubbing; falls back to the time alone when the player page
+                cannot read frames out of the stream. */}
+            {isScrubbing && duration > 0 && (
+              <View pointerEvents="none" style={styles.previewLayer}>
+                <View
+                  style={[
+                    styles.previewBubble,
+                    {
+                      left: Math.max(
+                        0,
+                        Math.min(
+                          (trackLayoutRef.current.width || 1) - PREVIEW_W,
+                          ((scrubValue / duration) * (trackLayoutRef.current.width || 1)) - PREVIEW_W / 2,
+                        ),
+                      ),
+                    },
+                  ]}
+                >
+                  {!previewOff && (
+                    <View style={styles.previewFrame}>
+                      {previewUri ? (
+                        <Image
+                          source={{ uri: previewUri }}
+                          style={styles.previewImage}
+                          contentFit="cover"
+                          cachePolicy="memory"
+                          transition={0}
+                        />
+                      ) : (
+                        <View style={styles.previewPlaceholder} />
+                      )}
+                    </View>
+                  )}
+                  <Text style={styles.previewTime}>{formatTime(scrubValue)}</Text>
+                </View>
+              </View>
+            )}
+
             {/* Scrubber Row */}
             <View style={styles.scrubberRow}>
               {/* Progress Slider Track */}
@@ -1575,6 +1975,8 @@ export function CustomPhonePlayer({
                 ) : null}
               </TouchableOpacity>
 
+              {/* A download has the one quality it was saved in. */}
+              {!offline && (
               <TouchableOpacity
                 style={[styles.barBtn, isFullscreen && styles.barBtnFs]}
                 activeOpacity={0.6}
@@ -1588,6 +1990,7 @@ export function CustomPhonePlayer({
                   </Text>
                 ) : null}
               </TouchableOpacity>
+              )}
 
 
               {/* Fullscreen Toggle */}
@@ -1615,6 +2018,7 @@ export function CustomPhonePlayer({
         panel={panel}
         onClose={closePanel}
         fullscreen={isFullscreen}
+        offline={offline}
         accentColor={accentColor}
         providerId={providerId}
         availableLanguages={availableLanguages}
@@ -1622,10 +2026,11 @@ export function CustomPhonePlayer({
         onSelectLanguage={(item) => { handleSelectLanguage(item); closePanel(); }}
         subtitles={subtitles}
         selectedSubtitleIndex={selectedSubtitleIndex}
-        onSelectSubtitle={(index) => { setSelectedSubtitleIndex(index); closePanel(); }}
+        onSelectSubtitle={(index) => { setSelectedSubtitleIndex(index); remember({ subtitle: describeSubtitle(subtitles, index) }); closePanel(); }}
         selectedSpeed={selectedSpeed}
         onSelectSpeed={(sp) => {
           setSelectedSpeed(sp);
+          remember({ speed: sp });
           webViewRef.current?.injectJavaScript(`window.__player?.setRate(${sp}); true;`);
           closePanel();
         }}
@@ -1633,6 +2038,7 @@ export function CustomPhonePlayer({
         currentMirrorIndex={currentMirrorIndex}
         onSelectMirror={(idx) => {
           setCurrentMirrorIndex(idx);
+          if (providerId) remember({ mirror: { providerId, index: idx } });
           onMirrorChange?.(idx);
           closePanel();
         }}
@@ -1640,6 +2046,8 @@ export function CustomPhonePlayer({
         selectedQuality={selectedQuality}
         onSelectQuality={(level) => {
           setSelectedQuality(level);
+          const height = qualities.find(q => q.level === level)?.height;
+          if (level === 'auto' || height) remember({ quality: level === 'auto' ? 'auto' : height });
           webViewRef.current?.injectJavaScript(`window.__player?.setLevel(${level === 'auto' ? -1 : level}); true;`);
           closePanel();
         }}
@@ -1911,6 +2319,38 @@ const styles = StyleSheet.create({
   },
   timeTextMuted: { color: '#8D88A3' },
   // Hairline track with a 44pt hit area around it.
+  previewLayer: {
+    position: 'absolute',
+    left: 16,
+    right: 16,
+    bottom: 86,
+    height: PREVIEW_H + 24,
+  },
+  previewBubble: {
+    position: 'absolute',
+    bottom: 0,
+    width: PREVIEW_W,
+    alignItems: 'center',
+  },
+  previewFrame: {
+    width: PREVIEW_W,
+    height: PREVIEW_H,
+    borderRadius: 8,
+    overflow: 'hidden',
+    backgroundColor: 'rgba(0,0,0,0.85)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'rgba(255,255,255,0.25)',
+  },
+  previewImage: { width: '100%', height: '100%' },
+  previewPlaceholder: { width: '100%', height: '100%', backgroundColor: 'rgba(255,255,255,0.08)' },
+  previewTime: {
+    marginTop: 4,
+    color: '#fff',
+    fontSize: 12,
+    fontVariant: ['tabular-nums'],
+    textShadowColor: 'rgba(0,0,0,0.9)',
+    textShadowRadius: 3,
+  },
   sliderContainer: {
     flex: 1,
     height: 44,

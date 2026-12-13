@@ -8,9 +8,10 @@ import { checkTmdbHealth } from '../api/tmdb';
  *  - A probe runs once when a data load fails (home rows / details fetch),
  *    or when the user presses "Try Again".
  *  - App restart = fresh failed load = fresh probe.
- * There is no timer anywhere — the API is re-checked only on user action.
+ * TMDB itself is never polled. A phone with no connection is a separate state ('offline'); the
+ * gate waits for the connection to return and then re-checks by itself.
  */
-type TmdbStatus = 'unknown' | 'up' | 'down';
+type TmdbStatus = 'unknown' | 'up' | 'down' | 'offline';
 
 interface TmdbStatusState {
   status: TmdbStatus;
@@ -45,9 +46,10 @@ export const useTmdbStatusStore = create<TmdbStatusState>((set, get) => ({
     }
 
     set({ rechecking: true });
-    const healthy = await checkTmdbHealth();
+    const status = await checkTmdbHealth();
+    const healthy = status === 'up';
     set({
-      status: healthy ? 'up' : 'down',
+      status,
       rechecking: false,
       lastCheckedAt: Date.now(),
     });

@@ -28,6 +28,8 @@ import { TmdbOutageGate } from '../components/ui/TmdbOutageGate';
 import { useTmdbStatusStore } from '../store/tmdbStatusStore';
 import StreamSnifferRoot from '../components/StreamSnifferRoot';
 import { hydrateUsageBudget } from '../utils/usageBudget';
+import { sweepInterruptedLeftovers } from '../store/downloadService';
+import { startDownloadLiveActivityBridge } from '../store/downloadLiveActivity';
 
 // Keep the splash screen visible while we fetch resources
 SplashScreen.preventAutoHideAsync();
@@ -111,6 +113,16 @@ function InnerRootLayout() {
     // so we pin portrait here regardless of the device's auto-rotate setting.
     // The player switches to landscape on fullscreen and back to portrait on exit.
     ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    // Temporary folders and .part.mp4 files left by a download the app was killed in.
+    sweepInterruptedLeftovers().catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    // iOS only: shows a running download in the Dynamic Island.
+    return startDownloadLiveActivityBridge();
   }, []);
 
   useEffect(() => {

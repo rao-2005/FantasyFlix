@@ -1,57 +1,88 @@
 /**
- * Download Service
+ * Download Service: the phone port of `electron/ipc/downloadManager.ts` on the `desktop` branch.
  *
- * Uses the StreamSniffer to extract the real .mp4/.m3u8 stream URL from a
- * provider embed page, then downloads the file to the device using
- * expo-file-system.  Progress is reported back through the downloadStore.
+ * 1. The StreamSniffer (hidden WebView) finds candidate .m3u8/.mp4 URLs on the provider's embed
+ *    page. Extractions run one at a time, so starting a second download no longer kills the first.
+ * 2. Candidates are tried in order (HLS longest-first, then MP4), skipping decoys and trailers.
+ * 3. HLS goes through `utils/hlsDownload.ts`: segments in parallel, AES-128, byte ranges, retries,
+ *    429 Retry-After, a lost connection ridden out instead of failing, separate audio renditions
+ *    picked by the language last used for the title. MP4 is streamed natively to disk.
+ * 4. Every request carries the per-host header rules from `utils/streamHeaders.ts` (the same table
+ *    playback uses) plus the headers the sniffer captured, so a download speaks to the CDN the way
+ *    the player does. A fixed Referer is what made CDNs answer 403/429 before.
+ * 5. Files are built in a temporary folder (`.tmp_<key>/`, or `<name>.part.mp4`) and only moved
+ *    into place once complete, so a failed or cancelled run leaves nothing behind and never
+ *    destroys a good copy. Leftovers from a run the app was killed in are swept on launch.
  *
- * 403 fix: Providers use hotlink protection checking Referer/Origin headers.
- * We pass the embed page's origin as Referer + Origin, plus a browser UA, so
- * the CDN thinks the request originates from the embedded player page.
- *
- * Robustness: every sniffed stream is a CANDIDATE, not a single pick. We try
- * them in sniffer order (real HLS first), skipping decoy/demo URLs and any
- * MP4 whose size probe says it's a trailer. HLS master playlists are tried
- * per-variant (highest bandwidth first, falling back on segment 404s). Only
- * if every candidate fails do we surface an error to the user.
+ * Progress (percent, bytes, speed, "waiting for connection", "finishing") goes to downloadStore.
  */
 import * as FileSystem from 'expo-file-system/legacy';
 import { File } from 'expo-file-system';
 import { useStreamExtractorStore, SniffedStream } from './streamExtractorStore';
-import { useDownloadStore, buildDownloadKey } from './downloadStore';
+import { useDownloadStore, buildDownloadKey, DownloadItem } from './downloadStore';
 import { buildEmbedUrl } from '../constants/providers';
 import { useProviderStore } from './providerStore';
+import { useHistoryStore, historyMatches } from './historyStore';
+import { CHROME_UA, rulesForUrl } from '../utils/streamHeaders';
+import {
+  ExtractedStreamData,
+  SubtitleTrack,
+  extractFilmuStream,
+  extractVidLinkStream,
+  extractVidRockStream,
+  extractVidukiStream,
+  fetchSubtitlesForTitle,
+  getTmdbId,
+  getVidukiWasmExtractorScript,
+  resolvePlayerBaseUrl,
+  resolveSubtitleLanguage,
+  VIDUKI_BRIDGE_PAGE,
+} from '../api/streamExtraction';
+import { RACEABLE_SERVERS } from '../api/serverRace';
+import { isImdbId } from '../api/imdb';
+import { runPageScript, sniffEmbed } from '../components/movies/HiddenWebJobs';
+import { extractVidoraStream } from '../api/vidoraExtraction';
+import {
+  canonAudioLang,
+  downloadHls,
+  estimateHlsSeconds,
+  hostOf,
+  HlsIo,
+  HlsStreamInfo,
+  inspectHlsStream,
+  networkError,
+  toFileUri,
+} from '../utils/hlsDownload';
+import { getTitleSettings, titleSettingsKey } from './titleSettingsStore';
 
-const DOWNLOADS_DIR = `${FileSystem.documentDirectory}Downloads/`;
+export const DOWNLOADS_DIR = `${FileSystem.documentDirectory}Downloads/`;
 
 /** Direct MP4s smaller than this are decoy trailers/demos, not real movies. */
 const MIN_MP4_BYTES = 30 * 1024 * 1024;
-/** Absolute floor for a finished single-file download (MP4) — catches empties. */
+/** Absolute floor for a finished download — catches empties. */
 const MIN_FILE_BYTES = 2 * 1024 * 1024;
-/** Sanity floor for the number of segments in a downloaded HLS rendition. */
+/** Fewer segments than this is a placeholder, not the title. */
 const MIN_SEGMENT_COUNT = 3;
+/** Segments in flight at once. Matches the per-host connection limit of iOS (6). */
+const HLS_CONCURRENCY = 6;
+/** A transfer that has received nothing for this long is treated as a dead connection. */
+const INACTIVITY_MS = 30_000;
+/** Store updates (and so AsyncStorage writes) at most this often while bytes are flowing. */
+const PROGRESS_THROTTLE_MS = 500;
 
-/** Ensure the Downloads folder exists */
-async function ensureDownloadsDir() {
-  const info = await FileSystem.getInfoAsync(DOWNLOADS_DIR);
-  if (!info.exists) {
-    await FileSystem.makeDirectoryAsync(DOWNLOADS_DIR, { intermediates: true });
-  }
-}
+const log = (...a: any[]) => console.log('[DownloadService]', ...a);
+
+// ─── Small helpers ────────────────────────────────────────────────────────────
 
 /** Sanitise a filename for the filesystem */
 function sanitize(name: string): string {
-  return name.replace(/[^a-zA-Z0-9._\-() ]/g, '_').substring(0, 120);
+  return name.replace(/[^a-zA-Z0-9._\-() ]/g, '_').trim().substring(0, 100) || 'Download';
 }
 
-/** Extract the origin (scheme + host) from a URL, silently returns '' on error */
-function getOrigin(url: string): string {
-  try {
-    const u = new URL(url);
-    return `${u.protocol}//${u.host}`;
-  } catch {
-    return '';
-  }
+/** Scheme + host of a URL, without React Native's URL class (it mangles URLs; see hlsDownload). */
+function originOf(url: string): string {
+  const m = /^([a-z][a-z0-9+.-]*:\/\/[^/?#]+)/i.exec(url);
+  return m ? m[1] : '';
 }
 
 /** Reject provider placeholder / preview / ad files (mirrors the sniffer). */
@@ -59,370 +90,487 @@ function isDecoyUrl(url: string): boolean {
   return /demo[-_.]?video|placeholder|dummy|\/ads?\/|[-_](sample|preview|intro|trailer|teaser|promo|advert)[-_.]|blank\.mp4|sample\.mp4|test\.mp4|videoplayback\?quality=small|\/streaming\/preview/i.test(url);
 }
 
-/**
- * Build request headers that bypass hotlink / CORS protection.
- *
- * Most video CDNs validate:
- *   - Referer   → must be the embed page host (or at least the same origin)
- *   - Origin    → same
- *   - User-Agent → must look like a real browser
- *
- * We merge the sniffer-captured headers (which already include the correct
- * tokens from the in-page fetch) on top, so any auth tokens are preserved.
- */
-function buildHeaders(
-  embedUrl: string,
-  sniffedHeaders: Record<string, string> | null | undefined
-): Record<string, string> {
-  const origin = getOrigin(embedUrl);
+/** True when `uri` is inside the downloads folder; nothing outside it is ever deleted. */
+function isInsideDownloads(uri: string | undefined | null): uri is string {
+  if (!uri) return false;
+  const norm = (u: string) => u.replace(/^file:\/\//, '');
+  return norm(uri).startsWith(norm(DOWNLOADS_DIR)) && !norm(uri).includes('/../');
+}
 
-  const base: Record<string, string> = {
-    'Referer':    origin + '/',
-    'Origin':     origin,
-    'User-Agent': 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36',
-    'Accept':     '*/*',
-    'Accept-Language': 'en-US,en;q=0.9',
-    'Connection': 'keep-alive',
+async function exists(uri: string): Promise<boolean> {
+  try { return (await FileSystem.getInfoAsync(uri)).exists; } catch { return false; }
+}
+
+async function removeQuietly(uri: string | undefined | null): Promise<void> {
+  if (!isInsideDownloads(uri)) return;
+  try { await FileSystem.deleteAsync(uri, { idempotent: true }); } catch { /* best effort */ }
+}
+
+async function ensureDownloadsDir() {
+  if (!(await exists(DOWNLOADS_DIR))) {
+    await FileSystem.makeDirectoryAsync(DOWNLOADS_DIR, { intermediates: true });
+  }
+}
+
+/**
+ * Rolling-window average so the reported speed never flickers to 0 between segments (bytes are
+ * counted when a segment completes, so raw per-tick deltas are often 0).
+ */
+function createSpeedSmoother(windowMs = 6000) {
+  const samples: { t: number; bytes: number }[] = [];
+  let last = 0;
+  return (bytes: number): number => {
+    const now = Date.now();
+    samples.push({ t: now, bytes });
+    while (samples.length > 2 && now - samples[0].t > windowMs) samples.shift();
+    const first = samples[0];
+    const dt = (now - first.t) / 1000;
+    const delta = bytes - first.bytes;
+    if (dt >= 0.5 && delta > 0) last = delta / dt;
+    return last;
+  };
+}
+
+/** Transport failures on either platform, as opposed to local file errors. */
+function looksLikeNetworkFailure(message: string): boolean {
+  if (/no such file|permission|not writable|ENOENT|EACCES|No space|disk full|isn't writable|directory/i.test(message)) return false;
+  return true;
+}
+
+// ─── Active jobs (cancellation) ───────────────────────────────────────────────
+
+interface Job {
+  key: string;
+  cancelled: boolean;
+  /** Native transfers in flight, so cancel can stop them at once. */
+  inflight: Set<FileSystem.DownloadResumable>;
+}
+
+/**
+ * Running downloads. On the global object so a hot reload in development, which re-evaluates this
+ * module, still sees (and can cancel) the downloads the previous copy started.
+ */
+const jobs: Map<string, Job> = ((globalThis as any).__fxDownloadJobs ??= new Map<string, Job>());
+
+/**
+ * When this JS runtime started. Kept on the global object so a hot reload (which re-evaluates this
+ * module) keeps the first value; a real restart begins a new runtime and a new value.
+ */
+const RUNTIME_STARTED_AT: number = ((globalThis as any).__fxRuntimeStartedAt ??= Date.now());
+
+/** Cancel a running download. Its row disappears and its temporary files are removed. */
+export async function cancelDownload(key: string): Promise<void> {
+  const job = jobs.get(key);
+  if (job) {
+    job.cancelled = true;
+    await Promise.all(Array.from(job.inflight).map((r) => r.cancelAsync().catch(() => {})));
+  }
+  // Removes the row (downloadStore drops cancelled entries). startDownload's cleanup deletes
+  // the temporary files once its in-flight work has unwound.
+  useDownloadStore.getState().updateDownload(key, { status: 'cancelled' });
+}
+
+export function isDownloadActive(key: string): boolean {
+  return jobs.has(key);
+}
+
+// ─── React Native implementation of the HLS io seam ───────────────────────────
+
+function createIo(job: Job): HlsIo {
+  const fetchWithTimeout = async (url: string, headers: Record<string, string>, timeoutMs = 20000) => {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      return await fetch(url, { headers, signal: ctrl.signal });
+    } catch (e: any) {
+      if (job.cancelled) throw new Error('cancelled');
+      throw networkError(e?.message || 'Network request failed');
+    } finally {
+      clearTimeout(timer);
+    }
   };
 
-  // Layer the sniffer-captured headers on top so any auth/token headers win
-  if (sniffedHeaders && typeof sniffedHeaders === 'object') {
-    Object.entries(sniffedHeaders).forEach(([k, v]) => {
-      // Skip headers that expo-file-system manages itself
-      if (['content-type', 'content-length'].includes(k.toLowerCase())) return;
-      base[k] = v;
-    });
-  }
+  return {
+    async fetchText(url, headers) {
+      const r = await fetchWithTimeout(url, headers);
+      return { status: r.status, text: await r.text() };
+    },
 
-  return base;
+    async fetchBytes(url, headers) {
+      const r = await fetchWithTimeout(url, headers);
+      return { status: r.status, bytes: new Uint8Array(await r.arrayBuffer()) };
+    },
+
+    async downloadFile(url, path, headers) {
+      if (job.cancelled) throw new Error('cancelled');
+      let lastActivity = Date.now();
+      let timedOut = false;
+      const task = FileSystem.createDownloadResumable(url, path, { headers }, () => { lastActivity = Date.now(); });
+      job.inflight.add(task);
+      // Native stacks only give up on a silent connection after 60 s; one dead connection
+      // would hold a worker (and the tail of the download) that long.
+      const watchdog = setInterval(() => {
+        if (Date.now() - lastActivity > INACTIVITY_MS) {
+          timedOut = true;
+          task.cancelAsync().catch(() => {});
+        }
+      }, 5000);
+      try {
+        const res = await task.downloadAsync();
+        if (job.cancelled) throw new Error('cancelled');
+        if (timedOut) throw networkError('Connection went quiet');
+        if (!res) throw networkError('Transfer ended without a response');
+        let size = 0;
+        try { size = new File(res.uri || path).size || 0; } catch { /* unreadable: treated as empty */ }
+        const h = res.headers || {};
+        const retryAfter = h['Retry-After'] ?? h['retry-after'] ?? null;
+        return { status: res.status, size, retryAfter };
+      } catch (e: any) {
+        if (job.cancelled) throw new Error('cancelled');
+        if (e?.network || e?.httpStatus) throw e;
+        const msg = String(e?.message ?? e);
+        if (timedOut || looksLikeNetworkFailure(msg)) throw networkError(msg);
+        throw e;
+      } finally {
+        clearInterval(watchdog);
+        job.inflight.delete(task);
+      }
+    },
+
+    async readBytes(path) {
+      return await new File(path).bytes();
+    },
+
+    async writeBytes(path, bytes) {
+      const f = new File(path);
+      if (f.exists) f.delete();
+      f.create({ overwrite: true, intermediates: true });
+      const h = f.open();
+      try { h.writeBytes(bytes); } finally { try { h.close(); } catch { /* already closed */ } }
+    },
+
+    async writeText(path, text) {
+      await FileSystem.writeAsStringAsync(path, text);
+    },
+
+    async makeDir(path) {
+      await FileSystem.makeDirectoryAsync(path, { intermediates: true });
+    },
+
+    async remove(path) {
+      await removeQuietly(path);
+    },
+  };
 }
 
-/** Fetch a URL as raw bytes (for HLS segments). */
-async function fetchBytes(url: string, headers: Record<string, string>): Promise<Uint8Array> {
-  const r = await fetch(url, { headers });
-  if (!r.ok) throw new Error(`Segment fetch failed (${r.status})`);
-  const ab = await r.arrayBuffer();
-  return new Uint8Array(ab);
-}
+// ─── Request headers ──────────────────────────────────────────────────────────
+
+type HeaderMode = 'bare' | 'embed';
 
 /**
- * Best-effort size probe for a direct video URL. HEAD first; fall back to a
- * 1-byte range GET (some CDNs reject HEAD). Returns null when the size can't
- * be determined — caller should proceed (no false aborts).
+ * Headers for every request of one candidate. Hosts in the rules table get exactly what the table
+ * says (the same rules playback and the stream probe use). Unknown hosts get the sniffed headers
+ * and either no Referer ("bare") or the provider's embed origin ("embed"); which one a CDN wants
+ * is found by trying, in the order the probe uses, because an unexpected Referer is itself a
+ * hotlink failure on some hosts.
  */
-async function fetchContentLength(
-  url: string,
-  headers: Record<string, string>
-): Promise<number | null> {
+function makeHeadersFor(
+  embedUrl: string,
+  sniffed: Record<string, string> | null | undefined,
+  mode: HeaderMode,
+): (url: string) => Record<string, string> {
+  const base: Record<string, string> = {
+    Accept: '*/*',
+    'Accept-Language': 'en-US,en;q=0.9',
+    'User-Agent': CHROME_UA,
+  };
+  if (sniffed && typeof sniffed === 'object') {
+    for (const [k, v] of Object.entries(sniffed)) {
+      if (['content-type', 'content-length', 'range', 'host'].includes(k.toLowerCase())) continue;
+      if (typeof v === 'string') base[k] = v;
+    }
+  }
+  const origin = originOf(embedUrl);
+  const hasReferer = Object.keys(base).some((k) => k.toLowerCase() === 'referer');
+
+  return (url: string) => {
+    const { headers, matched } = rulesForUrl(url, base, embedUrl);
+    if (matched) return headers;
+    if (mode === 'embed' && !hasReferer && origin) {
+      return { ...base, Referer: `${origin}/`, Origin: origin };
+    }
+    return { ...base };
+  };
+}
+
+function headerModesFor(url: string, embedUrl: string, sniffed?: Record<string, string> | null): HeaderMode[] {
+  const { matched } = rulesForUrl(url, {}, embedUrl);
+  const sniffedReferer = !!sniffed && Object.keys(sniffed).some((k) => k.toLowerCase() === 'referer');
+  // A known host or a captured Referer leaves nothing to guess.
+  return matched || sniffedReferer ? ['embed'] : ['bare', 'embed'];
+}
+
+const isRefusal = (msg: string) => /\b(401|403|429)\b/.test(msg);
+
+// ─── MP4 ──────────────────────────────────────────────────────────────────────
+
+/**
+ * Best-effort size probe for a direct video URL. HEAD first; fall back to a 1-byte range GET (some
+ * CDNs reject HEAD). Returns null when the size cannot be determined, and the HTTP status so a
+ * refusal can be told apart from an unknown size.
+ */
+async function probeMp4(url: string, headers: Record<string, string>): Promise<{ size: number | null; status: number }> {
+  let status = 0;
   try {
     const head = await fetch(url, { method: 'HEAD', headers });
+    status = head.status;
     const len = parseInt(head.headers.get('content-length') || '', 10);
-    if (Number.isFinite(len) && len > 0) return len;
-  } catch {}
+    if (head.ok && Number.isFinite(len) && len > 0) return { size: len, status };
+  } catch { /* try the range request */ }
   try {
-    const range = await fetch(url, {
-      headers: { ...headers, Range: 'bytes=0-0' },
-    });
-    const cr = range.headers.get('content-range'); // "bytes 0-0/123456789"
+    const range = await fetch(url, { headers: { ...headers, Range: 'bytes=0-0' } });
+    status = range.status;
+    const cr = range.headers.get('content-range');            // "bytes 0-0/123456789"
     if (cr) {
       const total = parseInt(cr.split('/')[1] || '', 10);
-      if (Number.isFinite(total) && total > 0) return total;
+      if (Number.isFinite(total) && total > 0) return { size: total, status };
     }
     const len = parseInt(range.headers.get('content-length') || '', 10);
-    if (Number.isFinite(len) && len > 0) return len;
-  } catch {}
-  return null;
+    if (range.ok && Number.isFinite(len) && len > 1) return { size: len, status };
+  } catch { /* unknown */ }
+  return { size: null, status };
 }
 
-type HlsSegment = { url: string; duration: number };
-
-type HlsPlan = {
-  mediaUrl: string;
-  segments: HlsSegment[];
-  initUrl: string | null;
-  isFmp4: boolean;
-  bandwidth: number;
-  durationSeconds: number;
-};
-
-/** Parse an HLS media playlist into segments (with per-seg EXTINF durations). */
-function parseHlsPlaylist(mediaUrl: string, playlist: string): HlsPlan {
-  const abs = (ref: string) => new URL(ref, mediaUrl).toString();
-  const segments: HlsSegment[] = [];
-  let initUrl: string | null = null;
-  let isFmp4 = false;
-  let pendingDur = 0;
-  const lines = playlist.split(/\r?\n/);
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i].trim();
-    if (!line) continue;
-    if (/^#EXT-X-MAP/i.test(line)) {
-      const m = /URI="([^"]+)"/i.exec(line);
-      if (m) { initUrl = abs(m[1]); isFmp4 = true; }
-      continue;
-    }
-    if (/^#EXTINF:/i.test(line)) {
-      const dm = /^#EXTINF:\s*([\d.]+)/i.exec(line);
-      pendingDur = dm ? parseFloat(dm[1]) : 0;
-      continue;
-    }
-    if (line.startsWith('#')) continue;
-    // A non-# line right after (or separated by comment-free lines) is a segment.
-    segments.push({ url: abs(line), duration: pendingDur || 0 });
-    pendingDur = 0;
-  }
-  if (segments.length === 0) throw new Error('HLS playlist has no segments');
-  let durationSeconds = 0;
-  for (const s of segments) durationSeconds += s.duration;
-  return { mediaUrl, segments, initUrl, isFmp4, bandwidth: 0, durationSeconds };
-}
-
-/**
- * Fetch an HLS playlist and return ONE download plan per variant, ordered
- * highest-bandwidth first. A plain (non-master) playlist yields a single plan.
- *
- * Variants are returned rather than collapsed to one so the caller can fall
- * back to a lower rendition if the top variant's segments 404 (some CDNs
- * advertise broken top renditions).
- */
-async function resolveHlsPlans(m3u8Url: string, headers: Record<string, string>): Promise<HlsPlan[]> {
-  const fetchText = async (u: string) => {
-    const r = await fetch(u, { headers });
-    if (!r.ok) throw new Error(`HLS playlist fetch failed (${r.status})`);
-    return r.text();
-  };
-  const abs = (base: string, ref: string) => new URL(ref, base).toString();
-
-  let playlist = await fetchText(m3u8Url);
-
-  // ── Master playlist → enumerate every variant, highest bandwidth first ──
-  if (/#EXT-X-STREAM-INF/i.test(playlist)) {
-    const lines = playlist.split(/\r?\n/);
-    const variants: { bw: number; uri: string }[] = [];
-    for (let i = 0; i < lines.length; i++) {
-      if (/^#EXT-X-STREAM-INF/i.test(lines[i])) {
-        const m = /BANDWIDTH=(\d+)/i.exec(lines[i]);
-        const bw = m ? parseInt(m[1], 10) : 0;
-        const uri = (lines[i + 1] || '').trim();
-        if (uri && !uri.startsWith('#')) variants.push({ bw, uri });
-      }
-    }
-    if (variants.length === 0) throw new Error('HLS master playlist has no variants');
-    variants.sort((a, b) => b.bw - a.bw);
-
-    const plans: HlsPlan[] = [];
-    const failures: string[] = [];
-    for (const v of variants) {
-      try {
-        const mediaUrl = abs(m3u8Url, v.uri);
-        const body = await fetchText(mediaUrl);
-        const plan = parseHlsPlaylist(mediaUrl, body);
-        plan.bandwidth = v.bw;
-        plans.push(plan);
-      } catch (e: any) {
-        failures.push(`${v.uri}: ${e.message}`);
-      }
-    }
-    if (plans.length === 0) {
-      throw new Error(`All HLS variants failed (${failures.join('; ')})`);
-    }
-    return plans;
-  }
-
-  // ── Single media playlist → one plan ──
-  return [parseHlsPlaylist(m3u8Url, playlist)];
-}
-
-/**
- * Convert a path (with or without a file:// prefix) into an absolute, URI-safe
- * file:// URI. Players (VLC) resolve segment URIs in the playlist against it.
- */
-function toFileUri(path: string): string {
-  const disk = path.replace(/^file:\/\//, '');
-  return 'file://' + disk.split('/').map(s => encodeURIComponent(s)).join('/');
-}
-
-/** Write one raw byte buffer to a file (create + write + close). */
-async function writeBytesFile(localPath: string, bytes: Uint8Array): Promise<void> {
-  const f = new File(localPath);
-  if (f.exists) f.delete();
-  f.create({ overwrite: true, intermediates: true });
-  const h = f.open();
+async function downloadMp4(params: {
+  job: Job;
+  url: string;
+  headers: Record<string, string>;
+  partPath: string;
+  onProgress: (written: number, total: number) => void;
+}): Promise<number> {
+  const { job, url, headers, partPath, onProgress } = params;
+  await removeQuietly(partPath);
+  const task = FileSystem.createDownloadResumable(url, partPath, { headers }, (p) => {
+    onProgress(p.totalBytesWritten, p.totalBytesExpectedToWrite);
+  });
+  job.inflight.add(task);
   try {
-    h.writeBytes(bytes);
+    const result = await task.downloadAsync();
+    if (job.cancelled || !result) throw new Error('cancelled');
+    // Some CDNs return 206 (partial content) for valid downloads.
+    if (result.status !== 200 && result.status !== 206) {
+      throw new Error(`Download failed (${result.status}). The stream link may have expired; try again.`);
+    }
+  } catch (e: any) {
+    if (job.cancelled) throw new Error('cancelled');
+    throw e;
   } finally {
-    try { h.close(); } catch {}
+    job.inflight.delete(task);
   }
+  let size = 0;
+  try { size = new File(partPath).size || 0; } catch { /* unreadable */ }
+  return size;
 }
 
-/**
- * Download an HLS rendition as a FOLDER of raw segment files + a generated
- * local `index.m3u8` media playlist.
- *
- * We deliberately do NOT concatenate segments into one .ts/.mp4: a blind
- * byte-concatenation has no index and often non-continuous timestamps, so
- * AVPlayer/ExoPlayer mis-report duration or refuse to play at all. Keeping the
- * segments and writing a playlist that carries EXTINF durations gives any
- * demuxer a complete timeline up front — correct duration and seeking — and is
- * exactly the HLS shape online players already understand. The playlist is
- * played back through VLC (which demuxes local HLS reliably on both OS).
- *
- * Returns total bytes written. Deletes the whole folder on any failure so a
- * later variant retry starts clean.
- */
-async function downloadHlsToFolder(
-  plan: HlsPlan,
-  folderPath: string,          // e.g. ".../Downloads/Title_S1E1/"
-  headers: Record<string, string>,
-  onProgress: (pct: number) => void,
-): Promise<number> {
-  // Clean any previous attempt at this path (variant retry / re-download).
-  try { await FileSystem.deleteAsync(folderPath, { idempotent: true }); } catch {}
-  await FileSystem.makeDirectoryAsync(folderPath, { intermediates: true });
+// ─── Extraction (serialised) ──────────────────────────────────────────────────
 
-  const segExt = plan.isFmp4 ? 'm4s' : 'ts';
-  const pad = String(plan.segments.length).length;
-  // EXT-X-TARGETDURATION must be ≥ every segment duration (rounded up).
-  let targetDur = 0;
-  for (const s of plan.segments) {
-    const d = s.duration > 0 ? s.duration : 0;
-    if (d > targetDur) targetDur = d;
-  }
-  const lines: string[] = [
-    '#EXTM3U',
-    '#EXT-X-VERSION:7',
-    '#EXT-X-MEDIA-SEQUENCE:0',
-    `#EXT-X-TARGETDURATION:${Math.max(1, Math.ceil(targetDur))}`,
-  ];
-  let totalBytes = 0;
-
-  try {
-    if (plan.initUrl) {
-      const initBytes = await fetchBytes(plan.initUrl, headers);
-      await writeBytesFile(`${folderPath}init.mp4`, initBytes);
-      totalBytes += initBytes.byteLength;
-      lines.push(`#EXT-X-MAP:URI="${toFileUri(`${folderPath}init.mp4`)}"`);
-    }
-
-    for (let i = 0; i < plan.segments.length; i++) {
-      const seg = plan.segments[i];
-      const bytes = await fetchBytes(seg.url, headers);
-      const name = `seg_${String(i + 1).padStart(pad, '0')}.${segExt}`;
-      await writeBytesFile(`${folderPath}${name}`, bytes);
-      totalBytes += bytes.byteLength;
-      const d = seg.duration > 0 ? seg.duration : 0;
-      lines.push(`#EXTINF:${d.toFixed(3)},`);
-      lines.push(toFileUri(`${folderPath}${name}`));
-      onProgress((i + 1) / plan.segments.length);
-    }
-
-    lines.push('#EXT-X-ENDLIST');
-    await FileSystem.writeAsStringAsync(
-      `${folderPath}index.m3u8`,
-      lines.join('\n'),
-    );
-  } catch (err) {
-    try { await FileSystem.deleteAsync(folderPath, { idempotent: true }); } catch {}
-    throw err;
-  }
-
-  if (plan.segments.length < MIN_SEGMENT_COUNT) {
-    try { await FileSystem.deleteAsync(folderPath, { idempotent: true }); } catch {}
-    throw new Error(`HLS produced only ${plan.segments.length} segments`);
-  }
-
-  return totalBytes;
-}
+let extractionChain: Promise<unknown> = Promise.resolve();
 
 /**
- * Best-effort estimate of an HLS stream's runtime in seconds, used ONLY to
- * rank candidates longest-first. Providers sometimes surface a short preview
- * / lower-tier cut before (or alongside) the real episode — picking the
- * longest rendition avoids downloading a 28-minute teaser when a 43-minute
- * episode exists. Returns null when the playlist can't be probed (auth'd,
- * geo-blocked, transient) — the caller then treats that candidate as unknown
- * and ranks it after any candidates with a known, longer runtime.
+ * The sniffer has one hidden WebView and rejects an extraction when a new one starts, so two
+ * downloads started back to back used to kill each other. Queue them instead.
  */
-async function estimateHlsSeconds(
-  m3u8Url: string,
-  headers: Record<string, string>
-): Promise<number | null> {
-  const sumExtinf = (text: string): number => {
-    let s = 0;
-    for (const raw of text.split(/\r?\n/)) {
-      const m = /^#EXTINF:\s*([\d.]+)/i.exec(raw.trim());
-      if (m) s += parseFloat(m[1]);
-    }
-    return s;
-  };
-  const fetchText = async (u: string): Promise<string | null> => {
+function extractQueued(embedUrl: string, job: Job): Promise<SniffedStream[]> {
+  const run = extractionChain.then(async () => {
+    if (job.cancelled) throw new Error('cancelled');
+    useDownloadStore.getState().updateDownload(job.key, { stage: 'finding' });
+    const extractStream = useStreamExtractorStore.getState().extractStream;
     try {
-      const r = await fetch(u, { headers });
-      if (!r.ok) return null;
-      return r.text();
-    } catch { return null; }
-  };
-  try {
-    const playlist = await fetchText(m3u8Url);
-    if (!playlist) return null;
-    // Master playlist → probe one variant's media playlist (all variants of a
-    // single encode share the same runtime, so the top one is representative).
-    if (/#EXT-X-STREAM-INF/i.test(playlist)) {
-      const m = /#EXT-X-STREAM-INF[^\n]*\n\s*(\S+)/i.exec(playlist);
-      if (!m || !m[1]) return null;
-      const mediaUrl = new URL(m[1], m3u8Url).toString();
-      const body = await fetchText(mediaUrl);
-      if (!body) return null;
-      const s = sumExtinf(body);
-      return s > 0 ? s : null;
+      return await extractStream(embedUrl);
+    } catch (err: any) {
+      // Slow, ad-heavy provider pages sometimes need a second load.
+      if (!job.cancelled && /timed out/i.test(err?.message || '')) {
+        console.warn('[DownloadService] Extraction timed out, retrying once...');
+        return await extractStream(embedUrl);
+      }
+      throw err;
     }
-    const s = sumExtinf(playlist);
-    return s > 0 ? s : null;
-  } catch { return null; }
+  });
+  extractionChain = run.catch(() => {});
+  return run;
 }
 
+// ─── Direct extraction (the player's plain-HTTP extractors) ───────────────────
+
+/** One stream a download can try. */
+export type DownloadCandidate = SniffedStream & {
+  embedUrl: string;
+  source: string;
+  /** Audio language of this stream, when the server offers one stream per language. */
+  language?: string;
+  /** Subtitle tracks the server listed alongside this stream. */
+  subtitles?: SubtitleTrack[];
+};
+type Candidate = DownloadCandidate;
+
+type DirectExtractor = (p: {
+  tmdbId: number | string; type: 'movie' | 'tv'; season?: number; episode?: number; imdbId?: string;
+}) => Promise<ExtractedStreamData>;
+
+const DIRECT_EXTRACTORS: Record<string, DirectExtractor> = {
+  vidora: (p) => extractVidoraStream(p),
+  vidrock: (p) => extractVidRockStream(p),
+  vidlink: (p) => extractVidLinkStream(p),
+  filmu: (p) => extractFilmuStream(p),
+};
 /**
- * Main entry point.
- *
- * 1.  Builds the provider embed URL for the given media.
- * 2.  Fires the StreamSniffer to extract candidate stream URLs.
- * 3.  Walks the candidates (HLS first per sniffer order, MP4s after) and
- *     downloads the first one that produces a real file. MP4 decoys are
- *     skipped by URL regex + size probe; HLS falls back across variants.
- * 4.  Marks the store entry complete on success, error otherwise.
+ * Viduki (multi-language) needs WebAssembly. Hermes builds without it run the same extractor in a
+ * hidden page, as the player does (VideoPlayer's extractInWebView.viduki), which also yields its
+ * per-language streams. The page needs a mounted HiddenWebJobsHost (the player or the download
+ * picker); without one it times out and Viduki simply has nothing.
  */
+const HAS_WASM = typeof WebAssembly !== 'undefined';
+DIRECT_EXTRACTORS.viduki = async (p) => {
+  if (HAS_WASM) return extractVidukiStream(p);
+  const result = await runPageScript<any>(
+    VIDUKI_BRIDGE_PAGE,
+    getVidukiWasmExtractorScript({ tmdbId: p.tmdbId, imdbId: p.imdbId, type: p.type, season: p.season, episode: p.episode }),
+    (data) => data?.type === 'VIDUKI_SUCCESS' ? data.result : data?.type === 'VIDUKI_ERROR' ? null : undefined,
+    null,
+    20000,
+  );
+  if (!result?.streamUrls?.length) return { success: false, providerId: 'viduki', error: 'No stream found on Viduki' };
+  return {
+    success: true,
+    providerId: 'viduki',
+    streamUrls: result.streamUrls,
+    languages: result.languages,
+    selectedLanguage: result.selectedLanguage,
+    subtitles: result.subtitles,
+  };
+};
+/** Fallback order when the chosen server has no direct extractor or it found nothing. */
+const DIRECT_PROVIDER_ORDER = ['vidora', 'vidrock', 'vidlink', 'filmu', ...(HAS_WASM ? ['viduki'] : [])];
+const DIRECT_TIMEOUT_MS = 25_000;
+
+const kindOf = (url: string): 'hls' | 'mp4' =>
+  /\.mp4(\?|$)/i.test(url) && !/\.m3u8/i.test(url) ? 'mp4' : 'hls';
+
+/**
+ * Stream candidates from one server's direct extractor. The preferred audio language's stream
+ * comes first when the server offers per-language streams (Vidora does).
+ */
+async function directCandidates(
+  providerId: string,
+  media: { tmdbId: number | string; mediaType: 'movie' | 'tv'; season?: number; episode?: number; imdbId?: string },
+  language: string | undefined,
+): Promise<Candidate[]> {
+  const extractor = DIRECT_EXTRACTORS[providerId];
+  if (!extractor) return [];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const res = await Promise.race([
+    extractor({ tmdbId: media.tmdbId, type: media.mediaType, season: media.season, episode: media.episode, imdbId: media.imdbId }),
+    new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('extraction timed out')), DIRECT_TIMEOUT_MS); }),
+  ]).finally(() => clearTimeout(timer));
+  if (!res?.success) throw new Error(res?.error || 'no stream');
+
+  const page = res.embedUrl || resolvePlayerBaseUrl(providerId, res.streamUrls?.[0], undefined);
+  const want = canonAudioLang(language);
+  const langs = [...(res.languages ?? [])].filter((l) => l?.url);
+  if (want) langs.sort((a, b) => Number(canonAudioLang(b.language) === want) - Number(canonAudioLang(a.language) === want));
+
+  const out: Candidate[] = [];
+  const seen = new Set<string>();
+  const subtitles = (res.subtitles ?? []).filter((t) => t?.url);
+  const add = (url: string, headers?: Record<string, string>) => {
+    if (!url || seen.has(url) || !/^https?:/i.test(url)) return;
+    seen.add(url);
+    const lang = langs.find((l) => l.url === url);
+    out.push({
+      url,
+      kind: kindOf(url),
+      headers: headers ?? lang?.headers,
+      embedUrl: page,
+      source: providerId,
+      language: lang?.language,
+      subtitles,
+    });
+  };
+  for (const l of langs) add(l.url, l.headers);
+  for (const u of res.streamUrls ?? []) add(u);
+  return out;
+}
+
+// ─── Main entry point ─────────────────────────────────────────────────────────
+
+/** The audio language last picked for this title in the player, used to choose a rendition. */
+export function preferredLanguageFor(tmdbId: number | string, mediaType: 'movie' | 'tv'): string | undefined {
+  const saved = getTitleSettings(titleSettingsKey(mediaType, tmdbId)).language;
+  if (saved) return saved;
+  try {
+    const h = useHistoryStore.getState().history.find((x) => x.type === mediaType && historyMatches(x, tmdbId));
+    return h?.selectedLanguage || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function startDownload(params: {
-  tmdbId: number;
+  tmdbId: number | string;
   mediaType: 'movie' | 'tv';
   title: string;
   posterPath: string;
   season?: number;
   episode?: number;
   imdbId?: string;
+  /** Preferred audio language; defaults to the one last used for this title. */
+  language?: string;
+  /** Server to use; defaults to the one selected in the player. */
+  providerId?: string;
+  /** Streams found by checkDownloadSources for this title, tried before extracting again. */
+  source?: DownloadSourceOption;
+  /** Tallest video wanted, e.g. 720; the best available when unset. */
+  maxHeight?: number;
+  /** Subtitle tracks to save with the video (labels such as "English"), where the server has them. */
+  subtitleLangs?: string[];
 }): Promise<void> {
-  const { tmdbId, mediaType, title, posterPath, season, episode, imdbId } = params;
-  const key = buildDownloadKey({ tmdbId, mediaType, season, episode });
-
+  const { mediaType, title, posterPath, season, episode } = params;
+  // `titleId` is the identity (it may be an IMDb "tt…" id, for a title TMDB does not carry) and is
+  // what the download key, the file name and the saved row use. `tmdbId` is what servers are
+  // addressed by: resolved from the IMDb id and cached for the session, so a whole season costs
+  // one lookup rather than one per episode. 0 means TMDB has no record, and buildEmbedUrl then
+  // asks with the IMDb id instead.
+  const titleId = params.tmdbId;
+  const imdbId = params.imdbId || (isImdbId(titleId) ? String(titleId) : undefined);
+  const tmdbId = isImdbId(titleId)
+    ? await getTmdbId(String(titleId), mediaType)
+    : Number(titleId) || 0;
+  const key = buildDownloadKey({ tmdbId: titleId, mediaType, season, episode });
   const store = useDownloadStore.getState();
 
-  // Guard: already downloading / completed with a local file
-  const existing = store.downloads.find(d => d.key === key);
-  if (existing?.status === 'downloading') return;
+  // Guard: already running, or completed with a local file.
+  if (jobs.has(key)) return;
+  const existing = store.downloads.find((d) => d.key === key);
   if (existing?.status === 'completed' && existing.localUri) return;
 
-  // ── 1. Build the provider embed URL ──────────────────────────────────────
   const providers = useProviderStore.getState().providers;
-  const selectedId = useProviderStore.getState().selectedProviderId;
-  const provider = providers.find(p => p.id === selectedId) || providers[0];
+  const selectedId = params.providerId || params.source?.providerId || useProviderStore.getState().selectedProviderId;
+  const provider = providers.find((p) => p.id === selectedId) || providers[0];
   if (!provider) throw new Error('No provider available');
-
   const template = mediaType === 'tv' ? provider.tvUrl : provider.movieUrl;
   const embedUrl = buildEmbedUrl(template, { tmdbId, imdbId, season, episode });
+  const language = params.language || preferredLanguageFor(titleId, mediaType);
 
-  // ── 2. Add "downloading" entry to store immediately ───────────────────────
+  // Files an earlier row for this key still points at (a failed or interrupted run, or an older
+  // copy): retired only once the new copy is safely in place.
+  const previousFiles = [existing?.folderUri, existing?.localUri, existing?.subtitleUri, ...(existing?.subtitles ?? []).map((t) => t.uri)].filter(isInsideDownloads);
+
+  const job: Job = { key, cancelled: false, inflight: new Set() };
+  jobs.set(key, job);
+
   store.addDownload({
     key,
-    tmdbId,
+    tmdbId: titleId,
     title,
     poster_path: posterPath,
     media_type: mediaType,
@@ -430,164 +578,699 @@ export async function startDownload(params: {
     episode,
     downloadUrl: embedUrl,
     status: 'downloading',
+    stage: 'waiting',
     progress: 0,
+    language,
   });
 
-  const fileBase = mediaType === 'tv'
-    ? `${sanitize(title)}_S${season}E${episode}`
-    : sanitize(title);
+  // Names carry the TMDB id so two titles that share a name (remakes) never share files.
+  const fileBase = `${mediaType === 'tv' ? `${sanitize(title)}_S${season}E${episode}` : sanitize(title)}_${titleId}`;
+  const safeKey = key.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const workDir = `${DOWNLOADS_DIR}.tmp_${safeKey}/`;
+  const partPath = `${DOWNLOADS_DIR}${fileBase}.part.mp4`;
+
+  // Throttled progress → store.
+  let lastPush = 0;
+  const push = (patch: Partial<DownloadItem>, force = false) => {
+    if (job.cancelled) return;
+    const now = Date.now();
+    if (!force && now - lastPush < PROGRESS_THROTTLE_MS) return;
+    lastPush = now;
+    useDownloadStore.getState().updateDownload(key, patch);
+  };
 
   try {
-    // ── 3. Extract candidate streams via the hidden WebView ───────────────
-    const extractStream = useStreamExtractorStore.getState().extractStream;
-    let streams: SniffedStream[];
-    try {
-      streams = await extractStream(embedUrl);
-    } catch (err: any) {
-      // Extraction can time out once on slow/ad-heavy provider pages (the
-      // hidden WebView never got a playable stream in time). Retry once with
-      // a fresh page before giving up — many providers just need two tries.
-      const isTimeout = /timed out/i.test(err?.message || '');
-      if (isTimeout) {
-        console.warn('[DownloadService] Extraction timed out — retrying once...');
-        streams = await extractStream(embedUrl);
-      } else {
-        throw err;
-      }
-    }
-
-    if (!streams || streams.length === 0) {
-      throw new Error('No stream URL found from provider. Try a different provider.');
-    }
-
-    // Drop known decoys up front.
-    let candidates = streams.filter(s => !isDecoyUrl(s.url));
-    if (candidates.length === 0) {
-      throw new Error('Provider only served placeholder/demo files. Try a different provider.');
-    }
-
-    // ── Rank HLS candidates longest-first ─────────────────────────────────
-    // Prefer the rendition with the biggest runtime: a preview/teaser HLS may
-    // surface before the real episode stream, and we must not lock onto it.
-    const hlsCands = candidates.filter(c => c.kind === 'hls');
-    const mp4Cands = candidates.filter(c => c.kind !== 'hls');
-    if (hlsCands.length > 1) {
-      const scored = await Promise.all(
-        hlsCands.map(async (c) => ({
-          cand: c,
-          seconds: await estimateHlsSeconds(c.url, buildHeaders(embedUrl, c.headers)),
-        }))
-      );
-      const known = scored.filter(x => x.seconds).sort((a, b) => (b.seconds || 0) - (a.seconds || 0));
-      const unknown = scored.filter(x => !x.seconds);
-      const ranked = [...known, ...unknown].map(x => x.cand);
-      if (known[0]) console.log(`[DownloadService] Longest HLS ~${Math.round((known[0].seconds || 0) / 60)} min selected`);
-      candidates = [...ranked, ...mp4Cands];
-    }
-
+    const io = createIo(job);
     await ensureDownloadsDir();
-
-    const update = (patch: Partial<any>) =>
-      useDownloadStore.getState().updateDownload(key, patch);
-
     const errors: string[] = [];
 
-    // ── 4. Candidate cascade ─────────────────────────────────────────────
-    for (const candidate of candidates) {
-      const headers = buildHeaders(embedUrl, candidate.headers);
-
-      try {
-        if (candidate.kind === 'mp4') {
-          // Size probe: skip tiny demo/trailer MP4s instead of downloading junk
-          const contentLength = await fetchContentLength(candidate.url, headers);
-          if (contentLength !== null && contentLength < MIN_MP4_BYTES) {
-            const mb = (contentLength / 1024 / 1024).toFixed(1);
-            errors.push(`MP4 was a ${mb} MB demo/trailer`);
-            console.warn(`[DownloadService] Skipping demo MP4 (${mb} MB):`, candidate.url.substring(0, 90));
-            continue;
-          }
-
-          const localPath = `${DOWNLOADS_DIR}${fileBase}.mp4`;
-          // Start clean — a previous failed candidate may have left a partial file
-          try { await FileSystem.deleteAsync(localPath, { idempotent: true }); } catch {}
-          console.log('[DownloadService] Downloading MP4', candidate.url.substring(0, 90));
-
-          const downloadResumable = FileSystem.createDownloadResumable(
-            candidate.url,
-            localPath,
-            { headers },
-            (progress) => {
-              const total = progress.totalBytesExpectedToWrite;
-              const pct = total > 0 ? progress.totalBytesWritten / total : 0;
-              update({ progress: pct });
-            }
-          );
-
-          const result = await downloadResumable.downloadAsync();
-          if (!result) throw new Error('Download returned no result (may have been cancelled)');
-          // Some CDNs return 206 (partial content) for valid downloads
-          if (result.status !== 200 && result.status !== 206) {
-            throw new Error(`Download failed with status ${result.status}. The stream link may have expired — try downloading again.`);
-          }
-
-          const info = await FileSystem.getInfoAsync(localPath);
-          const size = info.exists && 'size' in info ? (info as any).size : 0;
-          if (size < MIN_FILE_BYTES) {
-            errors.push(`MP4 produced only ${(size / 1024 / 1024).toFixed(2)} MB`);
-            try { await FileSystem.deleteAsync(localPath, { idempotent: true }); } catch {}
-            continue;
-          }
-
-          update({ status: 'completed', progress: 1, localUri: localPath, sizeBytes: size });
-          console.log('[DownloadService] ✅ Download complete:', localPath);
-          return;
-        } else {
-          // HLS: try each variant (highest bandwidth first), falling back on 404s
-          const plans = await resolveHlsPlans(candidate.url, headers);
-          const folderPath = `${DOWNLOADS_DIR}${fileBase}/`;
-          for (const plan of plans) {
-            const localPath = `${folderPath}index.m3u8`;
-            console.log(`[DownloadService] HLS variant ${plan.bandwidth}bps, ${plan.segments.length} segs${plan.isFmp4 ? ' (fMP4)' : ' (TS)'} → ${folderPath}`);
-            try {
-              const size = await downloadHlsToFolder(plan, folderPath, headers, (pct) => update({ progress: pct }));
-              if (size < MIN_FILE_BYTES) {
-                throw new Error(`HLS produced only ${(size / 1024 / 1024).toFixed(2)} MB`);
+    /** Try each candidate in turn; true once one produced a complete download. */
+    const tryCandidates = async (candidates: Candidate[]): Promise<boolean> => {
+      for (const candidate of candidates) {
+        if (job.cancelled) throw new Error('cancelled');
+        for (const mode of headerModesFor(candidate.url, candidate.embedUrl, candidate.headers)) {
+          const headersFor = makeHeadersFor(candidate.embedUrl, candidate.headers, mode);
+          try {
+            if (candidate.kind === 'mp4') {
+              const probe = await probeMp4(candidate.url, headersFor(candidate.url));
+              if (probe.status === 401 || probe.status === 403) throw new Error(`MP4 refused (${probe.status})`);
+              if (probe.size !== null && probe.size < MIN_MP4_BYTES) {
+                const mb = (probe.size / 1024 / 1024).toFixed(1);
+                errors.push(`MP4 was a ${mb} MB demo/trailer`);
+                break;                                                // not a header problem
               }
-              update({
-                status: 'completed',
-                progress: 1,
-                localUri: localPath,
-                folderUri: folderPath,
-                sizeBytes: size,
-                durationSeconds: plan.durationSeconds > 0 ? plan.durationSeconds : undefined,
+              log(`MP4 (${mode}) ${candidate.url.substring(0, 90)}`);
+              const smooth = createSpeedSmoother();
+              const size = await downloadMp4({
+                job,
+                url: candidate.url,
+                headers: headersFor(candidate.url),
+                partPath,
+                onProgress: (written, total) => push({
+                  progress: total > 0 ? Math.min(written / total, 0.99) : 0,
+                  downloadedBytes: written,
+                  totalBytes: total > 0 ? total : undefined,
+                  speed: smooth(written),
+                }),
               });
-              console.log('[DownloadService] ✅ Download complete:', folderPath);
-              return;
-            } catch (err: any) {
-              errors.push(`${plan.bandwidth}bps: ${err.message}`);
-              console.warn(`[DownloadService] HLS variant ${plan.bandwidth}bps failed:`, err.message);
-              try { await FileSystem.deleteAsync(folderPath, { idempotent: true }); } catch {}
+              if (size < MIN_FILE_BYTES) {
+                await removeQuietly(partPath);
+                errors.push(`MP4 produced only ${(size / 1024 / 1024).toFixed(2)} MB`);
+                break;
+              }
+              push({ stage: 'finalizing', progress: 0.99, speed: 0 }, true);
+              const finalPath = `${DOWNLOADS_DIR}${fileBase}.mp4`;
+              await removeQuietly(finalPath);
+              await FileSystem.moveAsync({ from: partPath, to: finalPath });
+              const subtitles = await saveSubtitles(candidate, params.subtitleLangs, `${DOWNLOADS_DIR}${fileBase}`, { tmdbId, mediaType, season, episode, imdbId });
+              await retire(previousFiles, [finalPath, ...subtitles.map((t) => t.uri)]);
+              finish(key, { localUri: finalPath, folderUri: undefined, sizeBytes: size, subtitles, subtitleUri: undefined });
+              log(`Download complete: ${finalPath}`);
+              return true;
             }
+
+            const finalDir = `${DOWNLOADS_DIR}${fileBase}/`;
+            const smooth = createSpeedSmoother();
+            let lastWaiting = false;
+            const result = await downloadHls({
+              url: candidate.url,
+              io,
+              headersFor,
+              workDir,
+              finalDirUri: toFileUri(finalDir),
+              concurrency: HLS_CONCURRENCY,
+              language,
+              minSegments: MIN_SEGMENT_COUNT,
+              maxHeight: params.maxHeight,
+              isCancelled: () => job.cancelled,
+              log,
+              onProgress: (p) => {
+                const flip = p.waitingForNetwork !== lastWaiting;
+                lastWaiting = p.waitingForNetwork;
+                push({
+                  // Leave the last 2% for moving the files into place.
+                  progress: Math.min((p.percent / 100) * 0.98, 0.98),
+                  downloadedBytes: p.downloadedBytes,
+                  totalBytes: p.totalBytes || undefined,
+                  speed: p.waitingForNetwork ? 0 : smooth(p.downloadedBytes),
+                  waitingForNetwork: p.waitingForNetwork,
+                }, flip);
+              },
+            });
+            if (result.totalBytes < MIN_FILE_BYTES) {
+              throw new Error(`HLS produced only ${(result.totalBytes / 1024 / 1024).toFixed(2)} MB`);
+            }
+            if (job.cancelled) throw new Error('cancelled');
+
+            push({ stage: 'finalizing', progress: 0.99, speed: 0, waitingForNetwork: false }, true);
+            // Swap the finished folder in. The old copy (if any) goes only now.
+            await removeQuietly(finalDir);
+            await FileSystem.moveAsync({ from: workDir, to: finalDir });
+            const localUri = `${finalDir}${result.playlistName}`;
+            const subtitles = await saveSubtitles(candidate, params.subtitleLangs, `${finalDir}subtitle`, { tmdbId, mediaType, season, episode, imdbId });
+            await retire(previousFiles, [finalDir, localUri]);
+            finish(key, {
+              localUri,
+              folderUri: finalDir,
+              subtitles,
+              subtitleUri: undefined,
+              sizeBytes: result.totalBytes,
+              durationSeconds: result.durationSeconds > 0 ? result.durationSeconds : undefined,
+              quality: result.height ? `${result.height}p` : undefined,
+              language: result.audioName || language,
+            });
+            log(`Download complete: ${finalDir} (${hostOf(candidate.url)})`);
+            return true;
+          } catch (err: any) {
+            const msg = String(err?.message ?? err);
+            if (job.cancelled || msg === 'cancelled') throw new Error('cancelled');
+            await removeQuietly(workDir);
+            await removeQuietly(partPath);
+            errors.push(`${candidate.kind}: ${msg}`);
+            console.warn(`[DownloadService] ${candidate.kind} (${mode}) failed: ${msg}`);
+            // Only a refusal is worth repeating with the other header set.
+            if (!isRefusal(msg)) break;
           }
-          throw new Error('All HLS variants failed');
         }
-      } catch (err: any) {
-        errors.push(`${candidate.kind}: ${err.message}`);
-        console.warn('[DownloadService] Candidate failed, trying next:', candidate.url.substring(0, 90), err.message);
       }
+      return false;
+    };
+
+    // Sources, fastest and most reliable first. The direct extractors are the plain-HTTP ones the
+    // player uses (desktop downloads likewise start from the player's extraction, not a sniffer):
+    // the chosen server's first, then the others. The hidden-WebView sniffer is the last resort.
+    const directOrder = [provider.id, ...DIRECT_PROVIDER_ORDER.filter((id) => id !== provider.id)]
+      .filter((id) => !!DIRECT_EXTRACTORS[id]);
+    const chosen = params.source;
+    const sources: { label: string; get: () => Promise<Candidate[]>; rank: boolean }[] = [
+      // Streams the picker already found. They can expire while the sheet sat open, so the
+      // usual extraction chain still follows.
+      ...(chosen && chosen.candidates.length > 0 ? [{
+        label: `${chosen.providerId} (checked)`,
+        rank: chosen.candidates.every((c) => c.source === 'sniffer'),
+        get: async () => orderByLanguage(chosen.candidates, language)
+          .map((c) => (c.subtitles?.length ? c : { ...c, subtitles: chosen.subtitles })),
+      }] : []),
+      ...directOrder.map((id) => ({
+        label: id,
+        rank: false,
+        get: async () => orderByLanguage(await directCandidates(id, { tmdbId, mediaType, season, episode, imdbId }, language), language),
+      })),
+      {
+        label: `${provider.id} (page sniffer)`,
+        rank: true,
+        get: async () => (await extractQueued(embedUrl, job)).map((s) => ({ ...s, embedUrl, source: 'sniffer' })),
+      },
+    ];
+
+    for (const source of sources) {
+      if (job.cancelled) throw new Error('cancelled');
+      push({ stage: 'finding' }, true);
+      let found: Candidate[];
+      try {
+        found = await source.get();
+      } catch (err: any) {
+        if (job.cancelled || err?.message === 'cancelled') throw new Error('cancelled');
+        errors.push(`${source.label}: ${err?.message ?? err}`);
+        log(`${source.label}: no stream (${err?.message ?? err})`);
+        continue;
+      }
+      if (job.cancelled) throw new Error('cancelled');
+      let candidates = found.filter((s) => !isDecoyUrl(s.url));
+      if (candidates.length === 0) {
+        errors.push(`${source.label}: no stream`);
+        continue;
+      }
+      log(`${source.label}: ${candidates.length} candidate(s)`);
+      push({ stage: 'downloading' }, true);
+
+      // Rank sniffed HLS longest-first: a preview/teaser can surface before the real episode.
+      if (source.rank) {
+        const hlsCands = candidates.filter((c) => c.kind === 'hls');
+        const mp4Cands = candidates.filter((c) => c.kind !== 'hls');
+        if (hlsCands.length > 1) {
+          const scored = await Promise.all(hlsCands.map(async (c) => ({
+            cand: c,
+            seconds: await estimateHlsSeconds(c.url, io, makeHeadersFor(c.embedUrl, c.headers, headerModesFor(c.url, c.embedUrl, c.headers)[0])),
+          })));
+          const known = scored.filter((x) => x.seconds).sort((a, b) => (b.seconds || 0) - (a.seconds || 0));
+          const unknown = scored.filter((x) => !x.seconds);
+          candidates = [...known, ...unknown].map((x) => x.cand).concat(mp4Cands);
+        }
+      }
+
+      if (await tryCandidates(candidates)) return;
     }
 
-    // ── All candidates exhausted ──────────────────────────────────────────
     const detail = [...new Set(errors)].slice(0, 3).join(' · ');
-    throw new Error(
-      `Couldn't download from this provider (${detail || 'unknown error'}). Try a different provider.`
-    );
+    throw new Error(`Couldn't download this title (${detail || 'no stream found'}). Try again later or pick another server.`);
   } catch (err: any) {
-    console.error('[DownloadService]', err);
+    if (job.cancelled || err?.message === 'cancelled') {
+      useDownloadStore.getState().updateDownload(key, { status: 'cancelled' });
+      return;
+    }
+    console.warn('[DownloadService] Download failed:', err?.message ?? err);
     useDownloadStore.getState().updateDownload(key, {
       status: 'error',
+      stage: undefined,
       progress: 0,
+      speed: 0,
+      waitingForNetwork: false,
+      error: String(err?.message ?? err),
     });
     throw err;
+  } finally {
+    jobs.delete(key);
+    await removeQuietly(workDir);
+    await removeQuietly(partPath);
+  }
+}
+
+function finish(key: string, patch: Partial<DownloadItem>) {
+  useDownloadStore.getState().updateDownload(key, {
+    ...patch,
+    status: 'completed',
+    stage: undefined,
+    progress: 1,
+    speed: 0,
+    waitingForNetwork: false,
+    error: undefined,
+    downloadedBytes: undefined,
+    totalBytes: undefined,
+  });
+}
+
+/** Delete the files of an earlier copy that the new one replaces (never the new one's own). */
+async function retire(previous: string[], keep: string[]) {
+  const norm = (u: string) => u.replace(/\/+$/, '');
+  const keepSet = new Set(keep.map(norm));
+  for (const p of previous) {
+    if (keepSet.has(norm(p))) continue;
+    // A playlist inside a folder we keep is part of the new copy.
+    if (keep.some((k) => norm(p).startsWith(norm(k) + '/'))) continue;
+    await removeQuietly(p);
+  }
+}
+
+// ─── Files of finished downloads ──────────────────────────────────────────────
+
+/**
+ * Where a stored path lives now. iOS moves the app container (a new UUID in the path) on app
+ * updates and restores, so an absolute path saved by an earlier build can point nowhere. The part
+ * after "/Downloads/" is stable; rebuild the rest from the current documents folder.
+ */
+function rebase(uri: string): string {
+  const marker = '/Downloads/';
+  const i = uri.indexOf(marker);
+  if (i < 0) return uri;
+  return DOWNLOADS_DIR + uri.slice(i + marker.length);
+}
+
+/**
+ * The path to hand the offline player, or null when the file is gone. For HLS downloads this also
+ * repoints the local playlists (they hold absolute file:// URIs) at the current container, so a
+ * download made before an app update still plays.
+ */
+export async function resolvePlayableUri(item: Pick<DownloadItem, 'key' | 'localUri' | 'folderUri'>): Promise<string | null> {
+  if (!item.localUri) return null;
+  const candidates = [item.localUri, rebase(item.localUri)];
+  let found: string | null = null;
+  for (const c of candidates) if (await exists(c)) { found = c; break; }
+  if (!found) return null;
+
+  if (/\.m3u8$/i.test(found)) {
+    const folder = found.slice(0, found.lastIndexOf('/') + 1);
+    const prefix = toFileUri(DOWNLOADS_DIR);
+    try {
+      const names = (await FileSystem.readDirectoryAsync(folder)).filter((n) => /\.m3u8$/i.test(n));
+      for (const n of names) {
+        const p = folder + n;
+        const text = await FileSystem.readAsStringAsync(p);
+        const fixed = text.replace(/file:\/\/[^\s"]*?\/Downloads\//g, prefix);
+        if (fixed !== text) await FileSystem.writeAsStringAsync(p, fixed);
+      }
+    } catch (e: any) {
+      console.warn('[DownloadService] Could not check playlist paths:', e?.message ?? e);
+    }
+  }
+
+  if (found !== item.localUri) {
+    const folderUri = item.folderUri ? rebase(item.folderUri) : undefined;
+    useDownloadStore.getState().updateDownload(item.key, { localUri: found, folderUri });
+  }
+  return found;
+}
+
+/** The subtitle files saved with a download that are still there, as player tracks. */
+async function savedSubtitles(item: Pick<DownloadItem, 'subtitles' | 'subtitleUri'>): Promise<SubtitleTrack[]> {
+  const listed = item.subtitles?.length
+    ? item.subtitles
+    : item.subtitleUri ? [{ label: 'English', lang: 'en', uri: item.subtitleUri }] : [];
+  const out: SubtitleTrack[] = [];
+  for (const t of listed) {
+    for (const c of [t.uri, rebase(t.uri)]) {
+      if (await exists(c)) { out.push({ label: t.label.length <= 3 ? resolveSubtitleLanguage(t.label) : t.label, lang: t.lang, url: toFileUri(c) }); break; }
+    }
+  }
+  return out;
+}
+
+/** The finished download for a title or episode, if there is one. */
+export function completedDownload(key: string): DownloadItem | undefined {
+  return useDownloadStore.getState().downloads.find((d) => d.key === key && d.status === 'completed' && !!d.localUri);
+}
+
+/** The finished download that follows `item`: the next episode, or the first of the next season. */
+export function nextDownloadedEpisode(item: DownloadItem): DownloadItem | undefined {
+  if (item.media_type !== 'tv' || !item.season || !item.episode) return undefined;
+  const at = (season: number, episode: number) =>
+    completedDownload(buildDownloadKey({ tmdbId: item.tmdbId, mediaType: 'tv', season, episode }));
+  return at(item.season, item.episode + 1) ?? at(item.season + 1, 1);
+}
+
+/** What the player needs to play a download, or null when its files are gone. */
+export async function offlineSource(item: DownloadItem): Promise<{ uri: string; subtitles: SubtitleTrack[] } | null> {
+  const uri = await resolvePlayableUri(item);
+  return uri ? { uri: toFileUri(uri), subtitles: await savedSubtitles(item) } : null;
+}
+
+/** Remove a download's files (cancelling it first if it is still running). Never touches anything outside Downloads/. */
+export async function deleteDownloadFiles(item: Pick<DownloadItem, 'key' | 'localUri' | 'folderUri' | 'subtitleUri' | 'subtitles'>): Promise<void> {
+  if (jobs.has(item.key)) await cancelDownload(item.key);
+  for (const uri of [item.folderUri, item.localUri, item.subtitleUri, ...(item.subtitles ?? []).map((t) => t.uri)]) {
+    if (!uri) continue;
+    await removeQuietly(uri);
+    await removeQuietly(rebase(uri));
+  }
+}
+
+/**
+ * Nothing is downloading when the app starts, so any `.tmp_*` folder or `.part.mp4` in the
+ * downloads folder was left by a run that was cut off (app killed, crash, phone restarted).
+ * Remove them, or they sit there taking space forever.
+ */
+export async function sweepInterruptedLeftovers(): Promise<void> {
+  if (jobs.size > 0) return;
+  try {
+    if (!(await exists(DOWNLOADS_DIR))) return;
+    for (const name of await FileSystem.readDirectoryAsync(DOWNLOADS_DIR)) {
+      if (name.startsWith('.tmp_') || /\.part\.mp4$/i.test(name)) {
+        if (jobs.size > 0) return;                          // a download started meanwhile
+        const uri = `${DOWNLOADS_DIR}${name}`;
+        // Only what an earlier run of the app left. Anything written since this JS runtime started
+        // belongs to a download still going: in development a hot reload re-runs this sweep with a
+        // fresh (empty) job list while the old download keeps writing, and deleting its folder
+        // made it fail over to another stream.
+        try {
+          const info = await FileSystem.getInfoAsync(uri);
+          const modifiedMs = info.exists && info.modificationTime ? info.modificationTime * 1000 : 0;
+          if (modifiedMs >= RUNTIME_STARTED_AT - 2000) continue;
+        } catch { /* unreadable: treat as a leftover */ }
+        await removeQuietly(uri);
+      }
+    }
+  } catch { /* folder unreadable: nothing to sweep */ }
+}
+
+// ─── Subtitles ────────────────────────────────────────────────────────────────
+
+/** A server's subtitle tracks, as the player lists them (see fetchSubtitlesForTitle). */
+async function subtitlesFor(media: MediaRef, providerId: string | undefined, embedUrl: string | undefined, own: SubtitleTrack[] | undefined): Promise<SubtitleTrack[]> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const subs = await Promise.race([
+    fetchSubtitlesForTitle({
+      tmdbId: media.tmdbId,
+      imdbId: media.imdbId,
+      type: media.mediaType,
+      season: media.season,
+      episode: media.episode,
+      defaultSubs: own ?? [],
+      providerId,
+      embedUrl,
+    }),
+    new Promise<SubtitleTrack[]>((resolve) => { timer = setTimeout(() => resolve(own ?? []), 15000); }),
+  ]).finally(() => clearTimeout(timer));
+  return (subs ?? []).filter((t) => t?.url);
+}
+
+/** The track in `tracks` for language `lang` ("en", "English"...), if any. */
+export function pickSubtitle(tracks: SubtitleTrack[] | undefined, lang: string | undefined): SubtitleTrack | undefined {
+  const want = canonAudioLang(lang);
+  if (!want || !tracks?.length) return undefined;
+  // The exact track picked ("Portuguese (BR)"), else any track in that language.
+  return tracks.find((t) => (t.label || t.lang) === lang)
+    ?? tracks.find((t) => canonAudioLang(t.lang) === want || canonAudioLang(t.label) === want);
+}
+
+/**
+ * Save the subtitle tracks for `langs` next to a finished download. `base` is the path without the
+ * track number and extension. Never fails the download: a track that is missing or unreadable is
+ * simply left out.
+ */
+async function saveSubtitles(candidate: Candidate, langs: string[] | undefined, base: string, media: MediaRef): Promise<NonNullable<DownloadItem['subtitles']>> {
+  if (!langs?.length) return [];
+  let tracks = candidate.subtitles;
+  // A season episode, or a server whose page listed none: ask the way the player does.
+  if (langs.some((l) => !pickSubtitle(tracks, l))) {
+    try {
+      const more = await subtitlesFor(media, candidate.source === 'sniffer' ? undefined : candidate.source, candidate.embedUrl, candidate.subtitles);
+      if (more.length > 0) tracks = more;
+    } catch { /* keep what the stream listed */ }
+  }
+  const picked: SubtitleTrack[] = [];
+  for (const lang of langs) {
+    const track = pickSubtitle(tracks, lang);
+    if (!track) log(`No ${lang} subtitle offered for this title`);
+    else if (!picked.includes(track)) picked.push(track);
+  }
+  const saved = await Promise.all(picked.map(async (track, i) => {
+    const uri = await saveSubtitleFile(candidate, track, `${base}_${i + 1}`);
+    return uri ? { label: track.label || track.lang, lang: track.lang, uri } : null;
+  }));
+  return saved.filter((t): t is NonNullable<typeof t> => !!t);
+}
+
+async function saveSubtitleFile(candidate: Candidate, track: SubtitleTrack, base: string): Promise<string | undefined> {
+  const modes = headerModesFor(track.url, candidate.embedUrl, candidate.headers);
+  for (const mode of modes) {
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 20000);
+      const r = await fetch(track.url, { headers: makeHeadersFor(candidate.embedUrl, candidate.headers, mode)(track.url), signal: ctrl.signal })
+        .finally(() => clearTimeout(timer));
+      if (!r.ok) continue;
+      const text = await r.text();
+      // A real subtitle has cues; an HTML error page or an empty body is not worth keeping.
+      if (text.length < 40 || !/-->/.test(text)) continue;
+      const ext = /^﻿?WEBVTT/.test(text.trimStart()) ? 'vtt' : 'srt';
+      const path = `${base}.${ext}`;
+      await FileSystem.writeAsStringAsync(path, text);
+      log(`Subtitle saved (${track.label || track.lang})`);
+      return path;
+    } catch { /* try the other header set */ }
+  }
+  console.warn('[DownloadService] Subtitle could not be saved:', track.label || track.lang);
+  return undefined;
+}
+
+// ─── Source check (the download picker) ───────────────────────────────────────
+
+export interface DownloadSourceOption {
+  providerId: string;
+  providerName: string;
+  /** Streams found, best first. */
+  candidates: Candidate[];
+  /** Audio languages this server offers as separate streams (Vidora, FilmU, Viduki). */
+  languages: string[];
+  /** Subtitle tracks listed by the server. */
+  subtitles: SubtitleTrack[];
+}
+
+export type SourceCheckState = 'checking' | 'found' | 'none';
+
+export interface MediaRef {
+  tmdbId: number | string;
+  mediaType: 'movie' | 'tv';
+  season?: number;
+  episode?: number;
+  imdbId?: string;
+}
+
+/** The server measured fastest for downloads; listed first whenever it has the title. */
+const FASTEST_PROVIDER_ID = 'vidrock';
+/** How long a server checked through its embed page gets to show a stream. */
+const SNIFF_CHECK_MS = 15_000;
+
+/** Options in display order: the fastest server first, then the richest. */
+export function rankSourceOptions(options: DownloadSourceOption[]): DownloadSourceOption[] {
+  const score = (o: DownloadSourceOption) =>
+    o.languages.length * 3 + Math.min(o.candidates.length, 3) * 2 + (o.subtitles.length > 0 ? 1 : 0)
+    + (o.candidates.some((c) => c.kind === 'hls') ? 1 : 0);
+  return [...options].sort((a, b) => {
+    const af = a.providerId === FASTEST_PROVIDER_ID ? 1 : 0;
+    const bf = b.providerId === FASTEST_PROVIDER_ID ? 1 : 0;
+    return bf - af || score(b) - score(a);
+  });
+}
+
+/** Servers the picker checks, in list order. */
+export function downloadServers(): { id: string; name: string }[] {
+  const providers = useProviderStore.getState().providers;
+  return RACEABLE_SERVERS
+    .map((id) => providers.find((p) => p.id === id && p.enabled))
+    .filter((p): p is NonNullable<typeof p> => !!p)
+    .map((p) => ({ id: p.id, name: p.name.replace(/\(.*\)$/, '').trim() }));
+}
+
+/**
+ * Ask every server for this title at once, as desktop's download dialog does. Plain-HTTP servers
+ * are asked directly; the others load their embed page in a hidden WebView (a few at a time; see
+ * HiddenWebJobs) and report the streams it requests. `onUpdate` fires as each server answers.
+ */
+export function checkDownloadSources(
+  media: MediaRef,
+  onUpdate: (states: Record<string, SourceCheckState>, found: DownloadSourceOption[]) => void,
+): { done: Promise<DownloadSourceOption[]>; cancel: () => void } {
+  let cancelled = false;
+  const servers = downloadServers();
+  const providers = useProviderStore.getState().providers;
+  const language = preferredLanguageFor(media.tmdbId, media.mediaType);
+  const states: Record<string, SourceCheckState> = {};
+  const found: DownloadSourceOption[] = [];
+  servers.forEach((s) => { states[s.id] = 'checking'; });
+  // Fresh objects each time, so a list filled in later (subtitles) re-renders the picker.
+  const emit = () => { if (!cancelled) onUpdate({ ...states }, rankSourceOptions(found).map((o) => ({ ...o }))); };
+  emit();
+
+  const checkOne = async (server: { id: string; name: string }): Promise<void> => {
+    let option: DownloadSourceOption | null = null;
+    const sniffServer = async (): Promise<DownloadSourceOption | null> => {
+      const provider = providers.find((p) => p.id === server.id);
+      if (!provider) return null;
+      const embedUrl = buildEmbedUrl(media.mediaType === 'tv' ? provider.tvUrl : provider.movieUrl, media);
+      const urls = (await sniffEmbed(embedUrl, SNIFF_CHECK_MS)).filter((u) => !isDecoyUrl(u));
+      if (urls.length === 0) return null;
+      return {
+        providerId: server.id,
+        providerName: server.name,
+        candidates: urls.map((url) => ({ url, kind: kindOf(url), embedUrl, source: 'sniffer' })),
+        languages: [],
+        subtitles: [],
+      };
+    };
+    try {
+      if (DIRECT_EXTRACTORS[server.id]) {
+        const candidates = (await directCandidates(server.id, media, language)).filter((c) => !isDecoyUrl(c.url));
+        if (candidates.length > 0) {
+          option = {
+            providerId: server.id,
+            providerName: server.name,
+            candidates,
+            languages: [...new Set(candidates.map((c) => c.language).filter((l): l is string => !!l))],
+            subtitles: candidates[0].subtitles ?? [],
+          };
+        }
+      } else {
+        option = await sniffServer();
+      }
+    } catch (e: any) {
+      log(`check ${server.id}: ${e?.message ?? e}`);
+    }
+    // Viduki's extractor (its language list) can miss a title its own page still plays; the page
+    // then gives one stream without the language choice, which beats nothing.
+    if (!option && !cancelled && server.id === 'viduki') {
+      try { option = await sniffServer(); } catch { /* nothing, then */ }
+    }
+    if (cancelled) return;
+    states[server.id] = option ? 'found' : 'none';
+    if (option) found.push(option);
+    emit();
+
+    // Subtitles the way the player lists them for this server: its own tracks plus the server's
+    // subtitle API where it has one. Filled in after the server shows as found, so a slow subtitle
+    // lookup never holds up the list.
+    if (option) {
+      const opt = option;
+      try {
+        const subs = await subtitlesFor(media, opt.providerId, opt.candidates[0]?.embedUrl, opt.subtitles);
+        if (!cancelled && subs.length > 0) { opt.subtitles = subs; emit(); }
+      } catch { /* none, then */ }
+    }
+  };
+
+  const done = Promise.all(servers.map(checkOne)).then(() => rankSourceOptions(found));
+  return { done, cancel: () => { cancelled = true; } };
+}
+
+/**
+ * What a found stream offers (qualities, audio tracks, runtime), read from its playlist with the
+ * same headers a download would send. MP4 streams report nothing to choose.
+ */
+export async function inspectDownloadCandidate(candidate: Candidate): Promise<HlsStreamInfo> {
+  if (candidate.kind !== 'hls') {
+    // A direct file: its size is the download size.
+    for (const mode of headerModesFor(candidate.url, candidate.embedUrl, candidate.headers)) {
+      const probe = await probeMp4(candidate.url, makeHeadersFor(candidate.embedUrl, candidate.headers, mode)(candidate.url));
+      if (probe.status === 401 || probe.status === 403) continue;
+      return { heights: [], sizes: probe.size ? { 0: probe.size } : {}, audio: [], seconds: null };
+    }
+    throw new Error('stream refused');
+  }
+  const io = createIo({ key: 'inspect', cancelled: false, inflight: new Set() });
+  let lastErr: any = null;
+  for (const mode of headerModesFor(candidate.url, candidate.embedUrl, candidate.headers)) {
+    try {
+      return await inspectHlsStream(candidate.url, io, makeHeadersFor(candidate.embedUrl, candidate.headers, mode));
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  throw lastErr ?? new Error('stream unreadable');
+}
+
+/**
+ * Streams in `list` for `language`. When the server offers per-language streams and one matches,
+ * only those are kept: the user chose that language, and another language's stream is not a
+ * fallback for it. Otherwise the list is returned as is (the language then picks the audio track
+ * inside the playlist).
+ */
+function orderByLanguage(list: Candidate[], language: string | undefined): Candidate[] {
+  const want = canonAudioLang(language);
+  if (!want) return list;
+  const matching = list.filter((c) => canonAudioLang(c.language) === want);
+  if (matching.length > 0) return [...matching, ...list.filter((c) => !c.language && !matching.includes(c))];
+  return list;
+}
+
+// ─── Season downloads ─────────────────────────────────────────────────────────
+
+/**
+ * Queue several episodes. Every episode is listed at once (as "Queued"), then they download one
+ * after another with the chosen server, quality, language and subtitles, each extracting its own
+ * stream. Cancelling or deleting a queued episode in Downloads skips it; one failed episode does
+ * not stop the rest.
+ */
+export async function downloadEpisodes(
+  base: { tmdbId: number | string; title: string; posterPath: string; imdbId?: string },
+  episodes: { season: number; episode: number }[],
+  choice: {
+    providerId?: string;
+    language?: string;
+    maxHeight?: number;
+    subtitleLangs?: string[];
+    /** Streams already checked for one of the episodes (the one the picker was opened on). */
+    checked?: { season: number; episode: number; source: DownloadSourceOption };
+  },
+): Promise<void> {
+  const store = useDownloadStore.getState();
+  const todo = episodes.filter(({ season, episode }) => {
+    const key = buildDownloadKey({ tmdbId: base.tmdbId, mediaType: 'tv', season, episode });
+    const row = store.downloads.find((d) => d.key === key);
+    return !jobs.has(key) && !(row?.status === 'completed' && row.localUri);
+  });
+  for (const { season, episode } of todo) {
+    const key = buildDownloadKey({ tmdbId: base.tmdbId, mediaType: 'tv', season, episode });
+    const prev = store.downloads.find((d) => d.key === key);
+    store.addDownload({
+      // Keep an earlier copy's file references so the new run can retire them.
+      ...(prev ?? {}),
+      key,
+      tmdbId: base.tmdbId,
+      title: base.title,
+      poster_path: base.posterPath,
+      media_type: 'tv',
+      season,
+      episode,
+      downloadUrl: '',
+      status: 'downloading',
+      stage: 'waiting',
+      progress: 0,
+      error: undefined,
+      language: choice.language,
+    });
+  }
+  for (let i = 0; i < todo.length; i++) {
+    const { season, episode } = todo[i];
+    const key = buildDownloadKey({ tmdbId: base.tmdbId, mediaType: 'tv', season, episode });
+    // Removed (cancelled) while an earlier episode ran.
+    if (!useDownloadStore.getState().downloads.some((d) => d.key === key)) continue;
+    try {
+      await startDownload({
+        tmdbId: base.tmdbId,
+        mediaType: 'tv',
+        title: base.title,
+        posterPath: base.posterPath,
+        season,
+        episode,
+        imdbId: base.imdbId,
+        language: choice.language,
+        providerId: choice.providerId,
+        source: choice.checked && choice.checked.season === season && choice.checked.episode === episode
+          ? choice.checked.source
+          : undefined,
+        maxHeight: choice.maxHeight,
+        subtitleLangs: choice.subtitleLangs,
+      });
+    } catch { /* already marked failed on its row; carry on with the next */ }
   }
 }

@@ -126,7 +126,7 @@ export const useProviderStore = create<ProviderState>((set, get) => ({
 const PROGRESS_PREFIX = 'VIDEO_PROGRESS_';
 
 export const saveProgress = async (
-  tmdbId: number,
+  tmdbId: number | string,
   season: number,
   episode: number,
   seconds: number
@@ -136,7 +136,7 @@ export const saveProgress = async (
 };
 
 export const loadProgress = async (
-  tmdbId: number,
+  tmdbId: number | string,
   season: number,
   episode: number
 ): Promise<number> => {

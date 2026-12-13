@@ -41,6 +41,7 @@ import { useAppStore } from '../../store/appStore';
 import { useThemeTransitionStore } from '../../store/themeTransitionStore';
 import { PROVIDERS } from '../provider/[slug]';
 import { HeroCarousel } from '../../components/ui/HeroCarousel';
+import { ContinueWatchingRow } from '../../components/movies/ContinueWatchingRow';
 import { LinkDevicesSheet } from '../../components/ui/LinkDevicesSheet';
 
 
@@ -899,6 +900,9 @@ export default function HomeScreen() {
     const items: any[] = [
       { id: 'header', type: 'header' },
       { id: 'hero', type: 'hero' },
+      // Straight after the hero: picking something back up beats being recommended something new.
+      // The row renders nothing at all when there is nothing in progress.
+      { id: 'continue', type: 'continue' },
       { id: 'rec', type: 'row', title: selectedGenreIds.length > 0 ? "Recommended For You" : "Recommended", movies: recommended, w: 140, h: 210, rowLoading: recommendedLoading },
       { id: 'trend', type: 'row', title: "Trending Now", movies: trending.slice(0, 15), w: 140, h: 210, rowLoading: trendingLoading },
       { id: 'providers', type: 'providers' },
@@ -961,6 +965,10 @@ export default function HomeScreen() {
         );
       }
       return <HeroCarousel key="hero" movies={trending.slice(0, 6)} />;
+    }
+
+    if (item.type === 'continue') {
+      return <ContinueWatchingRow key="continue" />;
     }
 
     if (item.type === 'providers') {

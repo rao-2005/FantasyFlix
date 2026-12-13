@@ -169,10 +169,26 @@ export function runPageScript<T>(uri: string, script: string, pick: (data: any) 
 const MOBILE_UA =
   'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36';
 
+/**
+ * Mounted hosts, oldest first. Only the oldest renders the pages: the player and the download
+ * sheet each mount one, and two hosts rendering the same job would load every page twice and
+ * settle it twice. When the last host goes, the jobs go with it.
+ */
+const useHosts = create<{ ids: number[] }>(() => ({ ids: [] }));
+let nextHostId = 1;
+
 export function HiddenWebJobsHost() {
   const jobs = useJobs((s) => s.jobs);
-  React.useEffect(() => () => cancelAllWebJobs(), []);
-  if (jobs.length === 0) return null;
+  const [hostId] = React.useState(() => nextHostId++);
+  const primary = useHosts((s) => s.ids[0] === hostId);
+  React.useEffect(() => {
+    useHosts.setState((s) => ({ ids: [...s.ids, hostId] }));
+    return () => {
+      useHosts.setState((s) => ({ ids: s.ids.filter((id) => id !== hostId) }));
+      if (useHosts.getState().ids.length === 0) cancelAllWebJobs();
+    };
+  }, [hostId]);
+  if (!primary || jobs.length === 0) return null;
   return (
     <>
       {jobs.map((job) => (

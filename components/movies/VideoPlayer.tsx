@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { BlurView } from 'expo-blur';
 import { useRouter } from 'expo-router';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Dimensions,
@@ -21,6 +21,7 @@ import * as ScreenOrientation from 'expo-screen-orientation';
 import { Image } from 'expo-image';
 
 import { fetchAnilistId } from '../../api/anilist';
+import { isImdbId } from '../../api/imdb';
 import { fetchMalId } from '../../api/mal';
 import { fetchMovieDetails, fetchSeasonDetails, getImageUrl } from '../../api/tmdb';
 import { isUnreleased, formatReleaseDate, releaseCountdown } from '../../utils/releaseGate';
@@ -30,6 +31,9 @@ const AnimatedExpoImage: any = Animated.createAnimatedComponent(Image);
 import { Theme } from '../../constants/theme';
 import { useHistoryStore } from '../../store/historyStore';
 import { loadProgress, saveProgress, useProviderStore } from '../../store/providerStore';
+import { buildDownloadKey } from '../../store/downloadStore';
+import { completedDownload, offlineSource } from '../../store/downloadService';
+import { titleSettingsKey } from '../../store/titleSettingsStore';
 import { useWatchPartyStore } from '../../store/watchPartyStore';
 import { useContinuityStore } from '../../store/continuityStore';
 import { AppDialog } from '../ui/AppDialog';
@@ -37,6 +41,7 @@ import { AnimatedBottomSheet } from '../ui/AnimatedBottomSheet';
 import { useTheme } from '../../constants/ThemeContext';
 import { CustomPhonePlayer } from './CustomPhonePlayer';
 import {
+  getTmdbId,
   extractVaPlayerStream,
   extractVidRockStream,
   extractVidLinkStream,
@@ -307,7 +312,7 @@ interface Season {
 }
 
 interface DirectExtractParams {
-  tmdbId: number;
+  tmdbId: number | string;
   type: 'movie' | 'tv';
   season?: number;
   episode?: number;
@@ -336,7 +341,8 @@ if (typeof WebAssembly !== 'undefined') {
 }
 
 interface VideoPlayerProps {
-  tmdbId: number;
+  /** TMDB id, or an IMDb "tt…" id for a title TMDB does not carry (regional releases). */
+  tmdbId: number | string;
   imdbId?: string;
   mediaType: 'movie' | 'tv';
   /** Flag for anime content to use specialized streaming links */
@@ -365,8 +371,8 @@ interface VideoPlayerProps {
 }
 
 export function VideoPlayer({
-  tmdbId,
-  imdbId,
+  tmdbId: titleId,
+  imdbId: imdbIdProp,
   mediaType,
   isAnime,
   seasons,
@@ -402,6 +408,39 @@ export function VideoPlayer({
 
   const router = useRouter();
 
+  // ─── Two ids, one title ───────────────────────────────────────────────────
+  // `titleId` is this title's identity, and it may be an IMDb "tt…" id: a regional release that
+  // TMDB has no record of is described by Cinemeta and keyed that way. History, download keys and
+  // the watch-party room all use it, so they stay unique per title.
+  //
+  // Servers, though, are addressed by TMDB id. `tmdbId` below is that numeric id — resolved once
+  // from the IMDb id (cached for the session, shared with every server in the race) and 0 when
+  // TMDB genuinely has nothing, in which case buildEmbedUrl falls back to the IMDb id. Nothing is
+  // searched until it has been resolved, or a race would go out as `/movie/0` and every
+  // TMDB-addressed server would answer with nothing.
+  const imdbId = imdbIdProp || (isImdbId(titleId) ? String(titleId) : undefined);
+  const [tmdbId, setTmdbId] = useState<number>(() => (isImdbId(titleId) ? 0 : Number(titleId) || 0));
+  const [idReady, setIdReady] = useState(() => !isImdbId(titleId));
+  useEffect(() => {
+    if (!isImdbId(titleId)) {
+      setTmdbId(Number(titleId) || 0);
+      setIdReady(true);
+      return;
+    }
+    let live = true;
+    setIdReady(false);
+    getTmdbId(String(titleId), mediaType)
+      .then(found => {
+        if (!live) return;
+        setTmdbId(found);
+        if (found) console.info(`[Player] Resolved ${titleId} -> TMDB ${found}`);
+        else console.warn(`[Player] ${titleId} has no TMDB record; servers get its IMDb id instead`);
+      })
+      .catch(() => {})
+      .finally(() => { if (live) setIdReady(true); });
+    return () => { live = false; };
+  }, [titleId, mediaType]);
+
   const [season, setSeason] = useState(initialSeason || 1);
   const [episode, setEpisode] = useState(initialEpisode || 1);
   const [seasonData, setSeasonData] = useState<any>(null);
@@ -412,14 +451,40 @@ export function VideoPlayer({
    * "no stream found", which reads as a broken app rather than "come back on the 11th".
    */
   const [unreleasedDate, setUnreleasedDate] = useState<string | null>(null);
-  const notReleased = !!unreleasedDate;
+
+  // ─── Downloads come first ─────────────────────────────────────────────────
+  // A downloaded movie or episode always plays from the phone: no server is searched and no
+  // network is needed. Decided once per title/episode, so a download that finishes while the same
+  // episode is streaming does not cut into it.
+  const mediaKey = `${titleId}:${mediaType}:${season}:${episode}`;
+  const downloaded = useMemo(
+    () => completedDownload(buildDownloadKey({ tmdbId: titleId, mediaType, season, episode })),
+    [titleId, mediaType, season, episode],
+  );
+  const [offline, setOffline] = useState<{ key: string; source: { uri: string; subtitles: SubtitleTrack[] } | null } | null>(null);
+  useEffect(() => {
+    if (!downloaded) return;
+    let live = true;
+    // A row whose files are gone gives null, and the title streams as usual.
+    offlineSource(downloaded)
+      .catch(() => null)
+      .then((source) => { if (live) setOffline({ key: mediaKey, source }); });
+    return () => { live = false; };
+  }, [downloaded, mediaKey]);
+  const offlineSrc = offline?.key === mediaKey ? offline.source : null;
+  /** Playing from the phone, or still opening the files. */
+  const isOffline = !!downloaded && (offline?.key !== mediaKey || !!offlineSrc);
+  /** The title/episode whose saved position has been read; a local file opens faster than that. */
+  const [resumeKey, setResumeKey] = useState<string | null>(null);
+
+  const notReleased = !!unreleasedDate && !isOffline;
   const [isLoading, setIsLoading] = useState(true);
   const [isCustomPlayerFullscreen, setIsCustomPlayerFullscreen] = useState(false);
   const isFs = isFullscreenProp || isCustomPlayerFullscreen;
 
   // Watch Party states
   const wpStore = useWatchPartyStore();
-  const isWPActive = wpStore.roomId !== null && wpStore.tmdbId === tmdbId;
+  const isWPActive = wpStore.roomId !== null && String(wpStore.tmdbId) === String(titleId);
 
   const webViewRef = useRef<any>(null);
   const localProgressRef = useRef<number>(0);
@@ -471,11 +536,11 @@ export function VideoPlayer({
   const saveCurrentProgress = useCallback(() => {
     const prog = localProgressRef.current;
     if (prog >= 1) {
-      saveProgress(tmdbId, season, episode, prog);
+      saveProgress(titleId, season, episode, prog);
       const provIndex = providers.findIndex(p => p.id === selectedId);
       const provName = providers[provIndex]?.name;
       addToHistory({
-        id: String(tmdbId),
+        id: String(titleId),
         type: mediaType,
         title,
         thumbnail: posterPath,
@@ -483,11 +548,12 @@ export function VideoPlayer({
         duration: durationRef.current || 0,
         seasonNumber: season,
         episodeNumber: episode,
-        selectedProvider: provName,
-        selectedProviderIndex: provIndex !== -1 ? provIndex : undefined,
+        // No server is involved when the file is on the phone; keep the one streamed from last.
+        selectedProvider: isOffline ? undefined : provName,
+        selectedProviderIndex: isOffline || provIndex === -1 ? undefined : provIndex,
       });
     }
-  }, [tmdbId, mediaType, title, posterPath, season, episode, selectedId, providers]);
+  }, [tmdbId, mediaType, title, posterPath, season, episode, selectedId, providers, isOffline]);
 
   const saveCurrentProgressRef = useRef(saveCurrentProgress);
   useEffect(() => {
@@ -503,18 +569,20 @@ export function VideoPlayer({
       localProgressRef.current = wpStore.timestamp;
       prevRemoteTimestampRef.current = wpStore.timestamp;
       prevRemoteUpdatedAtRef.current = wpStore.lastUpdatedAt;
+      setResumeKey(mediaKey);
     } else if (resumeProgressProp && resumeProgressProp > 0) {
       // Cross-device transfer: use the progress from the remote device
       setResumeAt(resumeProgressProp);
       localProgressRef.current = resumeProgressProp;
       // Also save it locally so it persists
-      saveProgress(tmdbId, season, episode, resumeProgressProp);
+      saveProgress(titleId, season, episode, resumeProgressProp);
+      setResumeKey(mediaKey);
     } else {
-      loadProgress(tmdbId, season, episode).then((val) => {
+      loadProgress(titleId, season, episode).then((val) => {
         // Fall back to unified watch history (covers progress saved while watching offline
         // or under a different id for the same title)
         if (!(val > 0)) {
-          const h = getHistoryItem(tmdbId, title);
+          const h = getHistoryItem(titleId, title);
           const rec = mediaType === 'tv'
             ? (h?.episodes?.[`s${season}e${episode}`]
                 ?? (h?.seasonNumber === season && h?.episodeNumber === episode ? h : undefined))
@@ -523,6 +591,7 @@ export function VideoPlayer({
         }
         setResumeAt(val);
         localProgressRef.current = val;
+        setResumeKey(mediaKey);
         saveCurrentProgressRef.current(); // Save immediately on episode/season switch
       });
     }
@@ -567,7 +636,7 @@ export function VideoPlayer({
       return;
     }
 
-    const item = getHistoryItem(tmdbId);
+    const item = getHistoryItem(titleId);
     if (item && item.selectedProvider) {
       const match = providers.find(p => p.name === item.selectedProvider);
       if (match) {
@@ -782,7 +851,7 @@ export function VideoPlayer({
     if (isUnreleased(epData?.air_date)) {
       return { label: `${label}  · not out yet`, value: epNum };
     }
-    const hItem = historyList.find(h => h.type === mediaType && (String(h.id) === String(tmdbId) || h.aliases?.includes(String(tmdbId)) || h.title === title));
+    const hItem = historyList.find(h => h.type === mediaType && (String(h.id) === String(titleId) || h.aliases?.includes(String(titleId)) || h.title === title));
     const rec = hItem?.episodes?.[`s${season}e${epNum}`]
       ?? (hItem?.seasonNumber === season && hItem?.episodeNumber === epNum ? hItem : undefined);
     if (rec && rec.progress > 0) {
@@ -843,7 +912,7 @@ export function VideoPlayer({
 
   // A watch-party guest must play whatever the host picked, so it never races.
   const isWPGuest = isWPActive && !wpStore.isHost;
-  const raceKey = `${tmdbId}:${mediaType}:${season}:${episode}`;
+  const raceKey = `${titleId}:${mediaType}:${season}:${episode}`;
   // Derived in render, not set by an effect, so a new episode counts as pending on its very first
   // render and the extraction effect cannot slip one sequential attempt in before the race starts.
   const racePending = raceResult?.key !== raceKey;
@@ -906,7 +975,9 @@ export function VideoPlayer({
 
   useEffect(() => {
     if (!providersReady || fallbackToWebPlayer || isWPGuest) return;
+    if (isOffline) return;                            // already on the phone
     if (notReleased) return;                          // not aired yet: nothing to find
+    if (!idReady) return;                             // a "tt…" title: wait for its TMDB id
     if (raceKeyRef.current === raceKey) return;       // already raced this title/episode
 
     const providerList = providersRef.current;
@@ -932,7 +1003,7 @@ export function VideoPlayer({
 
     // The server this title played on last time leads the race and gets a head start; the viewer
     // having picked one by hand counts as an explicit choice and earns the longer grace.
-    const historyItem = getHistoryItem(tmdbId);
+    const historyItem = getHistoryItem(titleId);
     const remembered = historyItem?.selectedProvider
       ? providerList.find(p => p.name === historyItem.selectedProvider)
       : undefined;
@@ -976,7 +1047,7 @@ export function VideoPlayer({
     });
     // No cleanup that cancels the run: a re-render must not abandon a search that is still going.
     // A new title/episode bumps `raceKey`, and the branch below invalidates the previous run.
-  }, [raceKey, providersReady, fallbackToWebPlayer, isWPGuest, notReleased, tmdbId, mediaType, season, episode, imdbId, getHistoryItem, selectProvider]);
+  }, [raceKey, providersReady, fallbackToWebPlayer, isWPGuest, notReleased, isOffline, tmdbId, mediaType, season, episode, imdbId, getHistoryItem, selectProvider]);
 
   // Abandon any in-flight race when the player goes away for good.
   useEffect(() => () => { raceIdRef.current++; }, []);
@@ -1154,6 +1225,25 @@ export function VideoPlayer({
   }, [finishSniffer]);
 
   useEffect(() => {
+    if (isOffline) {
+      snifferDoneRef.current = true;
+      if (snifferTimeoutRef.current) clearTimeout(snifferTimeoutRef.current);
+      setSniffingUrl(null);
+      setIsSniffing(false);
+      setIsExtracting(false);
+      setExtractError(null);
+      setExtractedStreamData(offlineSrc && resumeKey === mediaKey
+        ? {
+            success: true,
+            providerId: 'offline',
+            streamUrls: [offlineSrc.uri],
+            subtitles: offlineSrc.subtitles,
+            selectedLanguage: downloaded?.language,
+          }
+        : null);
+      return;
+    }
+
     if (!selectedProvider || fallbackToWebPlayer) {
       setExtractedStreamData(null);
       setIsExtracting(false);
@@ -1478,7 +1568,7 @@ export function VideoPlayer({
       if (snifferTimeoutRef.current) clearTimeout(snifferTimeoutRef.current);
       if (vidukiTimeoutRef.current) clearTimeout(vidukiTimeoutRef.current);
     };
-  }, [selectedProvider?.id, tmdbId, mediaType, season, episode, imdbId, fallbackToWebPlayer, playerKey, embedUrl, racePending, notReleased]);
+  }, [selectedProvider?.id, tmdbId, mediaType, season, episode, imdbId, fallbackToWebPlayer, playerKey, embedUrl, racePending, notReleased, isOffline, offlineSrc, resumeKey === mediaKey]);
 
   // A failed server is not the end. After a manual pick, fall back to the race's winner (as desktop
   // falls back into the parallel search). In auto mode after the race found nothing, move on to the
@@ -1661,7 +1751,7 @@ export function VideoPlayer({
 
       // vidnest.fun  →  MEDIA_DATA
       if (data?.type === 'MEDIA_DATA') {
-        const entry = data.data?.[String(tmdbId)];
+        const entry = data.data?.[String(titleId)] ?? data.data?.[String(tmdbId)];
         if (entry) {
           const watched =
             entry.progress?.watched ??
@@ -1781,6 +1871,8 @@ export function VideoPlayer({
 
         {isCustomPlayerActive && extractedStreamData?.streamUrls ? (
           <CustomPhonePlayer
+            offline={extractedStreamData.providerId === 'offline'}
+            settingsKey={titleSettingsKey(mediaType, tmdbId)}
             streamUrls={extractedStreamData.streamUrls}
             segments={segments}
             languages={extractedStreamData.languages}
@@ -1856,6 +1948,11 @@ export function VideoPlayer({
             }}
             onAllMirrorsFailed={() => {
               setExtractedStreamData(null);
+              if (isOffline) {
+                console.warn('[Player] The downloaded file could not be played; streaming instead');
+                setOffline({ key: mediaKey, source: null });
+                return;
+              }
               setExtractError(`All stream mirrors failed on ${selectedProvider?.name || 'this server'}.`);
             }}
             isWPActive={isWPActive}
@@ -1865,6 +1962,8 @@ export function VideoPlayer({
             targetMirrorIndex={isWPActive && !wpStore.isHost ? wpStore.mirror : undefined}
             autoPlay={isWPActive && !wpStore.isHost ? wpStore.isPlaying : true}
           />
+        ) : isOffline ? (
+          <View style={styles.overlay}><ActivityIndicator size="large" color={accentColor} /></View>
         ) : notReleased ? (
           // Not aired yet: no embed is loaded and no server is searched. The date is the answer.
           <View style={styles.overlay}>
@@ -2140,7 +2239,7 @@ export function VideoPlayer({
         )}
 
         {/* Loading */}
-        {isLoading && (
+        {isLoading && !isOffline && (
           <View style={styles.overlay} pointerEvents="none">
             {posterPath && (
               <AnimatedExpoImage
@@ -2256,6 +2355,12 @@ export function VideoPlayer({
             states in its server list): checking → spinner, failed → dimmed, works → check. Nothing is
             filled until the search has chosen, so the highlight never points at a server that is not
             what is playing. */}
+        {isOffline ? (
+          <View style={styles.offlineRow}>
+            <Ionicons name="download-outline" size={16} color={subColor} />
+            <Text style={[styles.pillText, { color: subColor }]}>Playing from your downloads</Text>
+          </View>
+        ) : (
         <ScrollView
           ref={pillScrollRef}
           horizontal
@@ -2300,6 +2405,7 @@ export function VideoPlayer({
             );
           })}
         </ScrollView>
+        )}
       </View>
       )}
 
@@ -2586,6 +2692,13 @@ const styles = StyleSheet.create({
   },
 
   // Provider pills
+  offlineRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 16,
+    minHeight: 34,
+  },
   providerRow: {
     paddingHorizontal: 16,
     gap: 8,

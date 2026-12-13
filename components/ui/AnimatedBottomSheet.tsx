@@ -15,6 +15,8 @@ interface AnimatedBottomSheetProps {
   onClose: () => void;
   title?: string;
   children: React.ReactNode;
+  /** Sheet height as a share of the window. Default 0.55. */
+  heightRatio?: number;
 }
 
 export const AnimatedBottomSheet: React.FC<AnimatedBottomSheetProps> = ({
@@ -22,11 +24,12 @@ export const AnimatedBottomSheet: React.FC<AnimatedBottomSheetProps> = ({
   onClose,
   title,
   children,
+  heightRatio = 0.55,
 }) => {
   const theme = useTheme();
   // Always read live window dimensions — works in portrait AND landscape/fullscreen
   const { height: windowHeight } = useWindowDimensions();
-  const SHEET_HEIGHT = windowHeight * 0.55;
+  const SHEET_HEIGHT = windowHeight * heightRatio;
 
   const translateY = useSharedValue(windowHeight);
   const backdropOpacity = useSharedValue(0);
@@ -35,8 +38,8 @@ export const AnimatedBottomSheet: React.FC<AnimatedBottomSheetProps> = ({
 
   // Keep shared values in sync with window height changes (orientation changes)
   useEffect(() => {
-    dismissThresholdSV.value = windowHeight * 0.55 * 0.4;
-  }, [windowHeight]);
+    dismissThresholdSV.value = windowHeight * heightRatio * 0.4;
+  }, [windowHeight, heightRatio]);
 
   // Open / close animations
   useEffect(() => {

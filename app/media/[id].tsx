@@ -4,13 +4,14 @@ import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import React, { useEffect, useState, useRef, useMemo } from 'react';
+import React, { useEffect, useState, useRef, useMemo, useCallback } from 'react';
 import {
   Dimensions,
   Platform,
   ScrollView,
   StyleSheet,
   Text,
+  ActivityIndicator,
   TouchableOpacity,
   View,
   Alert,
@@ -39,7 +40,7 @@ import { useTheme } from '../../constants/ThemeContext';
 import { useAppStore } from '../../store/appStore';
 import { useHistoryStore, historyMatches } from '../../store/historyStore';
 import { useDownloadStore, buildDownloadKey, DownloadItem } from '../../store/downloadStore';
-import { startDownload } from '../../store/downloadService';
+import { DownloadSheet, DownloadSheetTarget } from '../../components/movies/DownloadSheet';
 import BetaTag from '../../components/ui/BetaTag';
 
 // Portrait width even if this module loads while the phone is landscape (fullscreen playback).
@@ -99,6 +100,7 @@ export default function MediaDetailsScreen() {
     resumeProgress,
     resumeProvider,
     resumeProviderIndex,
+    openDownload,
   } = useLocalSearchParams();
   
   const historyList = useHistoryStore(s => s.history);
@@ -240,16 +242,21 @@ export default function MediaDetailsScreen() {
       // IMDb/Cinemeta search path builds entries keyed by IMDb id. `Number('tt…')` is NaN, so this
       // used to 404 and report a network problem. Resolve it first; the /find lookup also tells us
       // the real media type, which the party may have guessed wrong.
-      let numericId = Number(id);
+      let numericId: number | string = Number(id);
       if (typeof id === 'string' && id.startsWith('tt')) {
         const resolved = await findTmdbByImdbId(id, controller.signal);
         if (controller.signal.aborted) return;
-        if (!resolved) {
-          setError('Unable to load details. Please check your internet connection.');
-          return;
+        if (resolved) {
+          numericId = resolved.tmdbId;
+          fetchType = resolved.type;
+        } else {
+          // TMDB genuinely does not carry this title — routine for regional releases, and the
+          // reason this screen used to blame the network for them. Keep the IMDb id and let
+          // fetchMovieDetails describe it from Cinemeta instead. Everything downstream (player,
+          // downloads, subtitles) is addressed by both ids, so it plays from here.
+          console.warn(`[MediaDetails] ${id} is not on TMDB; loading it from IMDb/Cinemeta`);
+          numericId = id;
         }
-        numericId = resolved.tmdbId;
-        fetchType = resolved.type;
       }
       let data        = await fetchMovieDetails(numericId, fetchType as 'movie' | 'tv', controller.signal);
       // A watch-party room or a continuity broadcast can carry the wrong media type (or none at
@@ -273,7 +280,9 @@ export default function MediaDetailsScreen() {
           const tmdb = useTmdbStatusStore.getState();
           const healthy = await tmdb.recheck();
           if (!healthy) {
-            setError('TMDB is currently down. Tap Try Again to re-check.');
+            setError(useTmdbStatusStore.getState().status === 'offline'
+              ? 'You are offline. Connect to the internet and try again.'
+              : 'TMDB is currently down. Tap Try Again to re-check.');
           } else {
             setError('Unable to load details. Please check your internet connection.');
           }
@@ -361,22 +370,65 @@ export default function MediaDetailsScreen() {
       Alert.alert('Already Downloaded', 'This item has been downloaded. Check your downloads page.');
       return;
     }
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    // Fire-and-forget — the download runs in the background even if the user
-    // navigates away from this screen. Errors are silently handled by the store.
-    startDownload({
+    Haptics.selectionAsync().catch(() => {});
+    // The picker checks every server at once, then starts the download in the background; it
+    // keeps running if the user leaves this screen.
+    setDownloadSheetOpen(true);
+  };
+
+  const [downloadSheetOpen, setDownloadSheetOpen] = useState(false);
+
+  // "Try again" on a failed download lands here with openDownload=1: open the picker once the
+  // title has loaded, for the season and episode that failed.
+  const openedDownloadRef = useRef(false);
+  useEffect(() => {
+    if (openDownload !== '1' || openedDownloadRef.current || !movie) return;
+    openedDownloadRef.current = true;
+    handleDownload();
+    // handleDownload reads current state; this only has to run once, when the title is ready.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openDownload, movie]);
+  // Stable while the sheet is open, so a re-render does not restart the server check.
+  const downloadTarget = useMemo<DownloadSheetTarget | null>(() => {
+    if (!movie) return null;
+    return {
       tmdbId: movie.id,
       mediaType,
       title: movie.title || movie.name,
       posterPath: movie.poster_path,
+      imdbId: movie.imdb_id || movie.external_ids?.imdb_id,
       season: mediaType === 'tv' ? season : undefined,
       episode: mediaType === 'tv' ? episode : undefined,
-      imdbId: movie.imdb_id || movie.external_ids?.imdb_id,
-    }).catch(() => {
-      // Error is already written to the store; no alert needed since user
-      // may have navigated away by now.
-    });
-  };
+    };
+  }, [movie?.id, movie?.title, movie?.name, movie?.poster_path, movie?.imdb_id, movie?.external_ids?.imdb_id, mediaType, season, episode]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // With no connection the details cannot load, but a download of this title still plays: the
+  // episode that was asked for, else the last one watched, else the first one saved.
+  const offlineDownload = useMemo(() => {
+    if (movie) return undefined;
+    const saved = downloads
+      .filter(d => String(d.tmdbId) === String(id) && d.status === 'completed' && !!d.localUri && (!type || d.media_type === type))
+      .sort((a, b) => (a.season ?? 0) - (b.season ?? 0) || (a.episode ?? 0) - (b.episode ?? 0));
+    return saved.find(d => d.media_type === 'movie' || (d.season === season && d.episode === episode))
+      ?? (initialEpisode ? undefined : saved[0]);
+  }, [movie, downloads, id, type, season, episode, initialEpisode]);
+  const playOffline = useCallback(() => {
+    if (offlineDownload) router.replace({ pathname: '/local-player', params: { key: offlineDownload.key } } as any);
+  }, [offlineDownload, router]);
+  // Back online after failing to load: try again without being asked.
+  const tmdbStatus = useTmdbStatusStore(s => s.status);
+  const wasOfflineRef = useRef(false);
+  useEffect(() => {
+    if (tmdbStatus === 'offline') wasOfflineRef.current = true;
+    else if (tmdbStatus === 'up' && wasOfflineRef.current) {
+      wasOfflineRef.current = false;
+      if (error) load();
+    }
+  }, [tmdbStatus, error]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Asked to play straight away (continue watching): do that rather than show an error.
+  useEffect(() => {
+    if (error && autoPlay === 'true') playOffline();
+  }, [error, autoPlay, playOffline]);
 
   // ─── Loading skeleton ────────────────────────────────────────────────────
   if (loading || !movie) {
@@ -404,6 +456,15 @@ export default function MediaDetailsScreen() {
             >
               <Text style={{ color: '#000', fontFamily: theme.typography.fontFamily.bodyBold }}>Retry</Text>
             </TouchableOpacity>
+            {offlineDownload && (
+              <TouchableOpacity onPress={playOffline} style={{ marginTop: 12, paddingHorizontal: 30, paddingVertical: 12 }}>
+                <Text style={{ color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.bodyBold }}>
+                  {offlineDownload.media_type === 'tv'
+                    ? `Play downloaded S${offlineDownload.season}:E${offlineDownload.episode}`
+                    : 'Play download'}
+                </Text>
+              </TouchableOpacity>
+            )}
           </View>
         ) : (
           <>
@@ -513,11 +574,28 @@ export default function MediaDetailsScreen() {
                 />
               </Svg>
             )}
-            <Ionicons
-              name={dlStatus === 'completed' ? 'checkmark-circle' : dlStatus === 'error' ? 'alert-circle' : 'cloud-download-outline'}
-              size={22}
-              color={dlStatus === 'completed' ? '#34C759' : dlStatus === 'error' ? '#FF3B30' : '#FFF'}
-            />
+            {dlStatus === 'downloading' ? (
+              // Live percentage inside the ring; a queued or still-searching download has no
+              // percentage yet, so it shows a small spinner instead of "0%".
+              currentDownload?.stage === 'downloading' || currentDownload?.stage === 'finalizing' || dlProgress > 0 ? (
+                <Text
+                  style={styles.dlPercent}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  accessibilityLabel={`Downloading, ${Math.floor(dlProgress * 100)} percent`}
+                >
+                  {Math.floor(dlProgress * 100)}%
+                </Text>
+              ) : (
+                <ActivityIndicator size="small" color="#FFF" accessibilityLabel="Preparing download" />
+              )
+            ) : (
+              <Ionicons
+                name={dlStatus === 'completed' ? 'checkmark-circle' : dlStatus === 'error' ? 'alert-circle' : 'cloud-download-outline'}
+                size={22}
+                color={dlStatus === 'completed' ? '#34C759' : dlStatus === 'error' ? '#FF3B30' : '#FFF'}
+              />
+            )}
           </TouchableOpacity>
             <BetaTag
               compact
@@ -766,6 +844,11 @@ export default function MediaDetailsScreen() {
         </View>
       </Animated.ScrollView>
       <ThemeTransitionOverlay isDark={isDark} />
+      <DownloadSheet
+        visible={downloadSheetOpen}
+        onClose={() => setDownloadSheetOpen(false)}
+        target={downloadTarget}
+      />
     </View>
   );
 }
@@ -786,6 +869,14 @@ const styles = StyleSheet.create({
     left: 20,
     right: 20,
     zIndex: 100,
+  },
+  dlPercent: {
+    color: '#FFF',
+    fontSize: 11,
+    fontFamily: 'Inter-Bold',
+    fontVariant: ['tabular-nums'],
+    width: 30,
+    textAlign: 'center',
   },
   iconButton: {
     width: 44,

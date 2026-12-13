@@ -5,7 +5,7 @@ import { createJSONStorage, persist } from 'zustand/middleware';
 export interface DownloadItem {
   /** Unique key: tmdbId_movie  or  tmdbId_tvS1E2 */
   key: string;
-  tmdbId: number;
+  tmdbId: number | string;
   title: string;
   poster_path: string;
   media_type: 'movie' | 'tv';
@@ -22,8 +22,30 @@ export interface DownloadItem {
   sizeBytes?: number;
   /** Runtime of an HLS download in seconds (from EXTINF sums) */
   durationSeconds?: number;
+  /** 0..1 */
   progress?: number;
-  status?: 'downloading' | 'completed' | 'error';
+  /** 'cancelled' is transient: updateDownload removes the row instead of storing it. */
+  status?: 'downloading' | 'completed' | 'error' | 'cancelled';
+  /** What a running download is doing: queued behind another extraction, finding the stream, transferring, or moving files into place. */
+  stage?: 'waiting' | 'finding' | 'downloading' | 'finalizing';
+  /** Why the download failed, for the user. */
+  error?: string;
+  /** Bytes received so far (running downloads). */
+  downloadedBytes?: number;
+  /** Estimated total size; exact only once finished. */
+  totalBytes?: number;
+  /** Smoothed transfer speed in bytes/s. */
+  speed?: number;
+  /** True while the transfer is paused on a lost connection; it resumes by itself. */
+  waitingForNetwork?: boolean;
+  /** Audio language of the download, when the stream offered a choice. */
+  language?: string;
+  /** Video quality label, e.g. "1080p". */
+  quality?: string;
+  /** Subtitle file of downloads made before several could be saved; newer ones use `subtitles`. */
+  subtitleUri?: string;
+  /** Subtitle files saved with the download (.vtt or .srt), in the order they were picked. */
+  subtitles?: { label: string; lang: string; uri: string }[];
 }
 
 interface DownloadState {
@@ -55,6 +77,11 @@ export const useDownloadStore = create<DownloadState>()(
       },
 
       updateDownload: (key, data) => {
+        // A cancelled download leaves no trace: it is removed, not kept as a "cancelled" row.
+        if (data.status === 'cancelled') {
+          set((state) => ({ downloads: state.downloads.filter((d) => d.key !== key) }));
+          return;
+        }
         set((state) => ({
           downloads: state.downloads.map((d) => 
             d.key === key ? { ...d, ...data } : d
@@ -71,13 +98,25 @@ export const useDownloadStore = create<DownloadState>()(
     {
       name: 'downloads-storage',
       storage: createJSONStorage(() => AsyncStorage),
+      // A row still "downloading" when the app starts was cut off when the app last closed: the
+      // work that was running it is gone (its temporary files are swept on launch). Show it as
+      // failed so it can be retried, instead of a progress bar that never moves.
+      merge: (persisted: any, current) => ({
+        ...current,
+        ...(persisted ?? {}),
+        downloads: ((persisted?.downloads ?? []) as DownloadItem[])
+          .filter((d) => d.status !== 'cancelled')
+          .map((d) => d.status === 'downloading'
+            ? { ...d, status: 'error' as const, error: 'Interrupted when the app closed', stage: undefined, speed: 0, waitingForNetwork: false, progress: 0 }
+            : d),
+      }),
     }
   )
 );
 
 /** Build a vidvault URL for the given media */
 export function buildVidVaultUrl(params: {
-  tmdbId: number;
+  tmdbId: number | string;
   mediaType: 'movie' | 'tv';
   season?: number;
   episode?: number;
@@ -91,7 +130,8 @@ export function buildVidVaultUrl(params: {
 
 /** Build a canonical download key */
 export function buildDownloadKey(params: {
-  tmdbId: number;
+  /** TMDB id, or an IMDb "tt…" id for a title TMDB does not carry. */
+  tmdbId: number | string;
   mediaType: 'movie' | 'tv';
   season?: number;
   episode?: number;

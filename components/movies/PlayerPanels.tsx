@@ -61,6 +61,8 @@ export interface PlayerPanelProps {
   // Subtitles
   subtitles: Array<{ label: string }>;
   selectedSubtitleIndex: number;
+  /** Playing a download: there are no servers or other qualities to point to. */
+  offline?: boolean;
   onSelectSubtitle: (index: number) => void;
   // Speed
   selectedSpeed: number;
@@ -213,7 +215,11 @@ function PanelBody(p: PlayerPanelProps & { panel: PanelKind; twoColumn: boolean 
         ) : (
           <>
             <Row label={p.currentLanguage || 'Original'} selected onPress={() => {}} accentColor={accentColor} />
-            <Text style={styles.note}>This source has one audio track. For other languages, pick a multi-language server (Viduki, FilmU, Vidora) from the server list below the player.</Text>
+            <Text style={styles.note}>
+              {p.offline
+                ? 'This is the audio saved with the download.'
+                : 'This source has one audio track. For other languages, pick a multi-language server (Viduki, FilmU, Vidora) from the server list below the player.'}
+            </Text>
           </>
         )}
       </Section>

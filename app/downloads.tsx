@@ -1,33 +1,47 @@
 import { Feather, Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { useRouter } from 'expo-router';
-import React, { useCallback, useEffect, useState } from 'react';
+import { gsap } from 'gsap';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
-  FlatList,
   Image,
   Platform,
+  Pressable,
+  SectionList,
   StyleSheet,
   Text,
   TouchableOpacity,
   View,
 } from 'react-native';
+import Animated, {
+  useAnimatedStyle,
+  useReducedMotion,
+  useSharedValue,
+  type SharedValue,
+} from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { getImageUrl } from '../api/tmdb';
 import { useTheme } from '../constants/ThemeContext';
-import { useAppStore } from '../store/appStore';
+import type { ThemeTokens } from '../themes';
 import { DownloadItem, formatBytes, formatDuration, useDownloadStore } from '../store/downloadStore';
-import { EmptyState } from '../components/ui/EmptyState';
+import { cancelDownload, deleteDownloadFiles, resolvePlayableUri } from '../store/downloadService';
 import BetaTag from '../components/ui/BetaTag';
-import { AnimatedButton } from '../components/ui/AnimatedButton';
-import { AnimatedCard } from '../components/ui/AnimatedCard';
+
+type SectionKey = 'active' | 'ready' | 'failed';
+interface Section { key: SectionKey; title: string; data: DownloadItem[] }
+
+/** Rows that mount within this long of the screen opening take part in the entrance. */
+const ENTRANCE_WINDOW_MS = 700;
 
 export default function DownloadsScreen() {
   const router = useRouter();
   const theme = useTheme();
+  const reduceMotion = useReducedMotion();
   const downloads = useDownloadStore((s) => s.downloads);
   const removeDownload = useDownloadStore((s) => s.removeDownload);
   const clearDownloads = useDownloadStore((s) => s.clearDownloads);
+  const openedAt = useRef(Date.now()).current;
 
   // Downloads started before sizeBytes existed (older builds) have no stored
   // size. Best-effort backfill: stat the local file once and remember it.
@@ -50,250 +64,386 @@ export default function DownloadsScreen() {
     return () => { active = false; };
   }, [downloads]);
 
-  const fileSizeFor = (item: DownloadItem) =>
-    item.sizeBytes || backfilledSizes[item.key];
+  const sizeOf = useCallback(
+    (item: DownloadItem) => item.sizeBytes || backfilledSizes[item.key] || 0,
+    [backfilledSizes],
+  );
 
-  const handleOpen = useCallback((item: DownloadItem) => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-    if (item.status === 'completed' && item.localUri) {
-      router.push({
-        pathname: '/local-player',
-        params: {
-          filePath: item.localUri, title: item.title,
-          tmdbId: String(item.tmdbId), mediaType: item.media_type, poster: item.poster_path,
-          ...(item.media_type === 'tv' && { season: String(item.season ?? 1), episode: String(item.episode ?? 1) }),
-        }
-      } as any);
-    } else if (item.status === 'downloading') {
-      Alert.alert('Downloading', 'Please wait for the download to finish.');
-    } else if (item.status === 'error') {
-      Alert.alert('Download Failed', 'This download failed. You can remove it and try again.');
-    } else {
-      router.push({
-        pathname: `/media/${item.tmdbId}` as any,
-        params: {
-          type: item.media_type,
-          ...(item.media_type === 'tv' && {
-            initialSeason: item.season,
-            initialEpisode: item.episode,
-          }),
-        },
-      });
-    }
+  // What matters most comes first: what is still downloading, then what can be watched,
+  // then what needs another try. Newest first inside each group.
+  const sections = useMemo<Section[]>(() => {
+    const byNewest = (a: DownloadItem, b: DownloadItem) => b.addedAt - a.addedAt;
+    const active = downloads.filter(d => d.status === 'downloading').sort(byNewest);
+    const failed = downloads.filter(d => d.status === 'error').sort(byNewest);
+    const ready = downloads.filter(d => d.status !== 'downloading' && d.status !== 'error').sort(byNewest);
+    return ([
+      { key: 'active', title: 'Downloading', data: active },
+      { key: 'ready', title: 'Ready to watch', data: ready },
+      { key: 'failed', title: 'Could not finish', data: failed },
+    ] as Section[]).filter(s => s.data.length > 0);
+  }, [downloads]);
+
+  const summary = useMemo(() => {
+    const active = downloads.filter(d => d.status === 'downloading').length;
+    const ready = downloads.filter(d => d.status === 'completed' && d.localUri);
+    const used = ready.reduce((sum, d) => sum + sizeOf(d), 0);
+    const parts: string[] = [];
+    if (active) parts.push(`${active} downloading`);
+    if (ready.length) parts.push(`${ready.length} ready to watch`);
+    if (used > 0) parts.push(`${formatBytes(used)} on this phone`);
+    return parts.join(', ');
+  }, [downloads, sizeOf]);
+
+  const openTitle = useCallback((item: DownloadItem, retry = false) => {
+    router.push({
+      pathname: `/media/${item.tmdbId}` as any,
+      params: {
+        type: item.media_type,
+        ...(retry && { openDownload: '1' }),
+        ...(item.media_type === 'tv' && {
+          initialSeason: item.season,
+          initialEpisode: item.episode,
+        }),
+      },
+    });
   }, [router]);
 
-  const handleDelete = useCallback((key: string) => {
+  const handleOpen = useCallback(async (item: DownloadItem) => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    if (item.status === 'completed' && item.localUri) {
+      // Finds the file even if iOS moved the app container since it was downloaded.
+      if (!(await resolvePlayableUri(item))) {
+        Alert.alert('File missing', 'This download is no longer on your phone. Remove it and download it again.', [
+          { text: 'Keep', style: 'cancel' },
+          { text: 'Remove', style: 'destructive', onPress: () => removeDownload(item.key) },
+        ]);
+        return;
+      }
+      router.push({ pathname: '/local-player', params: { key: item.key } } as any);
+    } else if (item.status === 'downloading') {
+      Alert.alert('Still downloading', 'You can watch this once it finishes.', [
+        { text: 'Keep downloading', style: 'cancel' },
+        { text: 'Stop download', style: 'destructive', onPress: () => { cancelDownload(item.key); } },
+      ]);
+    } else if (item.status === 'error') {
+      // Straight back to the download picker for this title and episode.
+      openTitle(item, true);
+    } else {
+      openTitle(item);
+    }
+  }, [router, openTitle, removeDownload]);
+
+  const handleDelete = useCallback((item: DownloadItem) => {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
-    Alert.alert('Remove Download', 'Remove this item and delete the file from your device?', [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Remove', style: 'destructive', onPress: async () => {
-        // Delete local file(s). HLS downloads live in a whole folder
-        // (index.m3u8 + segments) — remove the folder; single files remove direct.
-        const item = downloads.find(d => d.key === key);
-        try {
-          const FileSystem = require('expo-file-system/legacy');
-          if (item?.folderUri) {
-            const info = await FileSystem.getInfoAsync(item.folderUri);
-            if (info.exists) await FileSystem.deleteAsync(item.folderUri, { idempotent: true });
-          } else if (item?.localUri) {
-            const info = await FileSystem.getInfoAsync(item.localUri);
-            if (info.exists) await FileSystem.deleteAsync(item.localUri, { idempotent: true });
-          }
-        } catch (e) { /* ignore cleanup errors */ }
-        removeDownload(key);
-      }},
-    ]);
-  }, [removeDownload, downloads]);
+    const running = item.status === 'downloading';
+    Alert.alert(
+      running ? 'Stop download' : 'Remove download',
+      running ? 'Stop this download and delete what has been saved so far?' : 'Delete this file from your phone?',
+      [
+        { text: running ? 'Keep downloading' : 'Cancel', style: 'cancel' },
+        { text: running ? 'Stop' : 'Remove', style: 'destructive', onPress: async () => {
+          // Cancels a running download, then deletes the HLS folder or the single file.
+          // Only paths inside the app's Downloads folder are ever deleted.
+          try { await deleteDownloadFiles(item); } catch { /* ignore cleanup errors */ }
+          removeDownload(item.key);
+        }},
+      ],
+    );
+  }, [removeDownload]);
 
   const handleClearAll = useCallback(() => {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
-    Alert.alert('Clear All Downloads', 'Remove all items from your downloads list?', [
+    Alert.alert('Remove all downloads', 'Stop running downloads and delete every downloaded file from your phone?', [
       { text: 'Cancel', style: 'cancel' },
-      { text: 'Clear All', style: 'destructive', onPress: clearDownloads },
+      { text: 'Remove all', style: 'destructive', onPress: async () => {
+        for (const item of downloads) {
+          try { await deleteDownloadFiles(item); } catch { /* ignore cleanup errors */ }
+        }
+        clearDownloads();
+      }},
     ]);
-  }, [clearDownloads]);
+  }, [clearDownloads, downloads]);
 
-  const renderItem = useCallback(({ item, index }: { item: DownloadItem, index: number }) => {
-    const sizeB = fileSizeFor(item);
-    const durLabel = item.durationSeconds ? formatDuration(item.durationSeconds) : '';
-    return (    <AnimatedButton
-      style={[styles.card, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
-      onPress={() => handleOpen(item)}
-      onLongPress={() => handleDelete(item.key)}
-      accessibilityLabel={`Open download ${item.title}`}
-    >
-      {/* 1px Inner-Light Rim */}
-      <View style={[styles.rimLightBorder, { borderColor: theme.colors.rimLight }]} pointerEvents="none" />
+  // Position of each row across all sections, for the one staggered entrance.
+  const orderOf = useMemo(() => {
+    const map: Record<string, number> = {};
+    let i = 0;
+    for (const s of sections) for (const d of s.data) map[d.key] = i++;
+    return map;
+  }, [sections]);
 
-      <View style={styles.posterWrap}>
-        <Image
-          source={{ uri: getImageUrl(item.poster_path, 'w500') || '' }}
-          style={styles.poster}
-          resizeMode="cover"
-        />
-        <View style={styles.playOverlay}>
-          <Ionicons name="cloud-download" size={22} color="#FFF" />
-        </View>
-      </View>
-      
-      <View style={styles.info}>
-        <Text style={[styles.cardTitle, { color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.bodyBold }]} numberOfLines={2}>
-          {item.title}
-        </Text>
-        {item.media_type === 'tv' && (
-          <Text style={[styles.episode, { color: theme.colors.accent, fontFamily: theme.typography.fontFamily.bodyBold }]}>
-            Season {item.season} · Episode {item.episode}
-          </Text>
-        )}
-        <Text style={[styles.meta, { color: theme.colors.textSecondary, fontFamily: theme.typography.fontFamily.body }]}>
-          {item.media_type === 'movie' ? '🎬 Movie' : '📺 TV Series'} · {new Date(item.addedAt).toLocaleDateString()}
-        </Text>
-        
-        {item.status === 'downloading' && (
-          <View style={{ marginTop: 6 }}>
-            <View style={{ height: 4, backgroundColor: 'rgba(255,255,255,0.1)', borderRadius: 2, overflow: 'hidden' }}>
-              <View style={{ width: `${(item.progress || 0) * 100}%`, height: '100%', backgroundColor: theme.colors.accent }} />
-            </View>
-            <Text style={{ fontSize: 11, color: theme.colors.accent, marginTop: 4, fontFamily: theme.typography.fontFamily.bodyMedium }}>
-              Downloading... {Math.round((item.progress || 0) * 100)}%
-            </Text>
-          </View>
-        )}
-        {item.status === 'error' && (
-          <Text style={{ fontSize: 11, color: theme.colors.error, marginTop: 4, fontFamily: theme.typography.fontFamily.bodyMedium }}>
-            Download Failed
-          </Text>
-        )}
-        {item.status === 'completed' && (sizeB > 0 || durLabel) && (
-          <Text style={{ fontSize: 11, color: theme.colors.textMuted, marginTop: 4, fontFamily: theme.typography.fontFamily.bodyMedium }}>
-            {durLabel}{durLabel && sizeB > 0 ? ' · ' : ''}{sizeB > 0 ? formatBytes(sizeB) : ''}
-          </Text>
-        )}
-      </View>
+  const renderItem = useCallback(({ item }: { item: DownloadItem }) => (
+    <DownloadRow
+      item={item}
+      theme={theme}
+      sizeBytes={sizeOf(item)}
+      enterDelay={!reduceMotion && Date.now() - openedAt < ENTRANCE_WINDOW_MS ? Math.min(orderOf[item.key] ?? 0, 8) * 0.045 : null}
+      reduceMotion={reduceMotion}
+      onOpen={handleOpen}
+      onDelete={handleDelete}
+    />
+  ), [theme, sizeOf, reduceMotion, openedAt, orderOf, handleOpen, handleDelete]);
 
-      <View style={styles.actions}>
-        <TouchableOpacity
-          onPress={() => handleOpen(item)}
-          style={[styles.openBtn, { backgroundColor: item.status === 'downloading' ? theme.colors.textSecondary : theme.colors.accent }]}
-        >
-          <Text style={[styles.openBtnText, { color: item.status === 'downloading' ? '#FFF' : '#000', fontFamily: theme.typography.fontFamily.bodyBold }]}>
-            {item.status === 'downloading' ? 'Wait' : (item.localUri ? 'Play' : 'Online')}
-          </Text>
-        </TouchableOpacity>
-        <TouchableOpacity onPress={() => handleDelete(item.key)} style={styles.deleteBtn}>
-          <Feather name="trash-2" size={18} color={theme.colors.textSecondary} />
-        </TouchableOpacity>
-      </View>
-    </AnimatedButton>
-    );
-  }, [theme, handleOpen, handleDelete, fileSizeFor]);
+  const fonts = theme.typography.fontFamily;
 
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: theme.colors.bg }]} edges={['top']}>
-      {/* Header */}
-      <View style={styles.header}>
+      <View style={styles.topBar}>
         <TouchableOpacity
           onPress={() => router.back()}
           hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
-          style={styles.backBtn}
+          accessibilityRole="button"
+          accessibilityLabel="Back"
         >
-          <Ionicons
-            name={Platform.OS === 'ios' ? 'chevron-back' : 'arrow-back'}
-            size={24}
-            color={theme.colors.textPrimary}
-          />
+          <Ionicons name={Platform.OS === 'ios' ? 'chevron-back' : 'arrow-back'} size={24} color={theme.colors.textPrimary} />
         </TouchableOpacity>
-        {/* The title kept flex:1 to centre itself between the back and Clear buttons; that job
-            moves to this row so the pill rides beside it instead of being pushed off. */}
-        <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
-          <Text style={[styles.headerTitle, { flex: 0, color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.hero }]}>
-            My Downloads
-          </Text>
-          <BetaTag color={theme.colors.accent} />
-        </View>
-        {downloads.length > 0 ? (
-          <TouchableOpacity onPress={handleClearAll} style={styles.clearAllBtn}>
-            <Text style={[styles.clearAllText, { color: theme.colors.accent, fontFamily: theme.typography.fontFamily.bodyBold }]}>Clear</Text>
+        {downloads.length > 0 && (
+          <TouchableOpacity onPress={handleClearAll} hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }} accessibilityRole="button">
+            <Text style={[styles.clearText, { color: theme.colors.textSecondary, fontFamily: fonts.bodyMedium }]}>Remove all</Text>
           </TouchableOpacity>
-        ) : (
-          <View style={styles.clearAllBtn} />
         )}
       </View>
 
+      <View style={styles.heading}>
+        <View style={styles.titleRow}>
+          <Text style={[styles.title, { color: theme.colors.textPrimary, fontFamily: fonts.hero }]} accessibilityRole="header">
+            Downloads
+          </Text>
+          <BetaTag color={theme.colors.accent} />
+        </View>
+        {summary ? (
+          <Text style={[styles.summary, { color: theme.colors.textSecondary, fontFamily: fonts.body }]}>{summary}</Text>
+        ) : null}
+      </View>
+
       {downloads.length === 0 ? (
-        <EmptyState
-          title="No Downloads Yet"
-          description="Tap the Download button inside any movie or series video player controls to save it here for offline viewing."
-        />
+        <View style={styles.empty}>
+          <Text style={[styles.emptyTitle, { color: theme.colors.textPrimary, fontFamily: fonts.bodyBold }]}>Nothing downloaded yet</Text>
+          <Text style={[styles.emptyBody, { color: theme.colors.textSecondary, fontFamily: fonts.body }]}>
+            Open a movie or show and tap the download icon at the top. It will be saved here to watch without a connection.
+          </Text>
+        </View>
       ) : (
-        <FlatList
-          data={downloads}
+        <SectionList
+          sections={sections}
           keyExtractor={(item) => item.key}
           renderItem={renderItem}
+          renderSectionHeader={({ section }) => sections.length < 2 ? null : (
+            <Text style={[styles.sectionTitle, { color: theme.colors.textSecondary, fontFamily: fonts.bodyMedium, backgroundColor: theme.colors.bg }]}>
+              {section.title}
+            </Text>
+          )}
           contentContainerStyle={styles.list}
           showsVerticalScrollIndicator={false}
-          ItemSeparatorComponent={() => <View style={{ height: 12 }} />}
-          removeClippedSubviews
-          maxToRenderPerBatch={8}
-          windowSize={5}
+          stickySectionHeadersEnabled={false}
         />
       )}
     </SafeAreaView>
   );
 }
 
+interface RowProps {
+  item: DownloadItem;
+  theme: ThemeTokens;
+  sizeBytes: number;
+  /** Seconds to wait before the entrance, or null to appear at once. */
+  enterDelay: number | null;
+  reduceMotion: boolean;
+  onOpen: (item: DownloadItem) => void;
+  onDelete: (item: DownloadItem) => void;
+}
+
+/** A GSAP tween on a plain number, mirrored into a shared value every frame. */
+function tweenShared(sv: SharedValue<number>, proxy: { v: number }, to: number, vars: gsap.TweenVars) {
+  gsap.killTweensOf(proxy);
+  proxy.v = sv.value;
+  gsap.to(proxy, { v: to, ...vars, onUpdate: () => { sv.value = proxy.v; } });
+}
+
+const DownloadRow = React.memo(function DownloadRow({ item, theme, sizeBytes, enterDelay, reduceMotion, onOpen, onDelete }: RowProps) {
+  const c = theme.colors;
+  const fonts = theme.typography.fontFamily;
+  const running = item.status === 'downloading';
+  const failed = item.status === 'error';
+  const playable = item.status === 'completed' && !!item.localUri;
+  const progress = Math.max(0, Math.min(1, item.progress || 0));
+
+  // Entrance: a short rise and fade, once, staggered down the list.
+  const enter = useSharedValue(enterDelay === null ? 1 : 0);
+  const enterProxy = useRef({ v: enterDelay === null ? 1 : 0 }).current;
+  useEffect(() => {
+    if (enterDelay === null) return;
+    tweenShared(enter, enterProxy, 1, { duration: 0.42, delay: enterDelay, ease: 'power2.out' });
+    return () => { gsap.killTweensOf(enterProxy); };
+    // Runs once per row: the delay is fixed at mount.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const enterStyle = useAnimatedStyle(() => ({
+    opacity: enter.value,
+    transform: [{ translateY: (1 - enter.value) * 10 }],
+  }));
+
+  // Progress arrives in steps of a second or so; GSAP eases the bar between them.
+  const bar = useSharedValue(progress);
+  const barProxy = useRef({ v: progress }).current;
+  useEffect(() => {
+    if (!running) return;
+    if (reduceMotion) { gsap.killTweensOf(barProxy); bar.value = progress; barProxy.v = progress; return; }
+    tweenShared(bar, barProxy, progress, { duration: 0.9, ease: 'power1.out' });
+  }, [progress, running, reduceMotion, bar, barProxy]);
+  useEffect(() => () => { gsap.killTweensOf(barProxy); }, [barProxy]);
+  const barStyle = useAnimatedStyle(() => ({ width: `${bar.value * 100}%` }));
+
+  const episode = item.media_type === 'tv' && item.season != null
+    ? `Season ${item.season}, Episode ${item.episode ?? 1}`
+    : null;
+
+  let status: string;
+  let statusColor = c.textSecondary;
+  if (running) status = runningLabel(item);
+  else if (failed) {
+    status = item.error === 'Interrupted when the app closed'
+      ? 'Stopped when the app closed. Tap to try again.'
+      : `${item.error || 'Download failed'}. Tap to try again.`.replace('..', '.');
+    statusColor = c.error;
+  } else if (playable) {
+    status = [
+      item.quality,
+      item.durationSeconds ? formatDuration(item.durationSeconds) : '',
+      sizeBytes > 0 ? formatBytes(sizeBytes) : '',
+      (item.subtitles?.length ?? 0) > 1 ? `${item.subtitles!.length} subtitles` : item.subtitles?.length || item.subtitleUri ? 'Subtitles' : '',
+    ].filter(Boolean).join(', ') || 'Ready';
+  } else status = 'Streams online';
+
+  const percent = Math.floor(progress * 100);
+  const preparing = running && (item.stage === 'waiting' || item.stage === 'finding') && progress === 0;
+  const a11y = [item.title, episode, running ? `${percent} percent` : '', status].filter(Boolean).join(', ');
+
+  return (
+    <Animated.View style={enterStyle}>
+      <Pressable
+        onPress={() => onOpen(item)}
+        onLongPress={() => onDelete(item)}
+        accessibilityRole="button"
+        accessibilityLabel={a11y}
+        accessibilityHint={playable ? 'Plays the download' : undefined}
+        style={({ pressed }) => [styles.row, pressed && { opacity: 0.6 }]}
+      >
+        <Image
+          source={{ uri: getImageUrl(item.poster_path, 'w185') || '' }}
+          style={[styles.poster, { backgroundColor: c.surface }]}
+          resizeMode="cover"
+        />
+
+        <View style={styles.body}>
+          <Text style={[styles.rowTitle, { color: c.textPrimary, fontFamily: fonts.bodyBold }]} numberOfLines={2}>
+            {item.title}
+          </Text>
+          {episode && (
+            <Text style={[styles.episode, { color: c.textPrimary, fontFamily: fonts.body }]} numberOfLines={1}>
+              {episode}
+            </Text>
+          )}
+          <Text style={[styles.status, { color: statusColor, fontFamily: fonts.body }]} numberOfLines={2}>
+            {status}
+          </Text>
+        </View>
+
+        <View style={styles.trailing}>
+          {running ? (
+            <Text style={[styles.percent, { color: c.accent, fontFamily: fonts.hero }]}>
+              {preparing ? '' : `${percent}%`}
+            </Text>
+          ) : playable ? (
+            <View style={[styles.play, { backgroundColor: c.accent }]}>
+              <Ionicons name="play" size={16} color="#FFF" style={{ marginLeft: 2 }} />
+            </View>
+          ) : null}
+          <TouchableOpacity
+            onPress={() => onDelete(item)}
+            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+            accessibilityRole="button"
+            accessibilityLabel={running ? `Stop downloading ${item.title}` : `Remove ${item.title}`}
+          >
+            <Feather name={running ? 'x' : 'trash-2'} size={17} color={c.textMuted} />
+          </TouchableOpacity>
+        </View>
+      </Pressable>
+
+      {running && (
+        <View style={[styles.track, { backgroundColor: c.border }]}>
+          <Animated.View style={[styles.fill, { backgroundColor: c.accent }, barStyle]} />
+        </View>
+      )}
+    </Animated.View>
+  );
+});
+
+/** "25 min left, 87 of 422 MB, 226 KB/s", or what the download is waiting on. */
+function runningLabel(item: DownloadItem): string {
+  if (item.waitingForNetwork) return 'Waiting for a connection';
+  if (item.stage === 'waiting') return 'Queued';
+  if (item.stage === 'finding') return 'Finding a stream';
+  if (item.stage === 'finalizing') return 'Finishing up';
+  const parts: string[] = [];
+  const { speed, downloadedBytes: done, totalBytes: total } = item;
+  if (speed && speed > 0 && total && done != null && total > done) parts.push(timeLeft((total - done) / speed));
+  if (done) parts.push(total && total >= done ? `${bytesOf(done, total)} of ${formatBytes(total)}` : formatBytes(done));
+  if (speed && speed > 0) parts.push(`${formatBytes(speed)}/s`);
+  return parts.join(', ') || 'Starting';
+}
+
+/** The downloaded amount, without its unit when it matches the total's ("87 of 422 MB"). */
+function bytesOf(done: number, total: number): string {
+  const a = formatBytes(done);
+  const unit = formatBytes(total).split(' ').pop();
+  return a.endsWith(` ${unit}`) ? a.slice(0, -unit!.length - 1) : a;
+}
+
+function timeLeft(seconds: number): string {
+  if (!isFinite(seconds) || seconds <= 0) return '';
+  if (seconds < 60) return 'under a minute left';
+  const mins = Math.round(seconds / 60);
+  if (mins < 60) return `${mins} min left`;
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return m ? `${h} h ${m} min left` : `${h} h left`;
+}
+
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  header: {
+  topBar: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    paddingVertical: 14,
+    paddingHorizontal: 20,
+    paddingTop: 8,
+    height: 44,
   },
-  backBtn: { padding: 4, width: 50 },
-  headerTitle: { fontSize: 22, flex: 1, textAlign: 'center' },
-  clearAllBtn: { width: 50, alignItems: 'flex-end' },
-  clearAllText: { fontSize: 14 },
-  list: { paddingHorizontal: 16, paddingBottom: 100, paddingTop: 4 },
-  card: {
-    borderRadius: 18,
-    borderWidth: 1,
+  clearText: { fontSize: 14 },
+  heading: { paddingHorizontal: 20, paddingTop: 12, paddingBottom: 8 },
+  titleRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  title: { fontSize: 34, lineHeight: 40 },
+  summary: { fontSize: 14, lineHeight: 20, marginTop: 4 },
+  list: { paddingHorizontal: 20, paddingTop: 12, paddingBottom: 120 },
+  empty: { paddingHorizontal: 20, paddingTop: 48, maxWidth: 420 },
+  emptyTitle: { fontSize: 18, lineHeight: 24 },
+  emptyBody: { fontSize: 15, lineHeight: 22, marginTop: 8 },
+  sectionTitle: { fontSize: 13, lineHeight: 18, paddingTop: 24, paddingBottom: 6 },
+  row: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
-    padding: 12,
-    width: '100%',
-    position: 'relative',
-    overflow: 'hidden',
+    gap: 14,
+    paddingVertical: 10,
   },
-  rimLightBorder: {
-    ...StyleSheet.absoluteFillObject,
-    borderWidth: 1,
-    borderRadius: 17,
-    zIndex: 4,
-  },
-  posterWrap: {
-    width: 70,
-    height: 100,
-    borderRadius: 10,
-    overflow: 'hidden',
-    backgroundColor: '#1C1C1E',
-    zIndex: 2,
-  },
-  poster: { width: '100%', height: '100%' },
-  playOverlay: {
-    ...StyleSheet.absoluteFillObject,
-    backgroundColor: 'rgba(0,0,0,0.38)',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  info: { flex: 1, gap: 4, zIndex: 2 },
-  cardTitle: { fontSize: 15, lineHeight: 20 },
-  episode: { fontSize: 12 },
-  meta: { fontSize: 11 },
-  actions: { alignItems: 'center', gap: 10, zIndex: 2 },
-  openBtn: { borderRadius: 10, paddingHorizontal: 14, paddingVertical: 7 },
-  openBtnText: { fontSize: 13 },
-  deleteBtn: { padding: 6 },
+  poster: { width: 52, height: 78, borderRadius: 6 },
+  body: { flex: 1, gap: 3 },
+  rowTitle: { fontSize: 16, lineHeight: 21 },
+  episode: { fontSize: 14, lineHeight: 19 },
+  status: { fontSize: 13, lineHeight: 18, fontVariant: ['tabular-nums'] },
+  trailing: { flexDirection: 'row', alignItems: 'center', gap: 16 },
+  percent: { fontSize: 26, lineHeight: 30, minWidth: 58, textAlign: 'right', fontVariant: ['tabular-nums'] },
+  play: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
+  track: { height: 2, borderRadius: 1, overflow: 'hidden', marginLeft: 66, marginBottom: 6 },
+  fill: { height: '100%' },
 });

@@ -1,4 +1,6 @@
+import * as FileSystem from 'expo-file-system/legacy';
 import axios from 'axios';
+import { canonAudioLang } from '../utils/hlsDownload';
 
 export interface SubtitleCue {
   start: number;
@@ -37,22 +39,107 @@ const VIDROCK_KEY_HEX = '7f3e9c2a8b5d1f4e6a9c3b7d2e5f8a1c4b6d9e2f5a8c1b4d7e9f2a5
 const TMDB_API_KEY = '3bd196029e8addf396cb35cbe1692c7c';
 
 /**
- * Resolve IMDB ID for a TMDB ID if missing
+ * Resolve IMDB ID for a TMDB ID if missing.
+ *
+ * Several providers ask for this BEFORE they start their own extraction, so in a parallel race the
+ * same title was looked up once per server - 200-800 ms of dead time each, paid again on every
+ * replay and every episode. Both outcomes are now cached for the session ("this title has no IMDb
+ * id" as ''), and concurrent callers share one in-flight request. A lookup that never reached TMDB
+ * is left uncached, so a dropped connection does not stick.
  */
-export async function getImdbId(tmdbId: number, type: 'movie' | 'tv'): Promise<string | undefined> {
-  try {
-    const proxyUrl = `https://tmdb-proxy.rakshakraoemail.workers.dev/3/${type}/${tmdbId}/external_ids?api_key=${TMDB_API_KEY}`;
-    const res = await axios.get(proxyUrl, { timeout: 3500 });
-    if (res.data?.imdb_id) return res.data.imdb_id;
-  } catch {}
+const imdbIdByTmdb = new Map<string, string>();
+const imdbIdInFlight = new Map<string, Promise<string>>();
 
-  try {
-    const directUrl = `https://api.themoviedb.org/3/${type}/${tmdbId}/external_ids?api_key=${TMDB_API_KEY}`;
-    const res = await axios.get(directUrl, { timeout: 3500 });
-    if (res.data?.imdb_id) return res.data.imdb_id;
-  } catch {}
+export async function getImdbId(tmdbId: number | string, type: 'movie' | 'tv'): Promise<string | undefined> {
+  if (!tmdbId || Number(tmdbId) <= 0) return undefined;
+  const key = `${type}:${tmdbId}`;
 
-  return undefined;
+  const cached = imdbIdByTmdb.get(key);
+  if (cached !== undefined) return cached || undefined;
+
+  const pending = imdbIdInFlight.get(key);
+  if (pending) return (await pending) || undefined;
+
+  const task = (async (): Promise<{ id: string; answered: boolean }> => {
+    let answered = false;
+    for (const url of [
+      `https://tmdb-proxy.rakshakraoemail.workers.dev/3/${type}/${tmdbId}/external_ids?api_key=${TMDB_API_KEY}`,
+      `https://api.themoviedb.org/3/${type}/${tmdbId}/external_ids?api_key=${TMDB_API_KEY}`,
+    ]) {
+      try {
+        const res = await axios.get(url, { timeout: 3500 });
+        answered = true;
+        if (res.data?.imdb_id) return { id: String(res.data.imdb_id), answered };
+      } catch {}
+    }
+    return { id: '', answered };
+  })();
+
+  imdbIdInFlight.set(key, task.then(r => r.id));
+  try {
+    const { id, answered } = await task;
+    if (id || answered) imdbIdByTmdb.set(key, id);   // '' caches "no IMDb id for this title"
+    return id || undefined;
+  } finally {
+    imdbIdInFlight.delete(key);
+  }
+}
+
+/**
+ * imdb -> tmdb for the extraction side, cached the same way.
+ *
+ * Providers are addressed by TMDB id. A title opened by IMDb id used to reach them as tmdb=0 and
+ * they answered with nothing, so this resolves it once; a title TMDB has never heard of is
+ * remembered as 0 rather than looked up again by every server, for every episode.
+ */
+const tmdbIdByImdb = new Map<string, number>();
+const tmdbIdInFlight = new Map<string, Promise<number>>();
+
+export async function getTmdbId(imdbId: string, type: 'movie' | 'tv'): Promise<number> {
+  const key = `${type}:${imdbId}`;
+  const cached = tmdbIdByImdb.get(key);
+  if (cached !== undefined) return cached;
+
+  const pending = tmdbIdInFlight.get(key);
+  if (pending) return await pending;
+
+  const pick = (data: any): number => {
+    const list = type === 'tv' ? data?.tv_results : data?.movie_results;
+    return (
+      Number(list?.[0]?.id) ||
+      Number(data?.tv_results?.[0]?.id) ||
+      Number(data?.movie_results?.[0]?.id) ||
+      0
+    );
+  };
+
+  const task = (async (): Promise<{ id: number; answered: boolean }> => {
+    let answered = false;
+    for (const base of [
+      `https://tmdb-proxy.rakshakraoemail.workers.dev/3/find/${imdbId}`,
+      `https://api.themoviedb.org/3/find/${imdbId}`,
+    ]) {
+      try {
+        const res = await axios.get(
+          `${base}?api_key=${TMDB_API_KEY}&external_source=imdb_id`,
+          { timeout: 4000 }
+        );
+        answered = true;
+        const id = pick(res.data);
+        if (id > 0) return { id, answered };
+      } catch {}
+    }
+    return { id: 0, answered };
+  })();
+
+  tmdbIdInFlight.set(key, task.then(r => r.id));
+  try {
+    const { id, answered } = await task;
+    if (id > 0 || answered) tmdbIdByImdb.set(key, id);
+    return id;
+  } finally {
+    tmdbIdInFlight.delete(key);
+  }
 }
 
 /**
@@ -184,14 +271,16 @@ export function resolveSubtitleLanguage(code?: string): string {
       if (name && name.toLowerCase() !== c) return name;
     } catch {}
   }
-  return code.toUpperCase();
+  // Android's JS engine has no Intl.DisplayNames, so codes such as "eng" end up here.
+  const name = canonAudioLang(c);
+  return name && name !== c ? name[0].toUpperCase() + name.slice(1) : code.toUpperCase();
 }
 
 /**
  * Fetches multilingual subtitles from OpenSubtitles + provider default subtitles + TouStream subtitle API
  */
 export async function fetchSubtitlesForTitle(params: {
-  tmdbId?: number;
+  tmdbId?: number | string;
   imdbId?: string;
   type: 'movie' | 'tv';
   season?: number;
@@ -208,7 +297,8 @@ export async function fetchSubtitlesForTitle(params: {
     for (const s of params.defaultSubs) {
       const url = s.url || s.file;
       if (!url) continue;
-      const label = s.lang || s.label || 'Subtitles';
+      const named = s.lang || s.label || 'Subtitles';
+      const label = named.length <= 3 ? resolveSubtitleLanguage(named) : named;
       const key = `${label}-${url}`;
       if (!seen.has(key)) {
         seen.add(key);
@@ -371,6 +461,9 @@ export async function fetchSubtitlesForTitle(params: {
  */
 export async function fetchSubtitleContent(url: string): Promise<string> {
   try {
+    // Saved with a download.
+    if (url.startsWith('file:')) return await FileSystem.readAsStringAsync(url);
+
     let targetUrl = url;
 
     // Automatically upgrade/redirect old broken Wyzie or OpenSubtitles URLs:
@@ -677,7 +770,7 @@ export async function decryptVidRockCiphertext(ciphertext: string): Promise<stri
  * 1. VaPlayer Direct Extraction
  */
 export async function extractVaPlayerStream(params: {
-  tmdbId: number;
+  tmdbId: number | string;
   type: 'movie' | 'tv';
   season?: number;
   episode?: number;
@@ -743,7 +836,7 @@ export async function extractVaPlayerStream(params: {
  * 2. VidRock Direct Extraction (AES-256-GCM)
  */
 export async function extractVidRockStream(params: {
-  tmdbId: number;
+  tmdbId: number | string;
   type: 'movie' | 'tv';
   season?: number;
   episode?: number;
@@ -863,7 +956,7 @@ export async function extractVidRockStream(params: {
  * 3. VidLink Direct Extraction
  */
 export async function extractVidLinkStream(params: {
-  tmdbId: number;
+  tmdbId: number | string;
   type: 'movie' | 'tv';
   season?: number;
   episode?: number;
@@ -957,7 +1050,7 @@ export async function extractVidLinkStream(params: {
  * 4. Viduki Direct Multi-Language Extraction
  */
 export async function extractVidukiStream(params: {
-  tmdbId: number;
+  tmdbId: number | string;
   type: 'movie' | 'tv';
   season?: number;
   episode?: number;
@@ -1010,7 +1103,7 @@ export async function extractVidukiStream(params: {
 }
 
 export async function extractFilmuStream(params: {
-  tmdbId: number;
+  tmdbId: number | string;
   type: 'movie' | 'tv';
   season?: number;
   episode?: number;

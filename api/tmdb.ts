@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import axios from 'axios';
 import { Config } from '../constants/config';
+import { fetchImdbDetails, isImdbId, searchImdb } from './imdb';
 import { debugLog } from '../utils/debugLog';
 
 export interface Movie {
@@ -265,23 +266,40 @@ export const fetchTrendingMovies = async (page = 1, signal?: AbortSignal): Promi
 // with a short timeout reports up/down in seconds even when the data fetch
 // pool is saturated.
 
-export const checkTmdbHealth = async (): Promise<boolean> => {
+/** Whether the phone can reach the internet at all. Either address answering is enough. */
+export const hasInternet = async (): Promise<boolean> => {
+  const reach = (url: string) => axios.get(url, { timeout: 5_000, validateStatus: () => true, headers: { 'Cache-Control': 'no-cache' } });
   try {
-    const res = await axios.get(
-      buildUrl('/configuration'),
-      {
-        timeout: 6_000,
-        validateStatus: () => true,
-      }
-    );
-    return res.status >= 200 && res.status < 500;
+    await Promise.any([reach('https://www.gstatic.com/generate_204'), reach('https://1.1.1.1/cdn-cgi/trace')]);
+    return true;
   } catch {
     return false;
   }
 };
 
+/** 'offline' when the phone has no connection, 'down' when it has one but TMDB does not answer. */
+export const checkTmdbHealth = async (): Promise<'up' | 'down' | 'offline'> => {
+  const ask = async (timeout: number) => {
+    try {
+      const res = await axios.get(buildUrl('/configuration'), {
+        timeout,
+        validateStatus: () => true,
+        // Without this the phone's HTTP cache answers, and a dead connection looks healthy.
+        headers: { 'Cache-Control': 'no-cache' },
+      });
+      return res.status >= 200 && res.status < 500;
+    } catch {
+      return false;
+    }
+  };
+  if (await ask(6_000)) return 'up';
+  if (!(await hasInternet())) return 'offline';
+  // Connected, but slow (a download can fill the line): one more, longer try before blaming TMDB.
+  return (await ask(12_000)) ? 'up' : 'down';
+};
+
 export const fetchMovieDetails = async (
-  id: number,
+  id: number | string,
   type: 'movie' | 'tv' = 'movie',
   signal?: AbortSignal
 ): Promise<any> => {
@@ -290,6 +308,14 @@ export const fetchMovieDetails = async (
   const cached = detailsCache[cacheKey];
   if (cached && Date.now() - cached.timestamp < DETAILS_CACHE_TTL) {
     return cached.data;
+  }
+
+  // A title that only exists on IMDb (most often a regional release) is described by Cinemeta
+  // instead, in the same shape TMDB would have returned. Cached here like any other details.
+  if (isImdbId(id)) {
+    const viaImdb = await fetchImdbDetails(String(id), type);
+    if (viaImdb) detailsCache[cacheKey] = { data: viaImdb, timestamp: Date.now() };
+    return viaImdb;
   }
 
   // 2. Fetch from network with generous timeout and retries
@@ -310,13 +336,46 @@ export const fetchMovieDetails = async (
   }
 };
 
+/**
+ * Search, across TMDB and IMDb.
+ *
+ * TMDB alone misses a lot of regional cinema, and a title that cannot be found cannot be played:
+ * IMDb's suggestions are merged in on the first page only (later pages are TMDB's own paging),
+ * and they come first, because a query that TMDB answered poorly is exactly the case where they
+ * matter. IMDb entries are keyed by their "tt…" id and are deduplicated against TMDB's by IMDb
+ * id and by title+year, so a title both sources have appears once, as TMDB's richer record.
+ */
 export const searchMovies = async (query: string, page = 1, signal?: AbortSignal): Promise<Movie[]> => {
   if (!query.trim()) return [];
   try {
-    const response = await fetchWithTimeout(buildUrl('/search/multi', { query, page, include_adult: false }), { signal });
-    if (!response.ok) return [];
-    const data = await response.json();
-    return data.results.filter((item: any) => item.media_type === 'tv' || item.media_type === 'movie');
+    const [response, imdbResults] = await Promise.all([
+      fetchWithTimeout(buildUrl('/search/multi', { query, page, include_adult: false }), { signal }),
+      page === 1 ? searchImdb(query) : Promise.resolve([] as Movie[]),
+    ]);
+    const tmdbResults: Movie[] = response.ok
+      ? (await response.json()).results.filter(
+          (item: any) => item.media_type === 'tv' || item.media_type === 'movie'
+        )
+      : [];
+
+    if (imdbResults.length === 0) return tmdbResults;
+
+    const yearOf = (m: any) => String(m.release_date || m.first_air_date || '').slice(0, 4);
+    const titleOf = (m: any) => String(m.title || m.name || '').trim().toLowerCase();
+    const tmdbKeys = new Set<string>();
+    for (const m of tmdbResults) {
+      const anyM = m as any;
+      if (anyM.imdb_id) tmdbKeys.add(String(anyM.imdb_id));
+      tmdbKeys.add(`${titleOf(m)}|${yearOf(m)}`);
+    }
+
+    const extras = imdbResults.filter((m) => {
+      const anyM = m as any;
+      if (anyM.imdb_id && tmdbKeys.has(String(anyM.imdb_id))) return false;
+      return !tmdbKeys.has(`${titleOf(m)}|${yearOf(m)}`);
+    });
+
+    return [...extras, ...tmdbResults];
   } catch (error: any) {
     if (error?.name === 'AbortError') throw error;
     return [];
@@ -342,23 +401,52 @@ export const fetchSeasonDetails = async (id: number, seasonNumber: number, signa
  * NaN, the details request 404'd, and joining such a party died on "Unable to load details.
  * Please check your internet connection." — which blamed the network for a id-format mismatch.
  */
+type TmdbFindResult = { tmdbId: number; type: 'movie' | 'tv' } | null;
+
+/**
+ * Cache for findTmdbByImdbId, holding BOTH outcomes.
+ *
+ * The `null` - "TMDB does not carry this title" - is the expensive answer: 8 s, retried once, and
+ * a season download used to pay it per episode. A request that never reached TMDB is NOT cached,
+ * so a dead cell connection or an aborted screen does not condemn the title for the whole session.
+ * Concurrent callers (every server in a race asks at once) share one request.
+ */
+const tmdbByImdbCache = new Map<string, TmdbFindResult>();
+const tmdbByImdbInFlight = new Map<string, Promise<TmdbFindResult>>();
+
 export const findTmdbByImdbId = async (
   imdbId: string,
   signal?: AbortSignal
-): Promise<{ tmdbId: number; type: 'movie' | 'tv' } | null> => {
-  try {
+): Promise<TmdbFindResult> => {
+  const cached = tmdbByImdbCache.get(imdbId);
+  if (cached !== undefined) return cached;
+
+  const pending = tmdbByImdbInFlight.get(imdbId);
+  if (pending) return await pending;
+
+  const task = (async (): Promise<TmdbFindResult> => {
     const res = await fetchWithTimeout(
       buildUrl(`/find/${imdbId}`, { external_source: 'imdb_id' }),
       { signal, timeoutMs: 8000, retries: 1 }
     );
-    if (!res.ok) return null;
+    if (!res.ok) throw new Error(`find ${imdbId}: HTTP ${res.status}`);
     const data = await res.json();
     if (data.tv_results?.length > 0) return { tmdbId: data.tv_results[0].id, type: 'tv' };
     if (data.movie_results?.length > 0) return { tmdbId: data.movie_results[0].id, type: 'movie' };
-    return null;
+    return null;   // TMDB answered and has no such title
+  })();
+
+  tmdbByImdbInFlight.set(imdbId, task);
+  try {
+    const result = await task;
+    tmdbByImdbCache.set(imdbId, result);   // caches the `null` as well
+    if (result === null) debugLog(`TMDB: ${imdbId} has no TMDB record (cached for this session)`);
+    return result;
   } catch (error: any) {
     if (error?.name === 'AbortError') throw error;
-    return null;
+    return null;                           // transport failure: deliberately left uncached
+  } finally {
+    tmdbByImdbInFlight.delete(imdbId);
   }
 };
 
@@ -368,6 +456,9 @@ export const getImageUrl = (
   width: 'w185' | 'w342' | 'w500' | 'w780' | 'w1280' | 'original' = 'w500'
 ) => {
   if (!path) return null;
+  // IMDb and Cinemeta hand back whole URLs, not TMDB's "/abc.jpg" paths. Prefixing one with
+  // TMDB's image host produced a broken image for every regional title.
+  if (/^https?:\/\//i.test(path)) return path;
   return `${Config.TMDB_IMAGE_BASE_URL}/${width}${path}`;
 };
 
