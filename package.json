@@ -30,6 +30,7 @@
     "expo-av": "~16.0.8",
     "expo-background-fetch": "~14.0.9",
     "expo-blur": "~15.0.8",
+    "expo-build-properties": "^58.0.12",
     "expo-constants": "~18.0.13",
     "expo-device": "~8.0.10",
     "expo-file-system": "~19.0.22",

@@ -1,5 +1,6 @@
 import ExpoModulesCore
 import UIKit
+import AVFoundation
 
 #if canImport(ActivityKit)
 import ActivityKit
@@ -43,6 +44,101 @@ private func hasDynamicIsland() -> Bool {
       .first
   guard let top = window?.safeAreaInsets.top else { return false }
   return top >= 51
+}
+
+/// Keeps the process running while downloads are in flight.
+///
+/// Downloads here are driven by JavaScript (a pool of fetches that decrypt and write HLS
+/// segments). iOS suspends a backgrounded app after about 30 seconds, and a suspended app's
+/// sockets stall — which is exactly the "Waiting for the network" the downloads screen showed the
+/// moment the app was left, and the full-speed resume on return. A background URLSession is the
+/// sanctioned way to keep transferring, but it cannot decrypt AES-128 segments or write the local
+/// playlist, so it would mean rewriting the downloader natively.
+///
+/// What this does instead is hold an audio session open with a silent buffer (the `audio`
+/// background mode). iOS then treats the app as audible and does not suspend it, so the existing
+/// downloader keeps running for as long as the audio session is alive. It plays at zero volume,
+/// mixes with other audio so it never interrupts music or a call, and is stopped the moment the
+/// last download ends. The trade-off is App Store policy: background audio must be genuine audio
+/// playback, so this is for sideloaded / TestFlight builds, not a store submission.
+final class DownloadKeepAlive {
+  static let shared = DownloadKeepAlive()
+  private var engine: AVAudioEngine?
+  private var player: AVAudioPlayerNode?
+  private var task: UIBackgroundTaskIdentifier = .invalid
+  private(set) var isRunning = false
+  private var observers: [NSObjectProtocol] = []
+
+  func start() {
+    guard !isRunning else { return }
+    isRunning = true
+    // Covers the gap while the audio session spins up, and is the fallback if it cannot start.
+    task = UIApplication.shared.beginBackgroundTask(withName: "downloads") { [weak self] in
+      self?.endTask()
+    }
+    startAudio()
+    // A phone call, Siri or another app's audio stops our engine; bring it back afterwards.
+    let nc = NotificationCenter.default
+    observers.append(nc.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+      guard let self, self.isRunning,
+            let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+            AVAudioSession.InterruptionType(rawValue: raw) == .ended else { return }
+      self.startAudio()
+    })
+    observers.append(nc.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
+      guard let self, self.isRunning else { return }
+      self.engine = nil
+      self.startAudio()
+    })
+  }
+
+  func stop() {
+    guard isRunning else { return }
+    isRunning = false
+    observers.forEach { NotificationCenter.default.removeObserver($0) }
+    observers.removeAll()
+    player?.stop()
+    engine?.stop()
+    player = nil
+    engine = nil
+    try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    endTask()
+  }
+
+  private func endTask() {
+    if task != .invalid {
+      UIApplication.shared.endBackgroundTask(task)
+      task = .invalid
+    }
+  }
+
+  private func startAudio() {
+    do {
+      let session = AVAudioSession.sharedInstance()
+      // .mixWithOthers: never pauses the user's music or podcast, and never ducks it.
+      try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+      try session.setActive(true)
+
+      let engine = AVAudioEngine()
+      let player = AVAudioPlayerNode()
+      engine.attach(player)
+      let format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1)!
+      engine.connect(player, to: engine.mainMixerNode, format: format)
+      engine.mainMixerNode.outputVolume = 0
+
+      // One second of silence, looped.
+      let frames = AVAudioFrameCount(format.sampleRate)
+      guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) else { return }
+      buffer.frameLength = frames
+      try engine.start()
+      player.scheduleBuffer(buffer, at: nil, options: .loops, completionHandler: nil)
+      player.play()
+      self.engine = engine
+      self.player = player
+    } catch {
+      NSLog("[LiveActivity] keep-alive audio failed: %@", error.localizedDescription)
+    }
+  }
 }
 
 public class LiveActivityModule: Module {
@@ -126,6 +222,15 @@ public class LiveActivityModule: Module {
       await activity.end(nil, dismissalPolicy: .immediate)
       self.activities.removeValue(forKey: id)
       #endif
+    }
+
+    /// Hold the process alive while downloads run (see DownloadKeepAlive).
+    Function("startKeepAlive") {
+      DispatchQueue.main.async { DownloadKeepAlive.shared.start() }
+    }
+
+    Function("stopKeepAlive") {
+      DispatchQueue.main.async { DownloadKeepAlive.shared.stop() }
     }
 
     /// Clears anything left over from a previous launch (a crash, or a force quit mid-download).

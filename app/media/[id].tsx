@@ -17,6 +17,7 @@ import {
   Alert,
 } from 'react-native';
 import Svg, { Circle } from 'react-native-svg';
+import { DownloadGlyph } from '../../components/ui/DownloadGlyph';
 import Animated, {
   FadeInDown,
   FadeInUp,
@@ -590,11 +591,15 @@ export default function MediaDetailsScreen() {
                 <ActivityIndicator size="small" color="#FFF" accessibilityLabel="Preparing download" />
               )
             ) : (
-              <Ionicons
-                name={dlStatus === 'completed' ? 'checkmark-circle' : dlStatus === 'error' ? 'alert-circle' : 'cloud-download-outline'}
-                size={22}
-                color={dlStatus === 'completed' ? '#34C759' : dlStatus === 'error' ? '#FF3B30' : '#FFF'}
-              />
+              dlStatus === 'completed' || dlStatus === 'error' ? (
+                <Ionicons
+                  name={dlStatus === 'completed' ? 'checkmark-circle' : 'alert-circle'}
+                  size={22}
+                  color={dlStatus === 'completed' ? '#34C759' : '#FF3B30'}
+                />
+              ) : (
+                <DownloadGlyph size={22} color="#FFF" />
+              )
             )}
           </TouchableOpacity>
             <BetaTag

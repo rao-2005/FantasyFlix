@@ -867,11 +867,18 @@ export function CustomPhonePlayer({
   const fwdSpin = useSharedValue(0);
   const backSpinStyle = useAnimatedStyle(() => ({ transform: [{ rotate: `${backSpin.value}deg` }] }));
   const fwdSpinStyle = useAnimatedStyle(() => ({ transform: [{ rotate: `${fwdSpin.value}deg` }] }));
+  // Target angles are counted in whole turns, never read back off the live value: an interrupted
+  // withTiming leaves a fractional angle, and adding 360 to that is what left the glyph parked
+  // sideways/upside-down after rapid taps. Each press re-targets turns*360, so it always settles
+  // with the arrowhead back at the top.
+  const backTurns = useRef(0);
+  const fwdTurns = useRef(0);
   const spinSeek = (side: 'left' | 'right') => {
     if (reduceMotion) return;
     const v = side === 'left' ? backSpin : fwdSpin;
-    // Continue from wherever it is, so rapid taps chain into one smooth turn instead of snapping.
-    v.value = withTiming(v.value + (side === 'left' ? -360 : 360), { duration: 420, easing: Easing.out(Easing.cubic) });
+    const turns = side === 'left' ? backTurns : fwdTurns;
+    turns.current += side === 'left' ? -1 : 1;
+    v.value = withTiming(turns.current * 360, { duration: 420, easing: Easing.out(Easing.cubic) });
   };
   const pulseRing = () => {
     if (reduceMotion) return;

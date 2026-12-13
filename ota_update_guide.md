@@ -1,5 +1,6 @@
-> **iOS only.** Android no longer uses the Expo update backend — it updates from
-> GitHub Releases instead. See `android_github_updates.md`.
+> **Superseded.** Neither platform uses Expo OTA any more. Android updates from GitHub
+> Releases (`android_github_updates.md`); iOS updates by uploading the unsigned IPA to the
+> same GitHub release (`ios_updates.md`). This file is kept for history only.
 # FantasyFlix — OTA Update Rules
 
 ## Copy-Paste Prompt for AI

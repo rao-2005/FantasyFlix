@@ -8,6 +8,8 @@ declare class LiveActivityModule extends NativeModule {
   finish(id: string, failed: boolean, subtitle: string): Promise<void>;
   cancel(id: string): Promise<void>;
   endAll(): Promise<void>;
+  startKeepAlive(): void;
+  stopKeepAlive(): void;
 }
 
 /**
@@ -77,4 +79,17 @@ export async function endAll(): Promise<void> {
   } catch {
     // ignored
   }
+}
+
+/**
+ * Keeps the app running in the background while a download is in flight (silent audio session).
+ * iOS suspends a backgrounded app after ~30 s; without this the downloader stalls and shows
+ * "Waiting for the network" until the app is opened again.
+ */
+export function startKeepAlive(): void {
+  try { native?.startKeepAlive(); } catch { /* ignored */ }
+}
+
+export function stopKeepAlive(): void {
+  try { native?.stopKeepAlive(); } catch { /* ignored */ }
 }

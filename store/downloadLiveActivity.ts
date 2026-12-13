@@ -65,6 +65,10 @@ function completedSubtitle(item: DownloadItem): string {
 
 async function handle(downloads: DownloadItem[]) {
   const running = downloads.filter((d) => d.status === 'downloading');
+  // The process stays alive for exactly as long as something is downloading, whether or not this
+  // phone has a Dynamic Island: the keep-alive is about the downloader, not the island.
+  if (running.length > 0) LiveActivity.startKeepAlive();
+  else LiveActivity.stopKeepAlive();
   const current = running.find((d) => d.key === activityKey) ?? running[0];
 
   // Nothing running: close out whatever the activity was tracking.

@@ -30,6 +30,7 @@ import Svg, { Circle } from 'react-native-svg';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { getImageUrl } from '../../api/tmdb';
+import { DownloadGlyph } from '../../components/ui/DownloadGlyph';
 import { useScrollContext } from '../../constants/ScrollContext';
 import { useTheme } from '../../constants/ThemeContext';
 import { useThemeStore, ThemeType, getThemeTokens } from '../../themes';
@@ -292,9 +293,21 @@ export default function MySpaceScreen() {
                             <Feather name="play" size={24} color="#FFF" />
                           </View>
                         )}
-                        {/* Progress Bar */}
-                        <View style={[styles.progressBarBg, { backgroundColor: theme.colors.border }]}>
-                          <View style={[styles.progressBarFill, { width: `${Math.min(progress * 100, 100)}%`, backgroundColor: theme.colors.accent }]} />
+                        {/* Progress bar. Inset from the card edges: sitting flush at bottom:0 it was
+                            cut by the card's corner radius, so only a short stub in the middle showed.
+                            The track is always drawn — these cards are all part-watched, so an empty
+                            track still says "you are somewhere in this" — and the fill never goes
+                            below a sliver, which a minute into a film would otherwise be invisible. */}
+                        <View style={styles.progressBarBg}>
+                          <View
+                            style={[
+                              styles.progressBarFill,
+                              {
+                                width: `${progress > 0 ? Math.min(Math.max(progress * 100, 3), 100) : 0}%`,
+                                backgroundColor: theme.colors.accent,
+                              },
+                            ]}
+                          />
                         </View>
                       </AnimatedCard>
 
@@ -390,7 +403,7 @@ export default function MySpaceScreen() {
             >
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
                 <View style={[styles.linkDevicesIcon, { backgroundColor: theme.colors.primary + '20' }]}>
-                  <Ionicons name="cloud-download-outline" size={20} color={theme.colors.primary} />
+                  <DownloadGlyph size={20} color={theme.colors.primary} />
                 </View>
                 <View>
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
@@ -646,13 +659,17 @@ const styles = StyleSheet.create({
   },
   progressBarBg: {
     position: 'absolute',
-    bottom: 0,
-    left: 0,
-    right: 0,
+    bottom: 8,
+    left: 8,
+    right: 8,
     height: 4,
+    borderRadius: 2,
+    overflow: 'hidden',
+    backgroundColor: 'rgba(0,0,0,0.45)',
   },
   progressBarFill: {
     height: '100%',
+    borderRadius: 2,
   },
   historyTitle: {
     marginTop: 10,

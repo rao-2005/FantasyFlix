@@ -722,6 +722,11 @@ export async function startDownload(params: {
     const directOrder = [provider.id, ...DIRECT_PROVIDER_ORDER.filter((id) => id !== provider.id)]
       .filter((id) => !!DIRECT_EXTRACTORS[id]);
     const chosen = params.source;
+    const pageSniffer = {
+      label: `${provider.id} (page sniffer)`,
+      rank: true,
+      get: async () => (await extractQueued(embedUrl, job)).map((s) => ({ ...s, embedUrl, source: 'sniffer' })),
+    };
     const sources: { label: string; get: () => Promise<Candidate[]>; rank: boolean }[] = [
       // Streams the picker already found. They can expire while the sheet sat open, so the
       // usual extraction chain still follows.
@@ -731,16 +736,19 @@ export async function startDownload(params: {
         get: async () => orderByLanguage(chosen.candidates, language)
           .map((c) => (c.subtitles?.length ? c : { ...c, subtitles: chosen.subtitles })),
       }] : []),
+      // The server the viewer chose goes first — for every episode of a batch, not just the one
+      // the picker checked. A server with no direct extractor (VidFast) can only be read through
+      // its page sniffer, which used to sit LAST behind every other server's extractor: each
+      // later episode then spent minutes on "Finding a stream" (up to 25 s per direct extractor,
+      // then a 60 s sniff, retried once) before ever trying the server that was picked.
+      ...(DIRECT_EXTRACTORS[provider.id] ? [] : [pageSniffer]),
       ...directOrder.map((id) => ({
         label: id,
         rank: false,
         get: async () => orderByLanguage(await directCandidates(id, { tmdbId, mediaType, season, episode, imdbId }, language), language),
       })),
-      {
-        label: `${provider.id} (page sniffer)`,
-        rank: true,
-        get: async () => (await extractQueued(embedUrl, job)).map((s) => ({ ...s, embedUrl, source: 'sniffer' })),
-      },
+      // Last resort for servers that do have a direct extractor (their page may still work).
+      ...(DIRECT_EXTRACTORS[provider.id] ? [pageSniffer] : []),
     ];
 
     for (const source of sources) {
@@ -1136,9 +1144,12 @@ export function checkDownloadSources(
     } catch (e: any) {
       log(`check ${server.id}: ${e?.message ?? e}`);
     }
-    // Viduki's extractor (its language list) can miss a title its own page still plays; the page
-    // then gives one stream without the language choice, which beats nothing.
-    if (!option && !cancelled && server.id === 'viduki') {
+    // One retry before a server is written off. A cold embed page often loads nothing useful on
+    // the first pass (no cookies yet, the pool was full, an ad frame swallowed the first play),
+    // and the same server then answers straight away when the picker is reopened a few seconds
+    // later — which is exactly how VidFast showed "not available" for a title it does have.
+    // Viduki is included: its extractor's language list can miss a title its own page still plays.
+    if (!option && !cancelled) {
       try { option = await sniffServer(); } catch { /* nothing, then */ }
     }
     if (cancelled) return;

@@ -95,10 +95,27 @@ export default function LocalPlayerScreen() {
   const saveRef = useRef(save);
   saveRef.current = save;
   useEffect(() => {
-    const timer = setInterval(() => saveRef.current(), 5000);
+    const timer = setInterval(() => saveRef.current(), 2000);
     const sub = AppState.addEventListener('change', (s) => { if (s !== 'active') saveRef.current(); });
     return () => { clearInterval(timer); sub.remove(); saveRef.current(); };
   }, []);
+
+  // The entry goes in the moment the file opens, not at the first interval tick: a download that
+  // was opened and then left (or killed from the app switcher) before the first save left nothing
+  // in Continue Watching at all, and the next open started from zero.
+  useEffect(() => {
+    if (!item || !source) return;
+    useHistoryStore.getState().addToHistory({
+      id: String(item.tmdbId),
+      type: item.media_type,
+      title: item.title,
+      thumbnail: item.poster_path,
+      progress: Math.max(Math.floor(source.resumeAt), 1),
+      duration: Math.floor(item.durationSeconds ?? 0),
+      seasonNumber: item.media_type === 'tv' ? item.season : undefined,
+      episodeNumber: item.media_type === 'tv' ? item.episode : undefined,
+    });
+  }, [item, source]);
 
   useEffect(() => {
     ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.LANDSCAPE).catch(() => {});

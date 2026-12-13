@@ -2,7 +2,7 @@
   "expo": {
     "name": "FantasyFlix",
     "slug": "MovieRecommendation",
-    "version": "1.2.9",
+    "version": "1.3.0",
     "orientation": "default",
     "icon": "./assets/images/icon.png",
     "scheme": "movierecommendation",
@@ -15,9 +15,10 @@
         "CADisableMinimumFrameDurationOnPhone": true,
         "ITSAppUsesNonExemptEncryption": false,
         "NSSupportsLiveActivities": true,
-        "NSSupportsLiveActivitiesFrequentUpdates": true
+        "NSSupportsLiveActivitiesFrequentUpdates": true,
+        "UIBackgroundModes": ["fetch", "audio"]
       },
-      "buildNumber": "1.2.9",
+      "buildNumber": "1.3.0",
       "runtimeVersion": "1.1.0"
     },
     "android": {
@@ -30,14 +31,14 @@
       },
       "edgeToEdgeEnabled": true,
       "predictiveBackGestureEnabled": false,
-      "package": "com.rakshakrao.MovieRecommendation",
+      "package": "com.fantasyflix.app",
       "hardwareAccelerated": true,
       "metaData": {
         "android.max_aspect": "2.4",
         "com.samsung.android.multistar.keep_process_alive": "true",
         "google_analytics_automatic_screen_reporting_enabled": "false"
       },
-      "versionCode": 129,
+      "versionCode": 130,
       "permissions": [
         "android.permission.REQUEST_INSTALL_PACKAGES"
       ]
@@ -47,6 +48,14 @@
       "favicon": "./assets/images/favicon.png"
     },
     "plugins": [
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "minSdkVersion": 26
+          }
+        }
+      ],
       "expo-router",
       [
         "expo-splash-screen",

@@ -8,6 +8,7 @@
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { DownloadGlyph } from '../ui/DownloadGlyph';
 import { ScrollView } from 'react-native-gesture-handler';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
@@ -486,7 +487,7 @@ export function DownloadSheet({ visible, onClose, target }: Props) {
         >
           {!selected && !nothingFound
             ? <ActivityIndicator size="small" color="#FFF" style={{ marginRight: 8 }} />
-            : <Ionicons name="cloud-download-outline" size={20} color="#FFF" style={{ marginRight: 8 }} />}
+            : <View style={{ marginRight: 8 }}><DownloadGlyph size={20} color="#FFF" /></View>}
           <Text style={[styles.buttonText, { fontFamily: f.bodyBold }]}>{buttonLabel}</Text>
         </Pressable>
         {scope === 'season' && selected ? (

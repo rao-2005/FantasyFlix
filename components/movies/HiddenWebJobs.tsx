@@ -123,6 +123,8 @@ const SNIFF_JS = `
     try {
       document.querySelectorAll('video').forEach(function(v) {
         check(v.currentSrc || v.src);
+        // Forced play is what made the hidden page audible; silence the element first.
+        try { v.muted = true; v.volume = 0; } catch (e) {}
         var p = v.play(); if (p && p.catch) p.catch(function() {});
       });
       document.querySelectorAll('.vjs-big-play-button, .jw-display-icon-container, [aria-label*="Play" i], .plyr__control--overlaid').forEach(function(b) {

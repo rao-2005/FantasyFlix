@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { StyleSheet, Pressable, ViewStyle, StyleProp } from 'react-native';
+import { StyleSheet, Pressable, View, ViewStyle, StyleProp } from 'react-native';
 import Animated, {
   useSharedValue,
   useAnimatedStyle,
@@ -140,7 +140,14 @@ export const AnimatedCard: React.FC<AnimatedCardProps> = ({
             pointerEvents="none"
           />
 
-          {children}
+          {/* Children sit above the artwork. Without a zIndex of their own they paint at 0, under
+              the image (1), the brightness overlay (2) and the rim (3) — which is what hid the
+              Continue Watching progress bar behind the poster. */}
+          {children != null && (
+            <View style={styles.overlayLayer} pointerEvents="box-none">
+              {children}
+            </View>
+          )}
         </Animated.View>
       </Pressable>
     </Animated.View>
@@ -171,5 +178,9 @@ const styles = StyleSheet.create({
   brightnessOverlay: {
     backgroundColor: '#FFF',
     zIndex: 2,
+  },
+  overlayLayer: {
+    ...StyleSheet.absoluteFillObject,
+    zIndex: 4,
   },
 });
