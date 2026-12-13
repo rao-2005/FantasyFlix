@@ -5,9 +5,10 @@ An iOS release is a new **unsigned IPA uploaded to the GitHub release**, and tha
 (An OTA pushed to the `preview` branch for runtime `1.1.0` on 2026-12-13 is a leftover;
 nothing in the release process depends on it.)
 
-Android works the same way, except the app installs its own update. See
-`android_github_updates.md`. Both platforms share one release, on
-<https://github.com/rao-2005/FantasyFlix-Android-Releases>, tag `v<version>`.
+**iOS releases live in their own repo, never in the Android one:**
+<https://github.com/rao-2005/FantasyFlix-iOS-Releases> — tag `v<version>`, one asset
+`FantasyFlix-<version>-unsigned.ipa`. The Android APKs and `latest.json` live in
+`rao-2005/FantasyFlix-Android-Releases` (see `android_github_updates.md`). Do not upload IPAs there.
 
 ## Cutting an iOS release
 
@@ -23,13 +24,11 @@ scripts/export-unsigned-ipa.sh            # -> build/FantasyFlix-unsigned.ipa
 /Users/rakshakrao/Documents/scripts/export-clean.sh . ios \
   build/FantasyFlix-unsigned.ipa            # rename to FantasyFlix-<version>-unsigned.ipa first
 
-# 4. upload it to the same release as the Android APKs
-gh release upload v<version> exports/ios/FantasyFlix-<version>-unsigned.ipa \
-  --repo rao-2005/FantasyFlix-Android-Releases --clobber
+# 4. create the release in the iOS repo and attach the IPA
+gh release create v<version> exports/ios/FantasyFlix-<version>-unsigned.ipa \
+  --repo rao-2005/FantasyFlix-iOS-Releases --title "FantasyFlix <version>" --notes "..."
+# (release already exists? use: gh release upload v<version> <ipa> --repo rao-2005/FantasyFlix-iOS-Releases --clobber)
 ```
-
-Create the release first with `scripts/publish-android-release.sh` if it does not exist yet
-(it creates the tag and the Android assets). `gh release upload` then adds the IPA to it.
 
 ## Installing
 
