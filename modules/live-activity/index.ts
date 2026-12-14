@@ -1,5 +1,5 @@
 import { NativeModule, requireOptionalNativeModule } from 'expo';
-import { Platform } from 'react-native';
+import { PermissionsAndroid, Platform } from 'react-native';
 
 declare class LiveActivityModule extends NativeModule {
   isSupported(): Promise<boolean>;
@@ -10,15 +10,16 @@ declare class LiveActivityModule extends NativeModule {
   endAll(): Promise<void>;
   startKeepAlive(): void;
   stopKeepAlive(): void;
+  showDownloadNotification(title: string, subtitle: string, percent: number): void;
+  hideDownloadNotification(): void;
 }
 
 /**
- * iOS-only Live Activity for an in-flight download. Absent on Android and in Expo Go, so every
+ * iOS Live Activity for an in-flight download (plus the Android foreground-service notification at the bottom). Absent in Expo Go, so every
  * call here is a no-op there rather than a crash.
  */
-const native = Platform.OS === 'ios'
-  ? requireOptionalNativeModule<LiveActivityModule>('LiveActivity')
-  : null;
+const nativeModule = requireOptionalNativeModule<LiveActivityModule>('LiveActivity');
+const native = Platform.OS === 'ios' ? nativeModule : null;
 
 let supported: boolean | null = null;
 
@@ -92,4 +93,28 @@ export function startKeepAlive(): void {
 
 export function stopKeepAlive(): void {
   try { native?.stopKeepAlive(); } catch { /* ignored */ }
+}
+
+/** Android 13+ needs the notification permission asked at runtime; the service runs without it, silently. */
+let askedNotificationPermission = false;
+async function ensureAndroidNotificationPermission(): Promise<void> {
+  if (askedNotificationPermission || Platform.OS !== 'android' || Platform.Version < 33) return;
+  askedNotificationPermission = true;
+  try { await PermissionsAndroid.request('android.permission.POST_NOTIFICATIONS' as any); } catch { /* ignored */ }
+}
+
+/**
+ * Android: foreground service + ongoing notification (app logo, title, progress bar, percent).
+ * The foreground service is what keeps the downloader running with the app in the background.
+ * Pass `percent` < 0 for an indeterminate bar.
+ */
+export function showAndroidDownload(title: string, subtitle: string, percent: number): void {
+  if (Platform.OS !== 'android' || !nativeModule) return;
+  void ensureAndroidNotificationPermission();
+  try { nativeModule.showDownloadNotification(title, subtitle, Math.round(percent)); } catch { /* ignored */ }
+}
+
+export function hideAndroidDownload(): void {
+  if (Platform.OS !== 'android' || !nativeModule) return;
+  try { nativeModule.hideDownloadNotification(); } catch { /* ignored */ }
 }

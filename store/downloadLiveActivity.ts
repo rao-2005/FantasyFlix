@@ -6,8 +6,9 @@
  * (done, failed, cancelled, row removed) already lands there, so the activity cannot be left
  * spinning after the download has stopped.
  *
- * Android and non-island iPhones get nothing: `isSupported()` is false there and every call
- * below turns into a no-op.
+ * Android gets a foreground service with an ongoing notification (logo, title, progress bar and
+ * percent); the service is also what stops the OS from freezing the downloader in the background.
+ * Non-island iPhones get no activity, but still get the keep-alive.
  */
 import { Platform } from 'react-native';
 import * as LiveActivity from '../modules/live-activity';
@@ -131,11 +132,51 @@ async function handle(downloads: DownloadItem[]) {
   await LiveActivity.update(activityId, progress, subtitle);
 }
 
+// ---- Android: foreground service + progress notification ----
+const ANDROID_UPDATE_INTERVAL_MS = 1000;
+const ANDROID_HIDE_DELAY_MS = 3000;       // bridges the gap between one queued download and the next
+let androidLastSentAt = 0;
+let androidHideTimer: ReturnType<typeof setTimeout> | null = null;
+
+function handleAndroid(downloads: DownloadItem[]) {
+  const running = downloads.filter((d) => d.status === 'downloading');
+  if (running.length === 0) {
+    if (!androidHideTimer) {
+      androidHideTimer = setTimeout(() => {
+        androidHideTimer = null;
+        LiveActivity.hideAndroidDownload();
+      }, ANDROID_HIDE_DELAY_MS);
+    }
+    return;
+  }
+  if (androidHideTimer) {
+    clearTimeout(androidHideTimer);
+    androidHideTimer = null;
+  }
+  const now = Date.now();
+  if (now - androidLastSentAt < ANDROID_UPDATE_INTERVAL_MS) return;
+  androidLastSentAt = now;
+  const current = running[0];
+  const indeterminate = current.stage === 'waiting' || current.stage === 'finding';
+  const percent = indeterminate ? -1 : Math.max(0, Math.min(1, current.progress ?? 0)) * 100;
+  LiveActivity.showAndroidDownload(titleOf(current), subtitleOf(current, running.length - 1), percent);
+}
+
 let queue: Promise<void> = Promise.resolve();
 let unsubscribe: (() => void) | null = null;
 
 /** Starts mirroring downloads into the Dynamic Island. Safe to call more than once. */
 export function startDownloadLiveActivityBridge(): () => void {
+  if (Platform.OS === 'android') {
+    if (unsubscribe) return unsubscribe;
+    const stopAndroid = useDownloadStore.subscribe((state) => handleAndroid(state.downloads));
+    handleAndroid(useDownloadStore.getState().downloads);
+    unsubscribe = () => {
+      stopAndroid();
+      unsubscribe = null;
+    };
+    return unsubscribe;
+  }
   if (Platform.OS !== 'ios') return () => {};
   if (unsubscribe) return unsubscribe;
 
