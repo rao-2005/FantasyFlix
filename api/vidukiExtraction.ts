@@ -314,10 +314,34 @@ export function getVidukiWasmExtractorScript(params: {
     return hex;
   }
 
+  // Manifest is now { u, e: [8 mangled export names] }; names change per build, order does not.
+  var FN_ALLOC = 0, FN_RESET = 1, FN_WRITE_BYTE = 2, FN_READ_BYTE = 3, FN_VERIFY_PEPPER = 4, FN_DECRYPT = 6;
+
+  // Wire blobs are JSON strings in a custom 64-char alphabet: 4-byte header + ciphertext.
+  var WIRE_ALPHABET = 'KXpN7W3G9C' + 'ojEd825gus' + 'xeFMOJfYiV' + 'hcytIRmDnkTw4rS60HzA' + 'lQqZU1bLBa' + 'Pv-_';
+  function decodeWire(text) {
+    var out = new Uint8Array(Math.floor((text.length * 6) / 8));
+    var acc = 0, bits = 0, len = 0;
+    for (var i = 0; i < text.length; i++) {
+      var v = WIRE_ALPHABET.indexOf(text.charAt(i));
+      if (v < 0) throw new Error('bad frame character in Viduki wire data');
+      acc = (acc << 6) | v;
+      bits += 6;
+      if (bits >= 8) { bits -= 8; out[len++] = (acc >> bits) & 255; }
+      acc &= (1 << bits) - 1;
+    }
+    return out.subarray(0, len);
+  }
+  function splitWire(text) {
+    var bytes = decodeWire(text);
+    if (bytes.length < 4) throw new Error('Viduki wire data too short');
+    return { header: bytes.subarray(0, 4), body: bytes.subarray(4) };
+  }
+
   function writeBytes(exp, fns, bytes) {
-    var ptr = exp[fns.alloc](bytes.length);
+    var ptr = exp[fns[FN_ALLOC]](bytes.length);
     for (var i = 0; i < bytes.length; i++) {
-      exp[fns.writeByte](ptr, i, bytes[i]);
+      exp[fns[FN_WRITE_BYTE]](ptr, i, bytes[i]);
     }
     return ptr;
   }
@@ -325,7 +349,7 @@ export function getVidukiWasmExtractorScript(params: {
   function readBytes(exp, fns, ptr, len) {
     var out = new Uint8Array(len);
     for (var i = 0; i < len; i++) {
-      out[i] = exp[fns.readByte](ptr, i);
+      out[i] = exp[fns[FN_READ_BYTE]](ptr, i);
     }
     return out;
   }
@@ -444,8 +468,11 @@ export function getVidukiWasmExtractorScript(params: {
     step('start');
     var manifestRes = await fetch(MAIN_ORIGIN + '/makima-manifest.json');
     var manifest = await manifestRes.json();
-    var fns = manifest.exports;
-    var wasmUrl = manifest.url.startsWith('http') ? manifest.url : (MAIN_ORIGIN + manifest.url);
+    var fns = manifest.e || manifest.exports;
+    var rawUrl = manifest.u || manifest.url;
+    if (!rawUrl || typeof rawUrl !== 'string') throw new Error('Manifest has no wasm url');
+    if (!Array.isArray(fns) || fns.length < 8) throw new Error('Manifest exports unusable');
+    var wasmUrl = rawUrl.indexOf('http') === 0 ? rawUrl : (MAIN_ORIGIN + rawUrl);
     var wasmRes = await fetch(wasmUrl);
     var wasmBuf = await wasmRes.arrayBuffer();
     var instObj = await WebAssembly.instantiate(wasmBuf, {
@@ -472,31 +499,29 @@ export function getVidukiWasmExtractorScript(params: {
     var pepperRes = await fetch(MULTILANG_API + '/pepper-key', {
       headers: { 'X-Nonce': nonce, 'X-Altcha': pepperAltcha }
     });
-    var pepperData = await pepperRes.json();
+    if (!pepperRes.ok) throw new Error('Pepper-key failed: ' + pepperRes.status);
+    var pepperWire = await pepperRes.json();
+    if (typeof pepperWire !== 'string') throw new Error('Bad pepper envelope (expected a string)');
 
-    if (fns.reset && exp[fns.reset]) exp[fns.reset]();
-    var noncePtr = writeBytes(exp, fns, hexToBytes(nonce));
-    var bucketArr = new Uint8Array(8);
-    new DataView(bucketArr.buffer).setBigInt64(0, BigInt(pepperData.bucket), false);
-    var bucketPtr = writeBytes(exp, fns, bucketArr);
-    var ivPtr = writeBytes(exp, fns, hexToBytes(pepperData.iv));
-    var ctBytes = hexToBytes(pepperData.ct);
-    var ctPtr = writeBytes(exp, fns, ctBytes);
-    var tagPtr = writeBytes(exp, fns, hexToBytes(pepperData.tag));
-
-    var okPepper = exp[fns.decryptPepper](
-      noncePtr, nonce.length / 2,
-      bucketPtr, 8,
-      ivPtr, 12,
-      ctPtr, ctBytes.length,
-      tagPtr, 16
+    var pw = splitWire(pepperWire);
+    exp[fns[FN_RESET]]();
+    var nonceBytes = hexToBytes(nonce);
+    var pHeaderPtr = writeBytes(exp, fns, pw.header);
+    var pBodyPtr = writeBytes(exp, fns, pw.body);
+    var pNoncePtr = writeBytes(exp, fns, nonceBytes);
+    var okPepper = exp[fns[FN_VERIFY_PEPPER]](
+      pHeaderPtr, pw.header.length,
+      pBodyPtr, pw.body.length,
+      pNoncePtr, nonceBytes.length
     );
-    if (okPepper <= 0) throw new Error('Pepper decrypt failed');
+    if (!(okPepper > 0)) throw new Error('Failed to load pepper key');
+    step('pepper');
 
     var clientNonce = getRandomBytes(16);
     var requestId = getRandomBytes(16);
     var endpoint = '${tmdbEndpoint}';
 
+    step('stream-request');
     var streamRes = await fetch(MULTILANG_API + endpoint, {
       headers: {
         'X-Nonce': nonce,
@@ -517,48 +542,30 @@ export function getVidukiWasmExtractorScript(params: {
       });
     }
 
+    step('stream-status-' + streamRes.status);
     if (!streamRes.ok) throw new Error('Stream API returned ' + streamRes.status);
     var envelope = await streamRes.json();
+    if (typeof envelope !== 'string') throw new Error('Invalid stream envelope (expected a string)');
 
+    step('stream-body');
+    var ew = splitWire(envelope);
     var cnBytes = hexToBytes(clientNonce);
-    var snBytes = hexToBytes(envelope.sn);
-    var tbArr = new Uint8Array(8);
-    new DataView(tbArr.buffer).setBigInt64(0, BigInt(envelope.tb), false);
     var reqBytes = hexToBytes(requestId);
-    var iv2Bytes = hexToBytes(envelope.iv2);
-    var wkBytes = hexToBytes(envelope.wk);
-    var tag2Bytes = hexToBytes(envelope.tag2);
-    var iv1Bytes = hexToBytes(envelope.iv1);
-    var ctBytesEnv = hexToBytes(envelope.ct);
-    var tag1Bytes = hexToBytes(envelope.tag1);
-
+    exp[fns[FN_RESET]]();
+    var eHeaderPtr = writeBytes(exp, fns, ew.header);
+    var eBodyPtr = writeBytes(exp, fns, ew.body);
     var cnPtr = writeBytes(exp, fns, cnBytes);
-    var snPtr = writeBytes(exp, fns, snBytes);
-    var tbPtr = writeBytes(exp, fns, tbArr);
     var reqPtr = writeBytes(exp, fns, reqBytes);
-    var iv2Ptr = writeBytes(exp, fns, iv2Bytes);
-    var wkPtr = writeBytes(exp, fns, wkBytes);
-    var tag2Ptr = writeBytes(exp, fns, tag2Bytes);
-    var iv1Ptr = writeBytes(exp, fns, iv1Bytes);
-    var ctEnvPtr = writeBytes(exp, fns, ctBytesEnv);
-    var tag1Ptr = writeBytes(exp, fns, tag1Bytes);
-
-    var outPtr = exp[fns.alloc](ctBytesEnv.length);
-    var decryptedLen = exp[fns.decryptEnvelope](
+    var outPtr = exp[fns[FN_ALLOC]](ew.body.length);
+    var decryptedLen = exp[fns[FN_DECRYPT]](
+      eHeaderPtr, ew.header.length,
+      eBodyPtr, ew.body.length,
       cnPtr, cnBytes.length,
-      snPtr, snBytes.length,
-      tbPtr, 8,
       reqPtr, reqBytes.length,
-      iv2Ptr, iv2Bytes.length,
-      wkPtr, wkBytes.length,
-      tag2Ptr, tag2Bytes.length,
-      iv1Ptr, iv1Bytes.length,
-      ctEnvPtr, ctBytesEnv.length,
-      tag1Ptr, tag1Bytes.length,
       outPtr
     );
 
-    if (decryptedLen <= 0) throw new Error('Envelope decrypt failed');
+    if (!(decryptedLen > 0)) throw new Error('Stream payload decryption failed');
     var decryptedBytes = readBytes(exp, fns, outPtr, decryptedLen);
     var jsonStr = new TextDecoder().decode(decryptedBytes);
     var result = JSON.parse(jsonStr);

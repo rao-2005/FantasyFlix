@@ -100,6 +100,9 @@ async function pruneOldApks(keepUri: string | null) {
   }
 }
 
+let autoInstallAttempted = false;
+let installFailureShown = false;
+
 export const useUpdateStore = create<UpdateState>((set, get) => ({
   isChecking: false,
   isDownloading: false,
@@ -150,26 +153,51 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
 
       const contentUri = await FileSystem.getContentUriAsync(uri);
       set({ showUpdatePrompt: false, message: 'Opening installer...' });
-      await IntentLauncher.startActivityAsync('android.intent.action.VIEW', {
+      // INSTALL_PACKAGE targets the system package installer directly (VIEW
+      // shows an "Open with" chooser listing unrelated apps on many devices).
+      await IntentLauncher.startActivityAsync('android.intent.action.INSTALL_PACKAGE', {
         data: contentUri,
         // FLAG_GRANT_READ_URI_PERMISSION — the installer runs in another process.
         flags: 1,
         type: 'application/vnd.android.package-archive',
+        extra: { 'android.intent.extra.RETURN_RESULT': false },
       });
       // The pending record is intentionally left in place: if the user backs
       // out of the system installer, the next app open offers it again. It is
       // cleared once the installed version matches.
     } catch (err) {
       console.error('[UpdateStore] Failed to launch installer', err);
-      Alert.alert(
-        'Install failed',
-        'Could not open the Android package installer. Allow installs from FantasyFlix in Android settings, then try again.'
-      );
+      // Don't re-trigger the installer on every foreground until next cold start.
+      autoInstallAttempted = true;
+      if (!installFailureShown) {
+        installFailureShown = true;
+        Alert.alert(
+          'Install failed',
+          'Could not open the Android package installer. Allow installs from FantasyFlix in Android settings, then try again.',
+          [
+            { text: 'Not now', style: 'cancel', onPress: () => { installFailureShown = false; } },
+            {
+              text: 'Open settings',
+              onPress: () => {
+                installFailureShown = false;
+                IntentLauncher.startActivityAsync(
+                  'android.settings.MANAGE_UNKNOWN_APP_SOURCES',
+                  { data: 'package:' + (Application.applicationId ?? '') }
+                ).catch(() => Linking.openSettings());
+              },
+            },
+          ],
+          { onDismiss: () => { installFailureShown = false; } }
+        );
+      }
     }
   },
 
   applyPendingInstallIfAny: async () => {
     if (Platform.OS !== 'android') return false;
+    // One automatic attempt per process; the manual update prompt still works.
+    if (autoInstallAttempted) return false;
+    autoInstallAttempted = true;
 
     try {
       const [[, uri], [, version]] = await AsyncStorage.multiGet([
@@ -249,7 +277,18 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
         }
 
         const fileUri = `${dir}FantasyFlix-${release.version}.apk`;
-        const existing = await FileSystem.getInfoAsync(fileUri);
+        let existing = await FileSystem.getInfoAsync(fileUri);
+        // A killed/interrupted download leaves a truncated file that Android
+        // rejects with "There was a problem parsing the package". Reuse only
+        // a file whose size matches the published size.
+        if (
+          existing.exists &&
+          release.sizeBytes &&
+          (existing as any).size !== release.sizeBytes
+        ) {
+          await FileSystem.deleteAsync(fileUri, { idempotent: true });
+          existing = await FileSystem.getInfoAsync(fileUri);
+        }
 
         if (!existing.exists) {
           set({
@@ -279,8 +318,18 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
             }
           );
 
-          const result = await task.downloadAsync();
-          if (!result?.uri) {
+          let result: Awaited<ReturnType<typeof task.downloadAsync>> | undefined;
+          try {
+            result = await task.downloadAsync();
+          } catch {
+            result = undefined;
+          }
+          let valid = !!result?.uri && result.status === 200;
+          if (valid && release.sizeBytes) {
+            const done = await FileSystem.getInfoAsync(fileUri);
+            valid = done.exists && (done as any).size === release.sizeBytes;
+          }
+          if (!valid) {
             await FileSystem.deleteAsync(fileUri, { idempotent: true });
             set({
               isDownloading: false,

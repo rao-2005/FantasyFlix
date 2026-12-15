@@ -905,6 +905,11 @@ export function CustomPhonePlayer({
   const [subCues, setSubCues] = useState<SubtitleCue[]>([]);
   const [activeSubtitleText, setActiveSubtitleText] = useState<string | null>(null);
   const [subtitleSearch, setSubtitleSearch] = useState('');
+  // Subtitle timing in seconds (positive = later). Per session, like desktop: resets per stream.
+  const [subtitleOffset, setSubtitleOffset] = useState(0);
+  const changeSubtitleOffset = useCallback((v: number) => {
+    setSubtitleOffset(Math.max(-10, Math.min(10, Math.round(v * 10) / 10)));
+  }, []);
 
   // Drawers / Bottom Sheets
   // One panel at a time. Controls hide while it is open (it covers them) and come back after.
@@ -1158,9 +1163,10 @@ export function CustomPhonePlayer({
       if (activeSubtitleText) setActiveSubtitleText(null);
       return;
     }
-    const match = subCues.find(c => currentTime >= c.start && currentTime <= c.end);
+    const t = currentTime - subtitleOffset;
+    const match = subCues.find(c => t >= c.start && t <= c.end);
     setActiveSubtitleText(match ? match.text : null);
-  }, [currentTime, subCues]);
+  }, [currentTime, subCues, subtitleOffset]);
 
   // Watch Party Guest Sync
   useEffect(() => {
@@ -2033,6 +2039,8 @@ export function CustomPhonePlayer({
         onSelectLanguage={(item) => { handleSelectLanguage(item); closePanel(); }}
         subtitles={subtitles}
         selectedSubtitleIndex={selectedSubtitleIndex}
+        subtitleOffset={subtitleOffset}
+        onSubtitleOffsetChange={changeSubtitleOffset}
         onSelectSubtitle={(index) => { setSelectedSubtitleIndex(index); remember({ subtitle: describeSubtitle(subtitles, index) }); closePanel(); }}
         selectedSpeed={selectedSpeed}
         onSelectSpeed={(sp) => {

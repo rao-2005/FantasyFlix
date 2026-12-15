@@ -221,7 +221,11 @@ export function HiddenWebJobsHost() {
               if (u && u.startsWith('http') && /\.m3u8/i.test(u)) job.onMessage({ type: 'FX_STREAM', url: u });
               return true;
             }}
+            onLoadEnd={() => { try { fetch('http://localhost:8899/?DBG=loadEnd&u=' + encodeURIComponent(job.uri)); } catch {} }}
+            onError={(ev) => { try { fetch('http://localhost:8899/?DBG=error&u=' + encodeURIComponent(job.uri) + '&d=' + encodeURIComponent(JSON.stringify(ev.nativeEvent).slice(0, 200))); } catch {} }}
+            onHttpError={(ev) => { try { fetch('http://localhost:8899/?DBG=http&u=' + encodeURIComponent(job.uri) + '&c=' + ev.nativeEvent.statusCode); } catch {} }}
             onMessage={(e) => {
+              try { fetch('http://localhost:8899/?DBG=msg&m=' + encodeURIComponent(String(e.nativeEvent.data).slice(0, 300))); } catch {}
               let data: any;
               try { data = JSON.parse(e.nativeEvent.data); } catch { return; }
               const out = job.onMessage(data);

@@ -68,17 +68,23 @@ final class DownloadKeepAlive {
   private var task: UIBackgroundTaskIdentifier = .invalid
   private(set) var isRunning = false
   private var observers: [NSObjectProtocol] = []
+  private var watchdog: Timer?
 
   func start() {
-    guard !isRunning else { return }
+    // JS calls this on every progress tick, so it doubles as a health check: if iOS stopped the
+    // engine (route change, interruption, another app took the session) bring it back.
+    if isRunning {
+      ensureAudio()
+      return
+    }
     isRunning = true
     // Covers the gap while the audio session spins up, and is the fallback if it cannot start.
     task = UIApplication.shared.beginBackgroundTask(withName: "downloads") { [weak self] in
       self?.endTask()
     }
     startAudio()
-    // A phone call, Siri or another app's audio stops our engine; bring it back afterwards.
     let nc = NotificationCenter.default
+    // A phone call, Siri or another app's audio stops our engine; bring it back afterwards.
     observers.append(nc.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
       guard let self, self.isRunning,
             let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
@@ -90,19 +96,50 @@ final class DownloadKeepAlive {
       self.engine = nil
       self.startAudio()
     })
+    // Headphones in/out, Bluetooth, sample-rate changes: the engine stops itself.
+    observers.append(nc.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil, queue: .main) { [weak self] _ in
+      guard let self, self.isRunning else { return }
+      self.startAudio()
+    })
+    observers.append(nc.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
+      self?.ensureAudio()
+    })
+    observers.append(nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+      self?.ensureAudio()
+    })
+    observers.append(nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+      self?.ensureAudio()
+    })
+    // Last line of defence: check every few seconds and restart a dead engine.
+    let timer = Timer(timeInterval: 3, repeats: true) { [weak self] _ in self?.ensureAudio() }
+    RunLoop.main.add(timer, forMode: .common)
+    watchdog = timer
   }
 
   func stop() {
     guard isRunning else { return }
     isRunning = false
+    watchdog?.invalidate()
+    watchdog = nil
     observers.forEach { NotificationCenter.default.removeObserver($0) }
     observers.removeAll()
+    teardown()
+    try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    endTask()
+  }
+
+  private func teardown() {
     player?.stop()
     engine?.stop()
     player = nil
     engine = nil
-    try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-    endTask()
+  }
+
+  private func ensureAudio() {
+    guard isRunning else { return }
+    if let engine, let player, engine.isRunning, player.isPlaying { return }
+    NSLog("[LiveActivity] keep-alive engine was down, restarting")
+    startAudio()
   }
 
   private func endTask() {
@@ -113,6 +150,7 @@ final class DownloadKeepAlive {
   }
 
   private func startAudio() {
+    teardown()
     do {
       let session = AVAudioSession.sharedInstance()
       // .mixWithOthers: never pauses the user's music or podcast, and never ducks it.
@@ -124,19 +162,22 @@ final class DownloadKeepAlive {
       engine.attach(player)
       let format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1)!
       engine.connect(player, to: engine.mainMixerNode, format: format)
-      engine.mainMixerNode.outputVolume = 0
 
-      // One second of silence, looped.
+      // One second of audio at about -80 dBFS: inaudible, but not digital silence, so iOS keeps
+      // treating the app as one that is playing audio.
       let frames = AVAudioFrameCount(format.sampleRate)
       guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) else { return }
       buffer.frameLength = frames
+      if let samples = buffer.floatChannelData?[0] {
+        for i in 0..<Int(frames) { samples[i] = (i % 2 == 0 ? 1 : -1) * 0.0001 }
+      }
       try engine.start()
       player.scheduleBuffer(buffer, at: nil, options: .loops, completionHandler: nil)
       player.play()
       self.engine = engine
       self.player = player
     } catch {
-      NSLog("[LiveActivity] keep-alive audio failed: %@", error.localizedDescription)
+      NSLog("[LiveActivity] keep-alive audio failed: %@ (watchdog will retry)", error.localizedDescription)
     }
   }
 }

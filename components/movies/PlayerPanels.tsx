@@ -64,6 +64,9 @@ export interface PlayerPanelProps {
   /** Playing a download: there are no servers or other qualities to point to. */
   offline?: boolean;
   onSelectSubtitle: (index: number) => void;
+  /** Subtitle timing in seconds; positive shows captions later (same sign as desktop). */
+  subtitleOffset: number;
+  onSubtitleOffsetChange: (seconds: number) => void;
   // Speed
   selectedSpeed: number;
   onSelectSpeed: (s: number) => void;
@@ -343,6 +346,32 @@ function PanelBody(p: PlayerPanelProps & { panel: PanelKind; twoColumn: boolean 
             <Ionicons name="add" size={22} color={PJ.text} />
           </TouchableOpacity>
         </View>
+      </Section>
+      <Section title="Subtitle timing">
+        <View style={styles.stepper}>
+          <TouchableOpacity
+            style={[styles.stepBtn, p.subtitleOffset <= -10 && { opacity: 0.35 }]}
+            disabled={p.subtitleOffset <= -10}
+            onPress={() => p.onSubtitleOffsetChange(p.subtitleOffset - 0.1)}
+            accessibilityLabel="Show subtitles earlier"
+          >
+            <Ionicons name="remove" size={22} color={PJ.text} />
+          </TouchableOpacity>
+          <TouchableOpacity onPress={() => p.onSubtitleOffsetChange(0)} accessibilityLabel="Reset subtitle timing">
+            <Text style={[styles.stepValue, p.subtitleOffset !== 0 && { color: accentColor }]}>
+              {p.subtitleOffset === 0 ? '0.0s' : `${p.subtitleOffset > 0 ? '+' : ''}${p.subtitleOffset.toFixed(1)}s`}
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.stepBtn, p.subtitleOffset >= 10 && { opacity: 0.35 }]}
+            disabled={p.subtitleOffset >= 10}
+            onPress={() => p.onSubtitleOffsetChange(p.subtitleOffset + 0.1)}
+            accessibilityLabel="Show subtitles later"
+          >
+            <Ionicons name="add" size={22} color={PJ.text} />
+          </TouchableOpacity>
+        </View>
+        <Text style={styles.note}>Tap the value to reset. Minus shows subtitles earlier, plus later.</Text>
       </Section>
       {p.providerId && (
         <Section title="Audio labels">
