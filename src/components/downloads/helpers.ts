@@ -10,6 +10,7 @@ import { useNavigate } from 'react-router-dom';
 import { useDownloadStore, DownloadItem } from '../../store/downloadStore';
 import { useHistoryStore, historyMatches, HistoryItem } from '../../store/historyStore';
 import { removeThen } from '../../utils/downloadsMotion';
+import { hasEpisodes, hasSeasons, type MediaKind } from '../../types/media';
 
 // ─── Format helpers ─────────────────────────────────────────────────────────
 export function formatBytes(bytes: number): string {
@@ -133,13 +134,17 @@ const norm = (t?: string) => (t ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ')
  */
 export function findOfflineCopy(
   downloads: DownloadItem[],
-  q: { ids: Array<string | number | undefined | null>; title?: string; type: 'movie' | 'tv'; season?: number; episode?: number },
+  q: { ids: Array<string | number | undefined | null>; title?: string; type: MediaKind; season?: number; episode?: number },
 ): DownloadItem | undefined {
   const ids = new Set(q.ids.filter((v): v is string | number => v !== undefined && v !== null && v !== '').map(String));
   const title = norm(q.title);
   return downloads.find((d) => {
     if (d.status !== 'completed' || !d.localPath || d.media_type !== q.type) return false;
-    if (q.type === 'tv' && (d.season !== q.season || d.episode !== q.episode)) return false;
+    // Episode-shaped kinds must match the episode, not just the title. Anime
+    // numbers episodes flat, with no season, so season is only compared where
+    // it means something.
+    if (hasEpisodes(q.type) && d.episode !== q.episode) return false;
+    if (hasSeasons(q.type) && d.season !== q.season) return false;
     return ids.has(String(d.tmdbId)) || (!!title && norm(d.title) === title);
   });
 }

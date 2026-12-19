@@ -1,9 +1,10 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
+import type { MediaKind } from '../types/media';
 
 export interface FavoriteItem {
   id: string;
-  media_type: 'movie' | 'tv';
+  media_type: MediaKind;
   title: string;
   name?: string;
   poster_path?: string;
@@ -32,7 +33,9 @@ export const useFavoritesStore = create<FavoritesState>()(
       addFavorite: (item: any) => {
         if (!item || item.id === undefined || item.id === null) return;
         const stringId = String(item.id);
-        const mediaType = (item.media_type || (item.first_air_date || item.name ? 'tv' : 'movie')) as 'movie' | 'tv';
+        // An explicit media_type always wins. Anime carries both `name` and an
+        // air date, so the inference below would otherwise label it 'tv'.
+        const mediaType = (item.media_type || (item.first_air_date || item.name ? 'tv' : 'movie')) as MediaKind;
         const displayTitle = item.title || item.name || 'Untitled';
 
         set((state) => {

@@ -13,6 +13,7 @@ import { useOfflineFirst } from '../components/downloads/helpers';
 import { normalizeServer } from '../constants/providers';
 import { EASE_OUT_EXPO, buttonPressProps } from '../utils/animations';
 import { fxDelay, scrollBehavior, useEffectsStore } from '../store/effectsStore';
+import { usesTmdb } from '../types/media';
 
 // ── Module-level session cache (cleared on hard reload / app restart) ──────────
 const homeCache: {
@@ -150,9 +151,13 @@ export function HomePage() {
     if (historyItems.length > 0) {
       // Fetch details for up to 5 recent history items in parallel to get their genres
       const detailResults = await Promise.allSettled(
-        historyItems.slice(0, 5).map((h) =>
-          fetchMovieDetails(Number(h.id), h.type).catch(() => null)
-        )
+        // Anime is excluded: these are TMDB lookups, and an anime's id is a
+        // MyAnimeList id. TMDB would resolve it to an unrelated title rather
+        // than failing, quietly seeding the recommendations with wrong genres.
+        historyItems
+          .filter((h) => usesTmdb(h.type))
+          .slice(0, 5)
+          .map((h) => fetchMovieDetails(Number(h.id), h.type as 'movie' | 'tv').catch(() => null))
       );
       const genreSet = new Set<number>();
       for (const r of detailResults) {

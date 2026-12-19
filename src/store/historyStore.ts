@@ -1,12 +1,13 @@
 
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
+import type { MediaKind } from '../types/media';
 
 export interface HistoryItem {
   id: string;              // primary movie/series ID (TMDB numeric or IMDb tt…)
   /** Every other ID (TMDB / IMDb) this title has been opened under. Keeps online + offline history unified. */
   aliases?: string[];
-  type: 'movie' | 'tv';
+  type: MediaKind;
   title: string;
   thumbnail: string;
   backdrop?: string;       // landscape backdrop / thumbnail
@@ -35,7 +36,7 @@ export function historyMatches(
   h: Pick<HistoryItem, 'id' | 'aliases' | 'title' | 'type'>,
   id: string | number,
   title?: string,
-  type?: 'movie' | 'tv'
+  type?: MediaKind
 ): boolean {
   const sid = String(id);
   if (String(h.id) === sid || h.aliases?.includes(sid)) return true;

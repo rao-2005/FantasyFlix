@@ -10,6 +10,7 @@ import { FavoriteHeartBadge } from './ui/FavoriteHeartBadge';
 import { fetchMovieDetails } from '../api/tmdb';
 import { EASE_OUT_EXPO } from '../utils/animations';
 import { scrollBehavior } from '../store/effectsStore';
+import { usesTmdb } from '../types/media';
 
 interface ContinueWatchingCardProps {
   item: HistoryItem;
@@ -33,11 +34,16 @@ function ContinueWatchingCard({ item, onResume, onRemove }: ContinueWatchingCard
     return '';
   });
 
-  // If no backdrop is stored, fetch movie/tv details to retrieve & cache backdrop_path
+  // If no backdrop is stored, fetch movie/tv details to retrieve & cache backdrop_path.
+  //
+  // Anime is skipped: this is a TMDB lookup and an anime's id is a MyAnimeList
+  // id, so TMDB would return an unrelated title and we would cache *its*
+  // backdrop onto this record. Anime already carries its MAL cover as the
+  // thumbnail, so there is nothing to fetch.
   useEffect(() => {
     let isMounted = true;
-    if (!item.backdrop && item.id) {
-      fetchMovieDetails(item.id, item.type)
+    if (!item.backdrop && item.id && usesTmdb(item.type)) {
+      fetchMovieDetails(item.id, item.type as 'movie' | 'tv')
         .then(data => {
           if (!isMounted || !data) return;
           if (data.backdrop_path) {

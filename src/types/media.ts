@@ -117,3 +117,36 @@ export function episodeLabelFor(
   if (hasSeasons(kind)) return `S${season ?? 1}E${episode}`;
   return `Ep ${episode}`;
 }
+
+// ─── Storing anime beside TMDB-keyed records ─────────────────────────────────
+
+/**
+ * The id an anime is stored under in history, favourites and downloads.
+ *
+ * Anime is identified by a MyAnimeList id, which is a small integer drawn from
+ * the same range as TMDB's. The stores key records by a bare id string and
+ * `historyMatches` compares ids *before* it compares kinds, so an anime stored
+ * as "21" (One Piece on MAL) would match a movie stored as "21" on TMDB and
+ * the two would share a progress record.
+ *
+ * Prefixing removes the overlap entirely, and cannot collide with a TMDB
+ * number or an IMDb "tt..." id either.
+ *
+ * The prefix is a storage detail: routes still carry the bare MAL id, so
+ * `/media/anime/52991` stays readable.
+ */
+export function animeStoreId(malId: number | string): string {
+  return `mal:${malId}`;
+}
+
+/** The MAL id back out of a stored id, or null if it is not an anime record. */
+export function parseAnimeStoreId(id: string | number | null | undefined): number | null {
+  if (typeof id !== 'string' || !id.startsWith('mal:')) return null;
+  const n = Number(id.slice(4));
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+/** True when a stored id belongs to an anime record. */
+export function isAnimeStoreId(id: string | number | null | undefined): boolean {
+  return parseAnimeStoreId(id) !== null;
+}
