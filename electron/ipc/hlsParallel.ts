@@ -489,7 +489,9 @@ async function fetchSegmentBytes(
       // below; those are reserved for the server actually answering with an error.
       const res = await ridingOutNetworkLoss(() => axios.get(seg.url, {
         responseType: 'arraybuffer',
-        // Inactivity limit, not a total limit. A connection that has gone quiet is dead weight\n        // for one of the pool's workers; 45 s of waiting on it stalled the whole download.\n        timeout: 10000,
+        // Inactivity limit, not a total limit. A connection that has gone quiet is dead weight
+        // for one of the pool's workers; 45 s of waiting on it stalled the whole download.
+        timeout: 10000,
         headers,
         httpAgent,
         httpsAgent,
