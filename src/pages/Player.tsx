@@ -19,6 +19,7 @@ import { fetchSegments, type Segments } from '../api/segmentsApi';
 import { RoomChip } from '../components/player/RoomChip';
 import { CallPanel } from '../components/call/CallPanel';
 import { usePlayerPreferencesStore, QUALITY_FIRST_SERVERS } from '../store/playerPreferencesStore';
+import { normalizeMediaKind } from '../types/media';
 
 
 // Projector (desktop): colour, border, blur and shadow come from the stylesheet so hover/press states
@@ -177,7 +178,23 @@ export function Player() {
 
   const { providers, selectedProviderId, selectProvider, init } = useProviderStore();
 
-  const mediaType = (type === 'tv' ? 'tv' : 'movie') as 'movie' | 'tv';
+  /**
+   * The kind being played.
+   *
+   * This used to be `type === 'tv' ? 'tv' : 'movie'`, which silently turned
+   * anything unrecognised into a movie. An anime route carries a MyAnimeList
+   * id, so that meant fetching TMDB with a MAL id — which resolves to an
+   * unrelated title rather than failing — and building movie embed URLs from
+   * it. The result was a confidently wrong film, with no error anywhere.
+   *
+   * The anime playback path (anime servers, Sub/Dub) is not built yet, so for
+   * now anime is recognised and stopped here rather than mis-played. The rest
+   * of this component still narrows to movie|tv, which is sound only because
+   * `isAnime` returns before any of it runs.
+   */
+  const playbackKind = normalizeMediaKind(type);
+  const isAnime = playbackKind === 'anime';
+  const mediaType = (playbackKind === 'tv' ? 'tv' : 'movie') as 'movie' | 'tv';
   const season = parseInt(searchParams.get('season') || '1', 10);
   const episode = parseInt(searchParams.get('episode') || '1', 10);
 
@@ -1142,10 +1159,14 @@ export function Player() {
   useEffect(() => {
     if (isOfflineMode) return; // skip online extraction for offline content
     if (notYetOut) return;     // not aired yet: nothing to find, so nothing is searched
+    // Anime needs the anime servers, which address episodes by MAL id and Sub/Dub.
+    // Racing the movie servers here would open a dozen sniffer windows against
+    // embed URLs built from a MAL id, all of which are wrong.
+    if (isAnime) return;
     if (!fallbackToIframe && !allServersFailed) {
       loadStream();
     }
-  }, [loadStream, fallbackToIframe, allServersFailed, isOfflineMode, notYetOut]);
+  }, [loadStream, fallbackToIframe, allServersFailed, isOfflineMode, notYetOut, isAnime]);
 
   // The gate can answer after a race has already begun (deep link with no date passed in).
   // Drop that race the moment the date says the episode is not out.
@@ -1315,7 +1336,9 @@ export function Player() {
   // Release gate: confirm the air/release date of exactly this episode or film. Offline playback
   // is never gated — a downloaded file in hand beats whatever TMDB says about dates.
   useEffect(() => {
-    if (!id || isOfflineMode) { setUnreleasedDate(null); return; }
+    // Anime excluded: detailsId is a MAL id and TMDB would answer with an
+    // unrelated title's release date.
+    if (!id || isOfflineMode || isAnime) { setUnreleasedDate(null); return; }
     let live = true;
     const seed = isUnreleased(locationState?.airDate) ? (locationState?.airDate as string) : null;
     setUnreleasedDate(seed);
@@ -1335,7 +1358,8 @@ export function Player() {
   // ─── Continuity heartbeat ──────────────────────────────────────────────
   // Fetch metadata and broadcast playback state to linked devices.
   useEffect(() => {
-    if (!id) return;
+    // Anime excluded for the same reason: this resolves the title from TMDB.
+    if (!id || isAnime) return;
     // The title is what lets watch history save at all (see the history effect below), so a
     // failed lookup must not leave it blank: regional titles TMDB does not carry, or a flaky
     // network at the moment playback opens, used to mean the title never reached Continue
@@ -1972,6 +1996,38 @@ export function Player() {
     setShowSeasons(false);
     setShowEpisodes(false);
   };
+
+  // Anime playback is not wired yet. Every hook above has already run, so this
+  // early return is safe; it is placed here rather than at the top of the
+  // component because hooks cannot be skipped. Saying so plainly beats playing
+  // the wrong title, which is what this component did with an anime route
+  // before the guards above.
+  if (isAnime) {
+    return (
+      <div
+        style={{
+          width: '100%', height: '100vh', backgroundColor: 'black',
+          display: 'flex', flexDirection: 'column', alignItems: 'center',
+          justifyContent: 'center', gap: 14, padding: 32, textAlign: 'center',
+        }}
+      >
+        <h2 style={{ fontSize: '1.3rem', fontWeight: 600, margin: 0 }}>
+          Anime playback is not ready yet
+        </h2>
+        <p style={{ color: 'var(--muted)', maxWidth: 440, margin: 0, lineHeight: 1.6 }}>
+          This episode needs the anime servers, which are still being wired up.
+          Browsing, details and episode lists all work in the meantime.
+        </p>
+        <button
+          onClick={() => navigate(-1)}
+          className="btn-secondary"
+          style={{ marginTop: 8, padding: '10px 20px', borderRadius: 10, cursor: 'pointer' }}
+        >
+          Go back
+        </button>
+      </div>
+    );
+  }
 
   return (
     <motion.div
