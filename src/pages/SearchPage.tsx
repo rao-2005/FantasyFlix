@@ -3,10 +3,12 @@
  * and Popular Searches when no query is entered.
  */
 
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Search, SearchX, X, Clock, TrendingUp } from 'lucide-react';
 import { searchMovies, fetchTrendingMovies, Movie } from '../api/tmdb';
+import { searchAnime } from '../api/malApi';
+import { malToSearchResult, mergeAnimeResults } from '../api/animeDetect';
 import { Link } from 'react-router-dom';
 import { useSearchHistoryStore } from '../store/searchHistoryStore';
 import { useFavoritesStore } from '../store/favoritesStore';
@@ -19,16 +21,24 @@ let cachedQuery = '';
 let cachedResults: Movie[] = [];
 let cachedSearched = false;
 let cachedPopular: Movie[] = [];
+let cachedAnime: Movie[] = [];
 
 export function SearchPage() {
   const [query, setQuery] = useState(cachedQuery);
   const [results, setResults] = useState<Movie[]>(cachedResults);
+  // MAL results are kept apart from the TMDB ones and merged for display, so
+  // whichever search lands first renders immediately and the other folds in
+  // when it arrives. Nothing waits on both.
+  const [animeResults, setAnimeResults] = useState<Movie[]>(cachedAnime);
   const [searched, setSearched] = useState(cachedSearched);
   const [popular, setPopular] = useState<Movie[]>(cachedPopular);
   const [loadingPopular, setLoadingPopular] = useState(cachedPopular.length === 0);
   const [isSearching, setIsSearching] = useState(false);
   const [focused, setFocused] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  // Bumped per search. Responses carrying a stale number are dropped, which is
+  // what keeps a slow MAL reply from landing on top of a newer query.
+  const searchSeqRef = useRef(0);
 
   // Search history store
   const history = useSearchHistoryStore(s => s.history);
@@ -36,6 +46,13 @@ export function SearchPage() {
   const removeFromHistory = useSearchHistoryStore(s => s.removeFromHistory);
   const clearHistory = useSearchHistoryStore(s => s.clearHistory);
   const isFavorite = useFavoritesStore(s => s.isFavorite);
+
+  // What the grid actually renders. Derived rather than stored, so the result
+  // is the same regardless of which of the two searches answered first.
+  const displayResults = useMemo(
+    () => mergeAnimeResults(results, animeResults),
+    [results, animeResults],
+  );
 
   // Auto-focus on mount
   useEffect(() => {
@@ -65,47 +82,76 @@ export function SearchPage() {
     cachedQuery = query;
     cachedResults = results;
     cachedSearched = searched;
-  }, [query, results, searched]);
+    cachedAnime = animeResults;
+  }, [query, results, searched, animeResults]);
+
+  /**
+   * Fire both searches at once and let each render as it lands.
+   *
+   * TMDB owns the spinner and the "no results" state, exactly as before, so
+   * search feels no slower than it did. MAL is queried alongside it and folds
+   * in whenever it answers — it is the slower source (Jikan is paced to 3 req/s
+   * and often needs a fallback query), so awaiting the pair would drag every
+   * search, anime or not, down to MAL's latency. Neither await blocks the other.
+   *
+   * A MAL failure is a silent no-op: anime rows simply never appear, and the
+   * TMDB results are untouched.
+   */
+  const runSearch = useCallback((trimmed: string) => {
+    const seq = ++searchSeqRef.current;
+    const isCurrent = () => seq === searchSeqRef.current;
+
+    // Dropped now rather than when the replacements arrive, so the list never
+    // shows anime from the previous query beside results from this one.
+    setAnimeResults([]);
+
+    searchMovies(trimmed)
+      .then((data) => {
+        if (!isCurrent()) return;
+        setResults(data || []);
+        setSearched(true);
+      })
+      .catch((err) => {
+        if (isCurrent()) console.error('Search error:', err);
+      })
+      .finally(() => {
+        if (isCurrent()) setIsSearching(false);
+      });
+
+    searchAnime(trimmed)
+      .then((list) => {
+        if (!isCurrent()) return;
+        setAnimeResults((list || []).map(malToSearchResult));
+      })
+      .catch(() => {
+        // Deliberately silent — see above.
+      });
+  }, []);
 
   // Live debounced search when user types
   useEffect(() => {
     const trimmed = query.trim();
     if (!trimmed) {
       setResults([]);
+      setAnimeResults([]);
       setSearched(false);
       setIsSearching(false);
       return;
     }
 
     setIsSearching(true);
-    const timer = setTimeout(async () => {
-      try {
-        const data = await searchMovies(trimmed);
-        setResults(data || []);
-        setSearched(true);
-      } catch (err) {
-        console.error('Search error:', err);
-      } finally {
-        setIsSearching(false);
-      }
-    }, 280);
+    const timer = setTimeout(() => runSearch(trimmed), 280);
 
     return () => clearTimeout(timer);
-  }, [query]);
+  }, [query, runSearch]);
 
-  const doSearch = useCallback(async (searchQuery: string) => {
+  const doSearch = useCallback((searchQuery: string) => {
     const trimmed = searchQuery.trim();
     if (!trimmed) return;
     addToHistory(trimmed);
     setIsSearching(true);
-    try {
-      const data = await searchMovies(trimmed);
-      setResults(data || []);
-      setSearched(true);
-    } finally {
-      setIsSearching(false);
-    }
-  }, [addToHistory]);
+    runSearch(trimmed);
+  }, [addToHistory, runSearch]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -117,6 +163,7 @@ export function SearchPage() {
   const handleClear = () => {
     setQuery('');
     setResults([]);
+    setAnimeResults([]);
     setSearched(false);
     inputRef.current?.focus();
   };
@@ -343,13 +390,13 @@ export function SearchPage() {
       {/* ── Mode 2: Query Entered → Search Results ── */}
       {query.trim() !== '' && (
         <div>
-          {isSearching && results.length === 0 ? (
+          {isSearching && displayResults.length === 0 ? (
             <div className="movies-grid">
               {Array.from({ length: 12 }).map((_, i) => (
                 <div key={i} className="skeleton-tile" style={{ width: '100%', height: 'auto', aspectRatio: '2/3', borderRadius: 14 }} />
               ))}
             </div>
-          ) : results.length === 0 && searched ? (
+          ) : displayResults.length === 0 && searched ? (
             <motion.div
               initial={{ opacity: 0, y: 12 }}
               animate={{ opacity: 1, y: 0 }}
@@ -366,7 +413,7 @@ export function SearchPage() {
             </motion.div>
           ) : (
             <>
-              {results.length > 0 && (
+              {displayResults.length > 0 && (
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 20 }}>
                   <Search size={20} color="var(--accent)" />
                   <h2 style={{ fontSize: '1.35rem', fontWeight: 600, color: 'var(--text)', margin: 0 }}>
@@ -375,7 +422,7 @@ export function SearchPage() {
                 </div>
               )}
               <div className="movies-grid">
-                {results.map((movie, i) => (
+                {displayResults.map((movie, i) => (
                   <Link
                     to={`/media/${movie.media_type || 'movie'}/${movie.id}`}
                     key={`res-${movie.id}`}

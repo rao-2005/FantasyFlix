@@ -887,34 +887,64 @@ export async function fetchMalId(title: string): Promise<number | null> {
     }
   };
 
+  /** True when any of an entry's titles matches the query once normalised. */
+  const titlesMatch = (candidates: (string | undefined | null)[]) => {
+    const wanted = loosen(title);
+    return candidates
+      .filter((c): c is string => !!c)
+      .some((c) => loosen(c) === wanted);
+  };
+
   try {
-    // Jikan rather than the official API: it searches synonyms, which is what
-    // makes an English TMDB title find a romaji MAL entry.
+    // The official API first. Jikan searches synonyms, which matches more, but
+    // it is a free service that goes unreachable often enough that detection
+    // cannot depend on it: a Jikan outage would quietly send every anime back
+    // to the movie layout. MAL answers reliably, so it decides, and Jikan only
+    // gets a turn when MAL finds nothing.
+    const { data } = await malApi.get('/anime', {
+      params: { q: title, limit: 5, fields: 'id,title,alternative_titles' },
+    });
+
+    const nodes: any[] = (data?.data ?? []).map((d: any) => d.node).filter(Boolean);
+    const official = nodes.find((n: any) =>
+      titlesMatch([
+        n.title,
+        n.alternative_titles?.en,
+        n.alternative_titles?.ja,
+        ...(Array.isArray(n.alternative_titles?.synonyms) ? n.alternative_titles.synonyms : []),
+      ]),
+    );
+
+    if (official?.id) {
+      remember(official.id);
+      return official.id;
+    }
+  } catch (err) {
+    // Fall through to Jikan rather than giving up — a MAL hiccup should not be
+    // the end of it either.
+    console.warn('[MAL] fetchMalId: official search failed, trying Jikan:', err);
+  }
+
+  try {
     const { data } = await jikanApi.get('/anime', {
       params: { q: title, limit: 5, sfw: false },
     });
 
     const results: any[] = data?.data ?? [];
-    if (results.length === 0) {
-      remember(0);
-      return null;
-    }
-
-    const wanted = loosen(title);
-    const match = results.find((r: any) => {
-      const candidates: string[] = [
+    const match = results.find((r: any) =>
+      titlesMatch([
         r.title,
         r.title_english,
         r.title_japanese,
         ...(Array.isArray(r.titles) ? r.titles.map((t: any) => t?.title) : []),
         ...(Array.isArray(r.title_synonyms) ? r.title_synonyms : []),
-      ].filter(Boolean);
-      return candidates.some((c) => loosen(c) === wanted);
-    });
+      ]),
+    );
 
     if (!match?.mal_id) {
       // Deliberately not falling back to results[0]: a near miss here is how a
-      // title ends up showing somebody else's episodes.
+      // title ends up showing somebody else's episodes. Both sources have now
+      // answered and neither matched, so this is a real miss worth caching.
       remember(0);
       return null;
     }
@@ -922,7 +952,8 @@ export async function fetchMalId(title: string): Promise<number | null> {
     remember(match.mal_id);
     return match.mal_id;
   } catch (err) {
-    // Not cached — a network failure should be retried later, unlike a real miss.
+    // Not cached — both sources being unreachable is a transient condition that
+    // should be retried later, unlike a genuine "this is not anime".
     console.warn('[MAL] fetchMalId error:', err);
     return null;
   }
