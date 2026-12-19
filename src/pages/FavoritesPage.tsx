@@ -8,6 +8,7 @@ import { useOfflineFirst } from '../components/downloads/helpers';
 import { EASE_OUT_EXPO, buttonPressProps } from '../utils/animations';
 import { useEscapeClose } from '../utils/useEscapeClose';
 import { fxDelay } from '../store/effectsStore';
+import { detailRoute, playRoute } from '../types/media';
 
 export function FavoritesPage() {
   const navigate = useNavigate();
@@ -380,7 +381,12 @@ export function FavoritesPage() {
             {filteredFavorites.map((item, index) => {
               const displayTitle = item.title || item.name || 'Untitled';
               const year = item.release_date?.substring(0, 4) || item.first_air_date?.substring(0, 4);
-              const mediaType = item.media_type === 'tv' ? 'tv' : 'movie';
+              // Straight from the record. The old `=== 'tv' ? 'tv' : 'movie'` made
+              // anime a movie, and since an anime's stored id is "mal:<id>" the
+              // card navigated to /media/movie/mal:52991 — MediaDetails does
+              // Number(id), gets NaN, and never leaves its loading skeleton.
+              const mediaType = item.media_type;
+              const isAnimeItem = mediaType === 'anime';
 
               return (
                 <motion.div
@@ -394,7 +400,7 @@ export function FavoritesPage() {
                   <div
                     className="poster-card"
                     style={{ position: 'relative', cursor: 'pointer' }}
-                    onClick={() => navigate(`/media/${mediaType}/${item.id}`)}
+                    onClick={() => navigate(detailRoute(mediaType, item.id))}
                   >
                     {/* Media Type Badge top-left */}
                     <div
@@ -410,12 +416,12 @@ export function FavoritesPage() {
                         padding: '2px 7px',
                         fontSize: 10,
                         fontWeight: 700,
-                        color: mediaType === 'tv' ? '#38bdf8' : '#a78bfa',
+                        color: isAnimeItem ? '#f0abfc' : mediaType === 'tv' ? '#38bdf8' : '#a78bfa',
                         letterSpacing: '0.04em',
                         textTransform: 'uppercase',
                       }}
                     >
-                      {mediaType === 'tv' ? 'TV' : 'Movie'}
+                      {isAnimeItem ? 'Anime' : mediaType === 'tv' ? 'TV' : 'Movie'}
                     </div>
 
                     {/* Unfavorite / Heart Button top-right */}
@@ -543,14 +549,7 @@ export function FavoritesPage() {
                               backdrop: item.backdrop_path || '',
                               ...(resumeSec > 0 ? { progress: resumeSec } : {}),
                             };
-                            const params = new URLSearchParams();
-                            if (mediaType === 'tv' && season && episode) {
-                              params.set('season', String(season));
-                              params.set('episode', String(episode));
-                            }
-                            if (resumeSec > 0) params.set('progress', String(resumeSec));
-                            const qs = params.toString() ? `?${params.toString()}` : '';
-                            navigate(`/play/${mediaType}/${item.id}${qs}`, { state: navState });
+                            navigate(playRoute(mediaType, item.id, { season, episode, progress: resumeSec }), { state: navState });
                           }}
                           className="btn-primary"
                           style={{
@@ -575,7 +574,7 @@ export function FavoritesPage() {
                           onClick={(e) => {
                             e.preventDefault();
                             e.stopPropagation();
-                            navigate(`/media/${mediaType}/${item.id}`);
+                            navigate(detailRoute(mediaType, item.id));
                           }}
                           className="btn-secondary"
                           title="View Details"
@@ -600,7 +599,7 @@ export function FavoritesPage() {
                   </div>
 
                   <Link
-                    to={`/media/${mediaType}/${item.id}`}
+                    to={detailRoute(mediaType, item.id)}
                     style={{ textDecoration: 'none', color: 'inherit' }}
                   >
                     <div

@@ -24,6 +24,7 @@ import { useOfflineFirst } from '../components/downloads/helpers';
 import { buttonPressProps } from '../utils/animations';
 import { useEscapeClose } from '../utils/useEscapeClose';
 import { fxDelay } from '../store/effectsStore';
+import { detailRoute, playRoute } from '../types/media';
 
 const formatTime = (seconds: number) => {
   if (!seconds || seconds <= 0) return '0m';
@@ -123,7 +124,7 @@ export function HistoryPage() {
       params.set('language', item.selectedLanguage);
     }
 
-    navigate(`/play/${item.type}/${item.id}?${params.toString()}`, {
+    navigate(playRoute(item.type, item.id, { season: item.seasonNumber, episode: item.episodeNumber, progress: resumeSec }), {
       state: {
         title: item.title,
         poster: item.thumbnail,
@@ -479,7 +480,7 @@ export function HistoryPage() {
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, scale: 0.96, transition: { duration: 0.2 } }}
                   transition={{ duration: 0.25, delay: fxDelay(Math.min(index * 0.025, 0.2)) }}
-                  onClick={() => navigate(`/media/${item.type}/${item.id}`)}
+                  onClick={() => navigate(detailRoute(item.type, item.id))}
                   style={{
                     display: 'flex',
                     alignItems: 'center',

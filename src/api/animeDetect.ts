@@ -118,8 +118,10 @@ export function malToSearchResult(entry: any): Movie & { malId: number } {
     // MAL scores out of 100; the rest of the app shows TMDB's out of 10.
     vote_average: typeof entry?.averageScore === 'number' ? entry.averageScore / 10 : 0,
     genre_ids: [],
-    media_type: 'anime' as any,
-  } as Movie & { malId: number };
+    media_type: 'anime',
+    listUsers: entry?.listUsers ?? 0,
+    altTitles: [entry?.title?.romaji, entry?.title?.native, ...(entry?.synonyms || [])].filter(Boolean),
+  } as unknown as Movie & { malId: number };
 }
 
 /**
@@ -140,55 +142,45 @@ export function posterUrlFor(
 
 // ─── Merging MAL results into a TMDB result list ─────────────────────────────
 
-/** Normalise a title for comparison across the two sources. */
-function compareKey(title: string): string {
-  return title.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+const compareKey = (title: string) => title.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+
+function yearOf(m: any): number | null {
+  const y = parseInt(((m.release_date || m.first_air_date || '') as string).slice(0, 4), 10);
+  return Number.isFinite(y) ? y : null;
 }
 
 /**
- * Fold MAL search results into a TMDB result list.
+ * Is this TMDB/IMDb row the same work as a MAL entry?
  *
- * TMDB's ordering is its relevance ranking and is worth keeping, so a MAL entry
- * that matches a TMDB row *replaces it in place* rather than reshuffling the
- * list. The MAL entry wins because it is the one that routes to the anime
- * layout and carries the id the anime servers actually use.
- *
- * MAL entries with no TMDB counterpart are appended. They are genuinely extra
- * — anime TMDB indexes poorly or not at all — so they must appear, but they
- * have no relevance score comparable to TMDB's and are not interleaved on a
- * guess.
- *
- * Pure and order-stable, so it can be recomputed on every render and gives the
- * same list no matter which of the two searches lands first.
+ * Same title is not enough. "One Piece" is both a 1999 anime and a 2023
+ * live-action series, and a title-only match replaced BOTH rows with the anime,
+ * deleting the live action. The year must also be compatible (within one, as
+ * the sources disagree on release year), and a row that TMDB positively
+ * identifies as non-animation can never be an anime's twin.
  */
-export function mergeAnimeResults(
-  tmdbResults: Movie[],
-  animeResults: Movie[],
-): Movie[] {
+function isTwin(row: any, anime: any): boolean {
+  if (compareKey(row.title || row.name || '') !== compareKey(anime.title || anime.name || '')) return false;
+  if (Array.isArray(row.genre_ids) && row.genre_ids.length > 0 && !row.genre_ids.includes(TMDB_ANIMATION_GENRE)) {
+    return false;
+  }
+  const a = yearOf(row), b = yearOf(anime);
+  return a === null || b === null || Math.abs(a - b) <= 1;
+}
+
+/**
+ * Fold MAL results into the TMDB/IMDb list, replacing a work's other copies
+ * with the MAL entry (it routes to the anime page and carries the id the anime
+ * servers use) and appending MAL-only entries. Order is decided afterwards by
+ * `rankSearchResults`, so this only has to get the *membership* right.
+ */
+export function mergeAnimeResults(tmdbResults: Movie[], animeResults: Movie[]): Movie[] {
   if (animeResults.length === 0) return tmdbResults;
-  if (tmdbResults.length === 0) return animeResults;
 
-  const byTitle = new Map<string, Movie>();
-  for (const a of animeResults) {
-    const key = compareKey(a.title || a.name || '');
-    if (key && !byTitle.has(key)) byTitle.set(key, a);
-  }
-
-  const used = new Set<string>();
-  const merged: Movie[] = tmdbResults.map((t) => {
-    const key = compareKey(t.title || t.name || '');
-    const twin = key ? byTitle.get(key) : undefined;
-    if (twin) {
-      used.add(key);
-      return twin;
-    }
-    return t;
+  const claimed = new Set<Movie>();
+  const kept = tmdbResults.filter((row) => {
+    const twin = animeResults.find((a) => isTwin(row, a));
+    if (twin) { claimed.add(twin); return false; }
+    return true;
   });
-
-  for (const a of animeResults) {
-    const key = compareKey(a.title || a.name || '');
-    if (!key || !used.has(key)) merged.push(a);
-  }
-
-  return merged;
+  return [...kept, ...animeResults];
 }

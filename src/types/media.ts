@@ -150,3 +150,53 @@ export function parseAnimeStoreId(id: string | number | null | undefined): numbe
 export function isAnimeStoreId(id: string | number | null | undefined): boolean {
   return parseAnimeStoreId(id) !== null;
 }
+
+// ─── Routes ──────────────────────────────────────────────────────────────────
+
+/**
+ * The detail-page path for a stored record.
+ *
+ * Stores keep an anime's id namespaced (`mal:52991`) but routes carry the bare
+ * MAL id, so this unwraps it. Getting this wrong is not a cosmetic bug: a
+ * record routed as `/media/movie/mal:52991` reaches MediaDetails, which does
+ * `Number(id)`, gets NaN, and sits on its loading skeleton forever.
+ *
+ * The kind is also taken from the record rather than derived with a
+ * `=== 'tv' ? 'tv' : 'movie'` ternary, which silently turns anime into a movie.
+ */
+export function detailRoute(kind: MediaKind, storedId: string | number): string {
+  const malId = parseAnimeStoreId(storedId);
+  if (malId !== null) return `/media/anime/${malId}`;
+  if (kind === 'anime') return `/media/anime/${storedId}`;
+  return `/media/${kind}/${storedId}`;
+}
+
+/**
+ * The player path for a stored record.
+ *
+ * Anime is addressed by a flat episode number (`?ep=`), not season and
+ * episode, because one MAL entry is one season.
+ */
+export function playRoute(
+  kind: MediaKind,
+  storedId: string | number,
+  opts: { season?: number; episode?: number; progress?: number } = {},
+): string {
+  const malId = parseAnimeStoreId(storedId);
+  const params = new URLSearchParams();
+
+  if (kind === 'anime' || malId !== null) {
+    if (opts.episode) params.set('ep', String(opts.episode));
+    if (opts.progress && opts.progress > 0) params.set('progress', String(opts.progress));
+    const qs = params.toString();
+    return `/play/anime/${malId ?? storedId}${qs ? `?${qs}` : ''}`;
+  }
+
+  if (hasSeasons(kind) && opts.season && opts.episode) {
+    params.set('season', String(opts.season));
+    params.set('episode', String(opts.episode));
+  }
+  if (opts.progress && opts.progress > 0) params.set('progress', String(opts.progress));
+  const qs = params.toString();
+  return `/play/${kind}/${storedId}${qs ? `?${qs}` : ''}`;
+}

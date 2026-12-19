@@ -1,3 +1,4 @@
+import type { MediaKind } from '../types/media';
 
 import axios from 'axios';
 import { Config } from '../constants/config';
@@ -15,7 +16,7 @@ export interface Movie {
   first_air_date?: string;
   vote_average: number;
   genre_ids: number[];
-  media_type?: 'movie' | 'tv';
+  media_type?: MediaKind;
   imdb_id?: string;
 }
 
@@ -569,20 +570,41 @@ export const searchMovies = async (query: string, page = 1, signal?: AbortSignal
       .filter((item: any) => item.media_type === 'tv' || item.media_type === 'movie')
       .map((item: any) => ({ ...item, id: item.id }));
 
-    // Merge without duplicates (using IMDb ID or title matching)
-    const seenTitles = new Set<string>();
+    // Merge without duplicates.
+    //
+    // The same work arrives under different ids from TMDB and IMDb, so ids alone
+    // cannot dedupe. Title alone cannot either: it collapsed distinct works that
+    // share a name — the 1999 anime and the 2023 live action of One Piece are
+    // both "One Piece" — into whichever arrived first, silently dropping the
+    // other. A repeat is therefore the same title AND a compatible year. The year
+    // is allowed to differ by one, because IMDb and TMDB disagree on release
+    // year often enough (festival vs. wide release) that exact equality would let
+    // real duplicates through; a missing year on either side counts as compatible.
+    const yearOf = (m: any): number | null => {
+      const raw = (m.release_date || m.first_air_date || '').slice(0, 4);
+      const y = parseInt(raw, 10);
+      return Number.isFinite(y) ? y : null;
+    };
+    const sameWork = (a: any, b: any): boolean => {
+      const ya = yearOf(a), yb = yearOf(b);
+      return ya === null || yb === null || Math.abs(ya - yb) <= 1;
+    };
+
     const seenIds = new Set<string | number>();
+    const byTitle = new Map<string, Movie[]>();
     const combined: Movie[] = [];
 
-    // Prioritize exact matching IMDb results if query matches regional titles
     for (const m of [...imdbResults, ...tmdbFiltered]) {
+      if (seenIds.has(m.id)) continue;
       const normTitle = (m.title || m.name || '').trim().toLowerCase();
-      const idKey = m.id;
-      if (!seenIds.has(idKey) && (!normTitle || !seenTitles.has(normTitle))) {
-        seenIds.add(idKey);
-        if (normTitle) seenTitles.add(normTitle);
-        combined.push(m);
+      if (normTitle) {
+        const sameTitle = byTitle.get(normTitle) || [];
+        if (sameTitle.some((other) => sameWork(other, m))) continue;
+        sameTitle.push(m);
+        byTitle.set(normTitle, sameTitle);
       }
+      seenIds.add(m.id);
+      combined.push(m);
     }
 
     return combined;

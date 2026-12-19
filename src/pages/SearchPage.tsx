@@ -3,12 +3,13 @@
  * and Popular Searches when no query is entered.
  */
 
-import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Search, SearchX, X, Clock, TrendingUp } from 'lucide-react';
 import { searchMovies, fetchTrendingMovies, Movie } from '../api/tmdb';
 import { searchAnime } from '../api/malApi';
 import { malToSearchResult, mergeAnimeResults } from '../api/animeDetect';
+import { rankSearchResults } from '../api/searchRank';
 import { Link } from 'react-router-dom';
 import { useSearchHistoryStore } from '../store/searchHistoryStore';
 import { useFavoritesStore } from '../store/favoritesStore';
@@ -16,20 +17,19 @@ import { FavoriteHeartBadge } from '../components/ui/FavoriteHeartBadge';
 import { EASE_OUT_EXPO, buttonPressProps } from '../utils/animations';
 import { fxDelay } from '../store/effectsStore';
 
+/** How long a search waits for its slowest source before showing what it has. */
+const SEARCH_DEADLINE_MS = 2500;
+
 // ── Module-level cache so state survives navigation ──────────────────────────
 let cachedQuery = '';
 let cachedResults: Movie[] = [];
 let cachedSearched = false;
 let cachedPopular: Movie[] = [];
-let cachedAnime: Movie[] = [];
 
 export function SearchPage() {
   const [query, setQuery] = useState(cachedQuery);
   const [results, setResults] = useState<Movie[]>(cachedResults);
-  // MAL results are kept apart from the TMDB ones and merged for display, so
-  // whichever search lands first renders immediately and the other folds in
-  // when it arrives. Nothing waits on both.
-  const [animeResults, setAnimeResults] = useState<Movie[]>(cachedAnime);
+
   const [searched, setSearched] = useState(cachedSearched);
   const [popular, setPopular] = useState<Movie[]>(cachedPopular);
   const [loadingPopular, setLoadingPopular] = useState(cachedPopular.length === 0);
@@ -46,13 +46,6 @@ export function SearchPage() {
   const removeFromHistory = useSearchHistoryStore(s => s.removeFromHistory);
   const clearHistory = useSearchHistoryStore(s => s.clearHistory);
   const isFavorite = useFavoritesStore(s => s.isFavorite);
-
-  // What the grid actually renders. Derived rather than stored, so the result
-  // is the same regardless of which of the two searches answered first.
-  const displayResults = useMemo(
-    () => mergeAnimeResults(results, animeResults),
-    [results, animeResults],
-  );
 
   // Auto-focus on mount
   useEffect(() => {
@@ -82,50 +75,46 @@ export function SearchPage() {
     cachedQuery = query;
     cachedResults = results;
     cachedSearched = searched;
-    cachedAnime = animeResults;
-  }, [query, results, searched, animeResults]);
+  }, [query, results, searched]);
 
   /**
-   * Fire both searches at once and let each render as it lands.
+   * Query every source at once and show ONE result list.
    *
-   * TMDB owns the spinner and the "no results" state, exactly as before, so
-   * search feels no slower than it did. MAL is queried alongside it and folds
-   * in whenever it answers — it is the slower source (Jikan is paced to 3 req/s
-   * and often needs a fallback query), so awaiting the pair would drag every
-   * search, anime or not, down to MAL's latency. Neither await blocks the other.
+   * Three sources answer at different speeds (TMDB, IMDb suggestions, MAL).
+   * Rendering each as it landed made the grid change under the user two or
+   * three times per keystroke — and worse, the MAL merge rewrote titles and
+   * posters already on screen. So nothing is shown until the sources have
+   * answered, and then the merged, ranked list is committed in a single update.
    *
-   * A MAL failure is a silent no-op: anime rows simply never appear, and the
-   * TMDB results are untouched.
+   * Waiting costs little because the requests run in parallel — the wait is the
+   * slowest source, not the sum. A deadline bounds it so one stalled source
+   * (Jikan has been timing out outright) cannot hold the page hostage: when it
+   * passes, what has arrived is shown and a late straggler is dropped rather
+   * than reshuffling a list the user is already reading.
+   *
+   * Between queries the previous list stays on screen, so typing replaces it in
+   * one step instead of blanking to a skeleton first.
    */
   const runSearch = useCallback((trimmed: string) => {
     const seq = ++searchSeqRef.current;
     const isCurrent = () => seq === searchSeqRef.current;
 
-    // Dropped now rather than when the replacements arrive, so the list never
-    // shows anime from the previous query beside results from this one.
-    setAnimeResults([]);
+    const tmdbP = searchMovies(trimmed).catch(() => [] as Movie[]);
+    const animeP = searchAnime(trimmed)
+      .then((list) => (list || []).map(malToSearchResult))
+      .catch(() => [] as Movie[]);
 
-    searchMovies(trimmed)
-      .then((data) => {
-        if (!isCurrent()) return;
-        setResults(data || []);
-        setSearched(true);
-      })
-      .catch((err) => {
-        if (isCurrent()) console.error('Search error:', err);
-      })
-      .finally(() => {
-        if (isCurrent()) setIsSearching(false);
-      });
+    const deadline = new Promise<'late'>((resolve) => setTimeout(() => resolve('late'), SEARCH_DEADLINE_MS));
+    const settle = <T,>(p: Promise<T>, fallback: T) =>
+      Promise.race([p, deadline.then(() => fallback)]);
 
-    searchAnime(trimmed)
-      .then((list) => {
-        if (!isCurrent()) return;
-        setAnimeResults((list || []).map(malToSearchResult));
-      })
-      .catch(() => {
-        // Deliberately silent — see above.
-      });
+    Promise.all([settle(tmdbP, [] as Movie[]), settle(animeP, [] as Movie[])]).then(([tmdb, anime]) => {
+      if (!isCurrent()) return;
+      const merged = mergeAnimeResults(tmdb, anime);
+      setResults(rankSearchResults(trimmed, merged));
+      setSearched(true);
+      setIsSearching(false);
+    });
   }, []);
 
   // Live debounced search when user types
@@ -133,9 +122,9 @@ export function SearchPage() {
     const trimmed = query.trim();
     if (!trimmed) {
       setResults([]);
-      setAnimeResults([]);
       setSearched(false);
       setIsSearching(false);
+      searchSeqRef.current++;
       return;
     }
 
@@ -163,8 +152,8 @@ export function SearchPage() {
   const handleClear = () => {
     setQuery('');
     setResults([]);
-    setAnimeResults([]);
     setSearched(false);
+    searchSeqRef.current++;
     inputRef.current?.focus();
   };
 
@@ -390,13 +379,13 @@ export function SearchPage() {
       {/* ── Mode 2: Query Entered → Search Results ── */}
       {query.trim() !== '' && (
         <div>
-          {isSearching && displayResults.length === 0 ? (
+          {isSearching && results.length === 0 ? (
             <div className="movies-grid">
               {Array.from({ length: 12 }).map((_, i) => (
                 <div key={i} className="skeleton-tile" style={{ width: '100%', height: 'auto', aspectRatio: '2/3', borderRadius: 14 }} />
               ))}
             </div>
-          ) : displayResults.length === 0 && searched ? (
+          ) : results.length === 0 && searched ? (
             <motion.div
               initial={{ opacity: 0, y: 12 }}
               animate={{ opacity: 1, y: 0 }}
@@ -413,7 +402,7 @@ export function SearchPage() {
             </motion.div>
           ) : (
             <>
-              {displayResults.length > 0 && (
+              {results.length > 0 && (
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 20 }}>
                   <Search size={20} color="var(--accent)" />
                   <h2 style={{ fontSize: '1.35rem', fontWeight: 600, color: 'var(--text)', margin: 0 }}>
@@ -422,7 +411,7 @@ export function SearchPage() {
                 </div>
               )}
               <div className="movies-grid">
-                {displayResults.map((movie, i) => (
+                {results.map((movie, i) => (
                   <Link
                     to={`/media/${movie.media_type || 'movie'}/${movie.id}`}
                     key={`res-${movie.id}`}

@@ -10,7 +10,7 @@ import { FavoriteHeartBadge } from './ui/FavoriteHeartBadge';
 import { fetchMovieDetails } from '../api/tmdb';
 import { EASE_OUT_EXPO } from '../utils/animations';
 import { scrollBehavior } from '../store/effectsStore';
-import { usesTmdb } from '../types/media';
+import { usesTmdb, playRoute } from '../types/media';
 
 interface ContinueWatchingCardProps {
   item: HistoryItem;
@@ -265,7 +265,7 @@ export function ContinueWatchingRow() {
       params.set('language', item.selectedLanguage);
     }
 
-    navigate(`/play/${item.type}/${item.id}?${params.toString()}`, {
+    navigate(playRoute(item.type, item.id, { season: item.seasonNumber, episode: item.episodeNumber, progress: resumeSec }), {
       state: {
         title: item.title,
         poster: item.thumbnail,

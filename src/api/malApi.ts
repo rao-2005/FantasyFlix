@@ -278,6 +278,13 @@ function normalizeMALAnime(node: any): any {
     seasonYear: n.start_season?.year || (n.start_date ? parseInt(n.start_date.slice(0, 4), 10) : null),
     status: normalizeStatus(n.status),
     duration: n.average_episode_duration ? Math.round(n.average_episode_duration / 60) : null,
+    // Members who have it on a list — MAL's own popularity signal. Search ranking
+    // uses it to break ties between equally good title matches.
+    listUsers: typeof n.num_list_users === 'number' ? n.num_list_users : 0,
+    synonyms: [
+      ...(Array.isArray(n.alternative_titles?.synonyms) ? n.alternative_titles.synonyms : []),
+      n.alternative_titles?.ja,
+    ].filter(Boolean),
   };
 }
 
