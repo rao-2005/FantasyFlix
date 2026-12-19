@@ -7,6 +7,7 @@ import log from './logger';
 import { extractVidukiStreamElectron } from './vidukiExtractor';
 import { extractFilmuStreamElectron } from './filmuExtractor';
 import { extractVidoraStreamElectron } from './vidoraExtractor';
+import { ANIME_STREAM_HOSTS, ANIME_HOST_REFERERS, setHostLearnedHook } from './anime/animeHosts';
 
 export interface ExtractParams {
   providerId?: string;
@@ -202,6 +203,27 @@ const hostReferers = new Map<string, string>([
   ['player.videasy.to', 'https://player.videasy.to/'],
   ['api.speedracelight.com', 'https://player.videasy.to/'],
 ]);
+
+// ─── Anime hosts ───────────────────────────────────────────────────────────────────────
+// Anime streams are played by the same renderer through the same session handler as
+// everything else, so their CDNs need the same two things the movie CDNs get: a Referer
+// (rule 6 of headersForUrl reads `hostReferers`) and CORS headers (the onHeadersReceived
+// check reads `activeStreamHosts`). Seeding these two existing tables is all it takes; the
+// handler code itself is untouched.
+//
+// Named hosts only, and only where none is set. Anime's own suffix heuristics (".top" →
+// MegaPlay) live in anime/animeHosts.ts for the anime-only code paths, and must never reach
+// here: movie CDNs such as obj1.top and goldenkite.top share those suffixes. "Only where
+// none is set" means a host both pipelines know keeps its movie Referer.
+for (const host of ANIME_STREAM_HOSTS) activeStreamHosts.add(host);
+for (const [host, referer] of ANIME_HOST_REFERERS) {
+  if (!hostReferers.has(host)) hostReferers.set(host, referer);
+}
+// A CDN discovered while sniffing an anime embed reaches the player through the same path.
+setHostLearnedHook((host, referer) => {
+  activeStreamHosts.add(host);
+  if (!hostReferers.has(host)) hostReferers.set(host, referer);
+});
 
 let lastTouStreamReferer = 'https://toustream.xyz/tou/movies/550';
 

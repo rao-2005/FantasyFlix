@@ -25,6 +25,10 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
 import { setupUpdaterIPC, handleBeforeQuit, teardownUpdater } from './ipc/updater'
 import { setupStreamExtractorIPC } from './ipc/streamExtractor'
 import { setupDownloadManagerIPC } from './ipc/downloadManager'
+import { setupAnimeExtractorIPC } from './ipc/anime/animeExtractor'
+import { setupAnimeDownloadsIPC } from './ipc/anime/animeDownloads'
+import { createLocalFileServer } from './ipc/anime/localFileServer'
+import { DOWNLOAD_ROOT as ANIME_DOWNLOAD_ROOT } from './ipc/anime/downloadRegistry'
 import { setupDeviceInfoIPC } from './ipc/deviceInfo'
 import { setupWatchPartyCloseIPC, holdCloseForWatchParty, holdQuitForWatchParty } from './ipc/watchPartyClose'
 import { installPermissionLockdown, configurePermissionPolicy, setupPermissionsIPC } from './ipc/permissions'
@@ -441,6 +445,24 @@ app.on('child-process-gone', (_e, details) => {
   if (details.type === 'GPU') log.error(`[GPU] process gone: reason=${details.reason} exitCode=${details.exitCode}`)
 })
 
+// Downloaded anime is read and seeked over a loopback HTTP server, not file://: its
+// episodes are HLS playlists whose relative segment URLs, ranges and on-the-fly MPEG-TS
+// remux a plain file URL cannot serve. Bound to 127.0.0.1 on a random port, and refuses any
+// path that resolves outside the anime download root.
+let animeFileServerPort = 0
+async function startAnimeFileServer(): Promise<void> {
+  const server = createLocalFileServer(ANIME_DOWNLOAD_ROOT)
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  animeFileServerPort = (server.address() as any).port
+  log.info(`[FileServer] Anime file server on http://127.0.0.1:${animeFileServerPort}`)
+  ipcMain.handle('anime:fileServer:getPort', () => animeFileServerPort)
+  ipcMain.handle('anime:fileServer:getDownloadRoot', () => ANIME_DOWNLOAD_ROOT)
+  app.on('before-quit', () => {
+    server.close()
+    server.closeAllConnections()
+  })
+}
+
 app.whenReady().then(async () => {
   log.info('[Main] app.whenReady fired')
 
@@ -595,6 +617,12 @@ app.whenReady().then(async () => {
   setupUpdaterIPC()
   setupStreamExtractorIPC()
   setupDownloadManagerIPC()
+  // Anime lives beside the movie pipeline, not inside it: its own `anime:` channels, its own
+  // download root and its own sniffer queue. Registered before the window opens so the
+  // renderer never calls an unregistered channel.
+  setupAnimeExtractorIPC()
+  setupAnimeDownloadsIPC()
+  await startAnimeFileServer()
   setupDeviceInfoIPC()
   setupWatchPartyCloseIPC()
 

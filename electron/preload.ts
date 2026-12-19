@@ -1,5 +1,6 @@
 // Preload script
 import { ipcRenderer } from 'electron'
+import type { StartStreamDownloadParams, StreamLookup } from './ipc/anime/types'
 
 // Expose continuity IPC bridge to the renderer
 ;(window as any).continuityBridge = {
@@ -158,6 +159,59 @@ const downloadAPI = {
   },
 }
 
+/**
+ * Anime backend. Every channel is `anime:`-prefixed and the namespace is separate from
+ * `stream` / `download`, so the movie pipeline's channels and behaviour are untouched.
+ */
+const animeAPI = {
+  /** Capture a playable stream from an embed page. Pass a runId to cancel it with its race. */
+  getStream: (params: { embedUrl: string; providerId?: string; probeOnly?: boolean; refresh?: boolean; runId?: string; priority?: number }) =>
+    ipcRenderer.invoke('anime:get-stream', params) as Promise<{
+      success: boolean
+      providerId: string
+      streamUrls?: string[]
+      subtitles?: Array<{ label?: string; lang?: string; file?: string; url?: string }>
+      error?: string
+    }>,
+  /** Abort every extraction still running for a race (fire-and-forget). */
+  cancelRun: (runId: string) => ipcRenderer.send('anime:cancel-run', runId),
+  fetchSubtitle: (url: string) =>
+    ipcRenderer.invoke('anime:fetch-subtitle', url) as Promise<{ success: boolean; data?: string; error?: string }>,
+
+  downloads: {
+    // Direct-from-stream path
+    fetchStreamOptions: (lookup: StreamLookup, scanId?: string) => ipcRenderer.invoke('anime:stream:fetchOptions', lookup, scanId),
+    cancelStreamOptions: (scanId: string) => ipcRenderer.invoke('anime:stream:cancelOptions', scanId),
+    startStreamDownload: (params: StartStreamDownloadParams) => ipcRenderer.invoke('anime:stream:startDownload', params),
+    findExisting: (animeTitle: string, episodeNum: number) => ipcRenderer.invoke('anime:stream:findExisting', animeTitle, episodeNum),
+    // AnimeTosho release path
+    fetchReleaseOptions: (title: string, epNum: number, romajiTitle?: string, isMovie?: boolean) =>
+      ipcRenderer.invoke('anime:downloads:fetchOptions', title, epNum, romajiTitle, isMovie),
+    startRelease: (option: any, animeTitle: string, episodeNum: number, coverUrl?: string, animeId?: number) =>
+      ipcRenderer.invoke('anime:downloads:start', option, animeTitle, episodeNum, coverUrl, animeId),
+    // Shared library operations
+    cancel: (id: string) => ipcRenderer.invoke('anime:downloads:cancel', id),
+    list: () => ipcRenderer.invoke('anime:downloads:list'),
+    delete: (path: string) => ipcRenderer.invoke('anime:downloads:delete', path),
+    openFile: (path: string) => ipcRenderer.invoke('anime:downloads:openFile', path),
+    getMeta: (path: string) => ipcRenderer.invoke('anime:downloads:getMeta', path),
+    saveMeta: (path: string, meta: any) => ipcRenderer.invoke('anime:downloads:saveMeta', path, meta),
+    getEpisodePlayback: (path: string) => ipcRenderer.invoke('anime:downloads:getEpisodePlayback', path),
+    listSubtitles: (videoPath: string) =>
+      ipcRenderer.invoke('anime:downloads:listSubtitles', videoPath) as Promise<{ lang: string; relativePath: string }[]>,
+    onProgress: (callback: (data: any) => void) => {
+      const handler = (_event: any, data: any) => callback(data)
+      ipcRenderer.on('anime:downloads:progress', handler)
+      return () => ipcRenderer.removeListener('anime:downloads:progress', handler)
+    },
+  },
+
+  fileServer: {
+    getPort: () => ipcRenderer.invoke('anime:fileServer:getPort') as Promise<number>,
+    getDownloadRoot: () => ipcRenderer.invoke('anime:fileServer:getDownloadRoot') as Promise<string>,
+  },
+}
+
 ;(window as any).electronAPI = {
   ...((window as any).electronAPI || {}),
   updates: updatesAPI,
@@ -167,6 +221,7 @@ const downloadAPI = {
   permissions: permissionsAPI,
   device: deviceAPI,
   watchParty: watchPartyAPI,
+  anime: animeAPI,
 }
 ;(window as any).updaterBridge = updatesAPI
 

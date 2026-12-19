@@ -1,3 +1,7 @@
+import type {
+  LocalEpisodePlayback, LocalSubtitle, StartStreamDownloadParams, StreamLookup, StreamOptionsResult,
+} from '../../electron/ipc/anime/types';
+
 // ── Auto-update shapes (mirrors electron/ipc/updater.ts) ────────────
 export type UpdateStatus =
   | 'idle'
@@ -64,11 +68,48 @@ export interface ElectronStreamAPI {
     => Promise<Array<{ label: string; lang: string; url: string; fps?: number; release?: string }>>;
 }
 
+/** Result of capturing one anime server (mirrors electron/ipc/anime/animeExtractor.ts). */
+export interface AnimeStreamResult {
+  success: boolean;
+  providerId: string;
+  streamUrls?: string[];
+  subtitles?: Array<{ label?: string; lang?: string; file?: string; url?: string }>;
+  error?: string;
+}
+
+/** The anime backend bridge (electron/preload.ts → `electronAPI.anime`). Separate from `stream`. */
+export interface ElectronAnimeAPI {
+  getStream: (params: {
+    embedUrl: string; providerId?: string; probeOnly?: boolean; refresh?: boolean; runId?: string; priority?: number;
+  }) => Promise<AnimeStreamResult>;
+  cancelRun: (runId: string) => void;
+  fetchSubtitle: (url: string) => Promise<{ success: boolean; data?: string; error?: string }>;
+  downloads: {
+    fetchStreamOptions: (lookup: StreamLookup, scanId?: string) => Promise<StreamOptionsResult>;
+    cancelStreamOptions: (scanId: string) => Promise<void>;
+    startStreamDownload: (params: StartStreamDownloadParams) => Promise<any>;
+    findExisting: (animeTitle: string, episodeNum: number) => Promise<any>;
+    fetchReleaseOptions: (title: string, epNum: number, romajiTitle?: string, isMovie?: boolean) => Promise<any[]>;
+    startRelease: (option: any, animeTitle: string, episodeNum: number, coverUrl?: string, animeId?: number) => Promise<any>;
+    cancel: (id: string) => Promise<any>;
+    list: () => Promise<any[]>;
+    delete: (path: string) => Promise<any>;
+    openFile: (path: string) => Promise<any>;
+    getMeta: (path: string) => Promise<any>;
+    saveMeta: (path: string, meta: any) => Promise<any>;
+    getEpisodePlayback: (path: string) => Promise<LocalEpisodePlayback | null>;
+    listSubtitles: (videoPath: string) => Promise<LocalSubtitle[] | { lang: string; relativePath: string }[]>;
+    onProgress: (callback: (data: any) => void) => () => void;
+  };
+  fileServer: { getPort: () => Promise<number>; getDownloadRoot: () => Promise<string> };
+}
+
 declare global {
   interface Window {
     electronAPI?: {
       updates?: ElectronUpdatesAPI;
       stream?: ElectronStreamAPI;
+      anime?: ElectronAnimeAPI;
       [key: string]: any;
     };
     updaterBridge?: ElectronUpdatesAPI;

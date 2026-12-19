@@ -4,6 +4,7 @@
     "skipLibCheck": true,
     "module": "ESNext",
     "moduleResolution": "bundler",
+    "target": "ES2022",
     "allowSyntheticDefaultImports": true,
     "strict": true
   },
