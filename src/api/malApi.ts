@@ -412,7 +412,9 @@ export async function getTrendingAnime(page = 1): Promise<any[]> {
 
 export async function searchAnime(query: string, page = 1): Promise<any[]> {
   const normalised = query.replace(/\s+/g, ' ').trim();
-  if (!normalised) return [];
+  // The MAL v2 API answers anything under 3 characters with a 400. Asking would only burn a
+  // request (and its retry) on every one of the first keystrokes, so don't.
+  if (normalised.length < 3) return [];
 
   const limit = 30;
   const offset = (page - 1) * limit;
@@ -448,7 +450,7 @@ export async function searchAnime(query: string, page = 1): Promise<any[]> {
 
     // Fallback B: single-word query returned nothing — retry using prefix
     if (results.length === 0 && normalised.split(' ').length === 1 && normalised.length > 6) {
-      const prefixQuery = normalised.slice(0, Math.floor(normalised.length * 0.6));
+      const prefixQuery = normalised.slice(0, Math.max(3, Math.floor(normalised.length * 0.6)));
       const { data: fallback } = await malApi.get('/anime', {
         params: { q: prefixQuery, limit, offset, fields: ANIME_FIELDS },
       });

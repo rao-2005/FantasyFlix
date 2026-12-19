@@ -206,24 +206,55 @@ const hostReferers = new Map<string, string>([
 
 // ─── Anime hosts ───────────────────────────────────────────────────────────────────────
 // Anime streams are played by the same renderer through the same session handler as
-// everything else, so their CDNs need the same two things the movie CDNs get: a Referer
-// (rule 6 of headersForUrl reads `hostReferers`) and CORS headers (the onHeadersReceived
-// check reads `activeStreamHosts`). Seeding these two existing tables is all it takes; the
-// handler code itself is untouched.
+// everything else, so their CDNs need the same two things the movie CDNs get: a Referer and
+// CORS headers (`activeStreamHosts`). Nothing about the handler itself changes; the anime hosts
+// are registered into the existing tables from `setupStreamExtractorIPC` below.
 //
-// Named hosts only, and only where none is set. Anime's own suffix heuristics (".top" →
-// MegaPlay) live in anime/animeHosts.ts for the anime-only code paths, and must never reach
-// here: movie CDNs such as obj1.top and goldenkite.top share those suffixes. "Only where
-// none is set" means a host both pipelines know keeps its movie Referer.
-for (const host of ANIME_STREAM_HOSTS) activeStreamHosts.add(host);
-for (const [host, referer] of ANIME_HOST_REFERERS) {
-  if (!hostReferers.has(host)) hostReferers.set(host, referer);
+// Named hosts only. Anime's own suffix heuristics (".top" -> MegaPlay) live in
+// anime/animeHosts.ts for anime-only code paths and must never reach here: movie CDNs such as
+// obj1.top and goldenkite.top share those suffixes.
+//
+// `animeOwnedHosts` is the set of hosts ONLY the anime pipeline uses. `headersForUrl` hands
+// those (and their subdomains) their Referer before its path-based rules, which would otherwise
+// match any host. A host the movie rules already claim is never added, so it keeps the movie rule
+// it always had.
+const animeOwnedHosts = new Set<string>();
+
+/** True when the movie rules (rules 1-6, not the anime rule 0) already have an opinion on `host`. */
+function movieRulesClaimHost(host: string): boolean {
+  if (animeOwnedHosts.has(host) || hostReferers.has(host) || activeStreamHosts.has(host)) return true;
+  const untouched = {};
+  // A rule that matches returns a new object; no match returns the object it was given.
+  return headersForUrl(`https://${host}/`, untouched) !== untouched;
 }
-// A CDN discovered while sniffing an anime embed reaches the player through the same path.
-setHostLearnedHook((host, referer) => {
+
+function registerAnimeHost(host: string, referer: string): void {
+  if (movieRulesClaimHost(host)) return;
+  hostReferers.set(host, referer);
   activeStreamHosts.add(host);
-  if (!hostReferers.has(host)) hostReferers.set(host, referer);
-});
+  animeOwnedHosts.add(host);
+}
+
+/** `host`, then each parent domain with at least two labels: "a.b.top" -> "a.b.top", "b.top". */
+function animeOwnedMatch(host: string): string | undefined {
+  const labels = host.split('.');
+  for (let i = 0; i <= labels.length - 2; i++) {
+    const candidate = labels.slice(i).join('.');
+    if (animeOwnedHosts.has(candidate)) return candidate;
+  }
+  return undefined;
+}
+
+let animeHostsSeeded = false;
+function seedAnimeHosts(): void {
+  if (animeHostsSeeded) return;
+  animeHostsSeeded = true;
+  for (const [host, referer] of ANIME_HOST_REFERERS) registerAnimeHost(host, referer);
+  // Stream hosts with no Referer rule of their own still need CORS headers.
+  for (const host of ANIME_STREAM_HOSTS) activeStreamHosts.add(host);
+  // A CDN discovered while sniffing an anime embed reaches the player through the same path.
+  setHostLearnedHook(registerAnimeHost);
+}
 
 let lastTouStreamReferer = 'https://toustream.xyz/tou/movies/550';
 
@@ -1122,6 +1153,15 @@ export function headersForUrl(rawUrl: string, base: Record<string, any> = {}): R
       return h;
     };
 
+    // 0. Anime-only CDNs. Checked first because rule 1 below matches on PATH ("/pl/", "/content/")
+    // for every host, and an anime segment URL that happens to contain either would be sent the
+    // VaPlayer Referer and refused. Only hosts the movie rules never knew are claimed here.
+    const animeHost = animeOwnedMatch(host);
+    if (animeHost) {
+      const referer = hostReferers.get(animeHost)!;
+      return withRef(referer, new URL(referer).origin);
+    }
+
     // 1. VaPlayer and NextGenCloudFabric requests
     if (
       host.includes('vaplayer.ru') ||
@@ -1517,6 +1557,7 @@ async function measureStreamQuality(
 
 export function setupStreamExtractorIPC() {
   log.info('[StreamExtractor] Initializing Universal Stream Extractor IPC...');
+  seedAnimeHosts();
 
   // Ensure requests to streamdata, nextgencloudfabric, and streaming CDNs carry proper Referer & Origin.
   // The rules live in headersForUrl() so the stream probe sends EXACTLY what the player will send.

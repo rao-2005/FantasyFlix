@@ -8,6 +8,7 @@ import { FavoritesPage } from './pages/FavoritesPage';
 import { MediaDetails } from './pages/MediaDetails';
 import { AnimeDetails } from './pages/AnimeDetails';
 import { Player } from './pages/Player';
+import { AnimePlayer } from './pages/AnimePlayer';
 import { HistoryPage } from './pages/HistoryPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { DownloadsPage } from './pages/DownloadsPage';
@@ -259,6 +260,7 @@ function Layout() {
                       A static segment outranks the :type route below, so this wins. */}
                   <Route path="/media/anime/:id" element={<AnimeDetails />} />
                   <Route path="/media/:type/:id" element={<MediaDetails />} />
+                  <Route path="/play/anime/:id" element={<AnimePlayer />} />
                   <Route path="/play/:type/:id" element={<Player />} />
                   <Route path="/play/:id" element={<Player />} />
                   <Route path="/watchparty" element={<WatchPartyRedirect />} />

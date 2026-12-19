@@ -943,6 +943,9 @@ export function setupAnimeExtractorIPC() {
       const { embedUrl, providerId = 'provider', probeOnly = false, refresh = false, runId, priority } = params;
       traceDevStep('Opening provider for playback', { provider: providerId, url: embedUrl, probeOnly });
 
+      let embedOrigin: string | undefined;
+      try { embedOrigin = `${new URL(embedUrl).origin}/`; } catch { /* leave the host rules to decide */ }
+
       const controller = new AbortController();
       if (runId) {
         const set = controllersByRun.get(runId) ?? new Set<AbortController>();
@@ -971,11 +974,20 @@ export function setupAnimeExtractorIPC() {
               signal.throwIfAborted();
               traceDevStep('Probing playback candidate', { url });
               const playable = await verifyPlaybackUrl(url, async (target, probeSignal) => {
+                // This capture's own embed origin is the fallback, never a process-wide "last
+                // origin": several captures run at once and would overwrite each other's.
+                const headers = headersForUrl(target, {}, embedOrigin);
                 const response = await net.fetch(target, {
-                  headers: headersForUrl(target),
+                  headers,
                   signal: AbortSignal.any([probeSignal, signal]),
                 });
                 traceDevStep('Playback probe HTTP response', { url: target, status: response.status });
+                // A host that just answered with this Referer is a host the player must use the
+                // same way. Segment CDNs are often named by nothing but the playlist that points
+                // at them (and may serve segments as .txt/.jpg), so they cannot be listed up front.
+                if (response.ok && headers['Referer']) {
+                  try { addHostReferer(new URL(target).host, headers['Referer']); } catch { /* unparseable URL */ }
+                }
                 return response;
               });
               traceDevStep('Checked playback candidate', { url, playable });

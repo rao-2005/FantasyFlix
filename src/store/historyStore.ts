@@ -1,7 +1,7 @@
 
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
-import type { MediaKind } from '../types/media';
+import { hasEpisodes, type MediaKind } from '../types/media';
 
 export interface HistoryItem {
   id: string;              // primary movie/series ID (TMDB numeric or IMDb tt…)
@@ -27,6 +27,8 @@ export interface HistoryItem {
   selectedProviderIndex?: number; // index in provider list as backup
   selectedMirror?: number;        // 0-indexed mirror number
   selectedLanguage?: string;      // e.g. "Hindi", "English" etc — last selected audio language
+  /** Anime only: the Sub/Dub choice last used for this title. */
+  selectedAudioMode?: 'sub' | 'dub';
 }
 
 const normTitle = (t?: string) => (t || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
@@ -73,7 +75,7 @@ function dedupeHistory(list: HistoryItem[]): HistoryItem[] {
 
 interface HistoryState {
   history: HistoryItem[];
-  addToHistory: (item: Partial<HistoryItem> & { id: string | number, type: 'movie' | 'tv' }) => void;
+  addToHistory: (item: Partial<HistoryItem> & { id: string | number, type: MediaKind }) => void;
   updateItem: (id: string | number, updates: Partial<HistoryItem>) => void;
   removeFromHistory: (id: string | number) => void;
   getHistoryItem: (id: string | number, title?: string) => HistoryItem | undefined;
@@ -112,7 +114,7 @@ export const useHistoryStore = create<HistoryState>()(
           const currentEpisode = item.episodeNumber ?? existing?.episodeNumber;
           const currentProgress = item.progress ?? existing?.progress ?? 0;
           const currentDuration = item.duration ?? existing?.duration ?? 0;
-          if ((item.type === 'tv' || existing?.type === 'tv') && currentSeason != null && currentEpisode != null && currentDuration > 0) {
+          if ((hasEpisodes(item.type) || (existing && hasEpisodes(existing.type))) && currentSeason != null && currentEpisode != null && currentDuration > 0) {
             const curKey = `s${currentSeason}e${currentEpisode}`;
             episodesMap[curKey] = {
               progress: currentProgress,
@@ -142,6 +144,7 @@ export const useHistoryStore = create<HistoryState>()(
             selectedProviderIndex: item.selectedProviderIndex ?? existing?.selectedProviderIndex,
             selectedMirror: item.selectedMirror ?? existing?.selectedMirror ?? 0,
             selectedLanguage: item.selectedLanguage ?? existing?.selectedLanguage,
+            selectedAudioMode: item.selectedAudioMode ?? existing?.selectedAudioMode,
           };
 
           const filtered = state.history.filter((h) => h !== existing && !historyMatches(h, primaryId, updatedItem.title, updatedItem.type));
@@ -157,7 +160,7 @@ export const useHistoryStore = create<HistoryState>()(
           const updated = [...state.history];
           const curr = updated[index];
           let updatedEpisodes = curr.episodes;
-          if (curr.type === 'tv' && (updates.progress !== undefined || updates.duration !== undefined)) {
+          if (hasEpisodes(curr.type) && (updates.progress !== undefined || updates.duration !== undefined)) {
             const s = updates.seasonNumber ?? curr.seasonNumber;
             const e = updates.episodeNumber ?? curr.episodeNumber;
             if (s != null && e != null) {
