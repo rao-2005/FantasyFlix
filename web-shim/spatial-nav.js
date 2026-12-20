@@ -91,8 +91,12 @@
     if (parseFloat(cs.opacity || '1') < 0.05) return false;
     // Occlusion: if a modal/overlay covers this element, it is not reachable.
     // Keeps D-pad focus (and scrolling) inside the topmost layer.
-    var cx = Math.min(Math.max(r.left + r.width / 2, 1), window.innerWidth - 1);
-    var cy = Math.min(Math.max(r.top + r.height / 2, 1), window.innerHeight - 1);
+    // Test the middle of the part that is ON SCREEN. Clamping the element's own centre to the edge
+    // probed the very rim of the screen for a card sticking out above/below it.
+    var vl = Math.max(r.left, 0), vr = Math.min(r.right, window.innerWidth);
+    var vt = Math.max(r.top, 0), vb = Math.min(r.bottom, window.innerHeight);
+    var cx = Math.min(Math.max((vl + vr) / 2, 1), window.innerWidth - 1);
+    var cy = Math.min(Math.max((vt + vb) / 2, 1), window.innerHeight - 1);
     var hit = document.elementFromPoint(cx, cy);
     if (!hit) return false;
     if (el === hit || el.contains(hit) || hit.contains(el)) return true;
@@ -116,6 +120,12 @@
   // overflow:hidden carousel viewport, a collapsed panel...). Such an element is off-screen for
   // good: scrolling "to" it would not make it appear, so it must never receive focus.
   function clippedForGood(el, r) {
+    // Once a scroller on an axis has been found that can bring the element into view, ancestors
+    // OUTSIDE that scroller no longer matter for that axis: they clip the scroller itself (the app
+    // shell is overflow:hidden and exactly viewport-sized), not where the element sits inside it.
+    // Without this, every element scrolled out of the page's scroller counted as clipped for good,
+    // so Up to a row above the screen found nothing and fell back to the slow native scroll.
+    var xDone = false, yDone = false;
     var p = el.parentElement;
     while (p && p !== document.body && p !== document.documentElement) {
       var cs = getComputedStyle(p);
@@ -123,9 +133,10 @@
         var pr = p.getBoundingClientRect();
         var outX = r.right <= pr.left + 1 || r.left >= pr.right - 1;
         var outY = r.bottom <= pr.top + 1 || r.top >= pr.bottom - 1;
-        var scrollX = cs.overflowX === 'auto' || cs.overflowX === 'scroll';
-        var scrollY = cs.overflowY === 'auto' || cs.overflowY === 'scroll';
-        if ((outX && !scrollX) || (outY && !scrollY)) return true;
+        var scrollX = (cs.overflowX === 'auto' || cs.overflowX === 'scroll') && p.scrollWidth > p.clientWidth + 1;
+        var scrollY = (cs.overflowY === 'auto' || cs.overflowY === 'scroll') && p.scrollHeight > p.clientHeight + 1;
+        if (!xDone && cs.overflowX !== 'visible' && outX) { if (scrollX) xDone = true; else return true; }
+        if (!yDone && cs.overflowY !== 'visible' && outY) { if (scrollY) yDone = true; else return true; }
       }
       p = p.parentElement;
     }
@@ -184,15 +195,25 @@
       var rr = el.getBoundingClientRect();
       if (rr.width < 6 || rr.height < 6) continue;
       if (!(ext ? inExtendedRange(rr) : (rr.bottom >= 0 && rr.top <= window.innerHeight && rr.right >= 0 && rr.left <= window.innerWidth))) continue;
-      if (getComputedStyle(el).cursor === 'pointer' && el.offsetWidth < window.innerWidth * 0.9) {
+      if (isPointerEl(el) && el.offsetWidth < window.innerWidth * 0.9) {
         // cursor is inherited: keep only the outermost pointer element (the one
         // that owns the click handler), not every child inside it.
         var par = el.parentElement;
-        if (par && getComputedStyle(par).cursor === 'pointer') continue;
+        if (par && isPointerEl(par)) continue;
         add(el);
       }
     }
     return set;
+  }
+
+  // getComputedStyle(el).cursor for hundreds of nodes on every key press was most of the scan cost.
+  // A node's cursor does not change on a TV (no pointer), so remember it per element.
+  var pointerCache = (typeof WeakMap === 'function') ? new WeakMap() : null;
+  function isPointerEl(el) {
+    if (pointerCache) { var hit = pointerCache.get(el); if (hit !== undefined) return hit; }
+    var v = getComputedStyle(el).cursor === 'pointer';
+    if (pointerCache) pointerCache.set(el, v);
+    return v;
   }
 
   function rectOf(el) { return el.getBoundingClientRect(); }
@@ -209,9 +230,14 @@
   // Pick the best candidate in a direction from the current element. Visible targets first; if
   // there is none, the nearest one that is merely scrolled out of view (focus then scrolls it in).
   function pick(dir) {
-    var found = pickFrom(candidates(false, true), dir);
-    if (found || !currentUsable()) return found;
-    return pickFrom(candidates(true, true), dir);
+    // ONE scan that includes targets scrolled just out of view, then prefer the on-screen ones. Going Up
+    // toward the hero used to scan the whole page twice (the visible pass found nothing, so an extended
+    // pass ran), which made Up feel slower than Down.
+    var all = candidates(true, true);
+    var onScreen = all.filter(function (el) { return inViewport(rectOf(el)); });
+    var found = pickFrom(onScreen, dir);
+    if (found || !currentUsable() || onScreen.length === all.length) return found;
+    return pickFrom(all, dir);
   }
 
   function pickFrom(list, dir) {
@@ -490,7 +516,7 @@
       var cs = getComputedStyle(node);
       var o = axis === 'y' ? cs.overflowY : cs.overflowX;
       if ((o === 'auto' || o === 'scroll') &&
-          (axis === 'y' ? node.scrollHeight > node.clientHeight + 1 : node.scrollWidth > node.clientWidth + 1)) return node;
+          (axis === 'y' ? node.scrollHeight > node.clientHeight + 24 : node.scrollWidth > node.clientWidth + 24)) return node;
       node = node.parentElement;
     }
     return document.scrollingElement || document.documentElement;
@@ -577,6 +603,7 @@
     return { total: list.length, reachable: seen.size, unreachable: lost };
   };
   TV.current = function () { return current; };
+  TV.pick = function (dir) { return pick(dir); };   // debug/QA
   TV.refocus = function () { scheduleFocus(); };   // re-evaluate focus now (e.g. video appeared/died)
 
   // Nearest ancestor that can really scroll in `dir` (has overflow AND room left to move).
@@ -817,7 +844,20 @@
     var fp = currentFp;
     clearFocus();
     if (!fp) return;
-    var m = matchFingerprint(candidates(), fp);
+    var list = candidates();
+    var m = matchFingerprint(list, fp);
+    if (!m) {
+      // A re-render replaced the card and nothing matches exactly: take the nearest target to where it
+      // was, rather than falling through to the page's first target (the hero), which scrolled the
+      // whole page back up while moving down.
+      var bestD = Infinity;
+      for (var i = 0; i < list.length; i++) {
+        var c = center(rectOf(list[i]));
+        var d = Math.hypot(c.x - fp.x, c.y - fp.y);
+        if (d < bestD && inRail(list[i]) === false) { bestD = d; m = list[i]; }
+      }
+      if (m && bestD > Math.max(window.innerWidth, window.innerHeight) * 0.6) m = null;
+    }
     if (m) { setFocus(m, null, false); autoFocused = false; }
   }
 
@@ -840,15 +880,18 @@
     if (TV.inPlayer && TV.inPlayer() && !TV.playerNav) { if (current) clearFocus(); return; }
     if (Date.now() < settlingUntil) { scheduleFocus(); return; }
 
-    if (current && isVisible(current)) {
+    if (current && document.contains(current)) {
+      var visibleNow = isVisible(current);
       // We parked focus on the sidebar before the page content rendered: upgrade
       // to real content once it exists (unless the user already moved).
       // Bounded: every pass re-scans the page, so it only runs while a new page is still filling in.
-      if (autoFocused && (inRail(current) || Date.now() < (isDetailRoute() ? routeWaitUntil : routeFocusUntil))) {
+      if (visibleNow && autoFocused && (inRail(current) || Date.now() < (isDetailRoute() ? routeWaitUntil : routeFocusUntil))) {
         var better = initialFocus();
         if (better && better !== current && !inRail(better)) { setFocus(better, null, false); autoFocused = true; settleOn(better); }
       }
-      return;
+      // A focus the viewer moved there stays, even while it is scrolled out of view (mid-scroll, or a
+      // row re-rendering). Replacing it with the page's first target jumped the page back to the hero.
+      if (visibleNow || !autoFocused || Date.now() - lastMoveAt < 1500) return;
     }
     var el = initialFocus();
     if (el) { setFocus(el, null, false); autoFocused = true; settleOn(el); }

@@ -53,6 +53,10 @@
     // (body::before, z-index 99999). A TV scales that tiny tile up and its panel shows it as a dotted
     // moire / noisy dither across the whole app, and the always-on fixed layer costs GPU every frame.
     'html[data-platform="tv"] body::before{display:none !important;content:none !important;}' +
+    // The desktop window-drag strip (44px, fixed, highest z-index) has no use on a TV. It sat over the top
+    // of the screen and swallowed hit-tests, so every card partly under it counted as "covered": Up skipped
+    // the nearest rows and jumped far up the page.
+    '.titlebar-drag-region{display:none !important;pointer-events:none !important;}' +
     // Elements the build overrides mark as not for TV (e.g. Download buttons): gone, and not focusable.
     '[data-tv-hide]{display:none !important;}' +
     // No scrollbars / text selection / tap flash on a TV.
