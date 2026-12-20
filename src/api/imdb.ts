@@ -55,9 +55,9 @@ export async function searchImdb(query: string): Promise<Movie[]> {
           poster_path: posterUrl,
           backdrop_path: posterUrl,
           overview: item.s ? `Starring: ${item.s}` : '',
-          release_date: item.y ? `${item.y}-01-01` : '',
-          first_air_date: item.y ? `${item.y}-01-01` : '',
-          vote_average: 7.0,
+          release_date: item.y ? String(item.y) : '',
+          first_air_date: item.y ? String(item.y) : '',
+          vote_average: 0,
           genre_ids: [],
           media_type: isTv ? 'tv' : 'movie',
         };
@@ -180,15 +180,15 @@ export async function fetchImdbDetails(imdbId: string, type: 'movie' | 'tv' = 'm
 
   // 5. Assemble standard MediaDetails payload
   const title = cinemetaData?.name || cleanId;
-  const overview =
-    cinemetaData?.description ||
-    'An acclaimed regional cinematic presentation.';
+  const overview = cinemetaData?.description || '';
 
-  const year = cinemetaData?.year || cinemetaData?.releaseInfo || '';
-  const releaseDate = year ? `${year}-01-01` : '';
+  // Full date when Cinemeta has one, otherwise the bare year. Never an invented 1 January: the
+  // release gate treats a bare year as unknown, and the details page shows it as just the year.
+  const year = String(cinemetaData?.year || cinemetaData?.releaseInfo || '').match(/\d{4}/)?.[0] || '';
+  const releaseDate = String(cinemetaData?.released || '').match(/^\d{4}-\d{2}-\d{2}/)?.[0] || year;
 
   const ratingStr = cinemetaData?.imdbRating;
-  const voteAverage = ratingStr ? parseFloat(ratingStr) : 7.5;
+  const voteAverage = parseFloat(ratingStr) || 0;
 
   const genres = (cinemetaData?.genres || []).map((g: string, idx: number) => ({
     id: idx + 1,
@@ -201,7 +201,7 @@ export async function fetchImdbDetails(imdbId: string, type: 'movie' | 'tv' = 'm
     profile_path: null,
   }));
 
-  const runtimeMinutes = parseInt(String(cinemetaData?.runtime || '135'), 10) || 135;
+  const runtimeMinutes = parseInt(String(cinemetaData?.runtime || ''), 10) || undefined;
 
   return {
     id: cleanId,
@@ -214,8 +214,8 @@ export async function fetchImdbDetails(imdbId: string, type: 'movie' | 'tv' = 'm
     release_date: releaseDate,
     first_air_date: releaseDate,
     vote_average: voteAverage,
-    vote_count: 500,
-    genres: genres.length > 0 ? genres : [{ id: 1, name: 'Drama' }, { id: 2, name: 'Comedy' }],
+    vote_count: 0,
+    genres,
     runtime: runtimeMinutes,
     status: cinemetaData?.status || 'Released',
     tagline: cinemetaData?.tagline || '',

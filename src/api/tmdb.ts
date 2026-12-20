@@ -521,9 +521,13 @@ export const fetchMovieDetails = async (
   type: 'movie' | 'tv' = 'movie',
   signal?: AbortSignal
 ): Promise<any> => {
-  // If this is an IMDb ID, resolve via IMDb / Cinemeta
+  // An IMDb id is only described by Cinemeta when TMDB does not carry the title. Cinemeta can
+  // hold a stale working title ("Suriya 47" for Scene), so TMDB's record wins whenever it exists,
+  // and so does TMDB's media type. The result then carries the numeric TMDB id.
   if (typeof id === 'string' && id.startsWith('tt')) {
-    return fetchImdbDetails(id, type);
+    const resolved = await findTmdbByImdbId(id, signal);
+    if (!resolved) return fetchImdbDetails(id, type);
+    return fetchMovieDetails(resolved.tmdbId, resolved.type, signal);
   }
 
   // 1. Check memory cache first (instant, works offline-ish)
@@ -569,23 +573,17 @@ export const searchMovies = async (query: string, page = 1, signal?: AbortSignal
       .filter((item: any) => item.media_type === 'tv' || item.media_type === 'movie')
       .map((item: any) => ({ ...item, id: item.id }));
 
-    // Merge without duplicates (using IMDb ID or title matching)
-    const seenTitles = new Set<string>();
-    const seenIds = new Set<string | number>();
-    const combined: Movie[] = [];
-
-    // Prioritize exact matching IMDb results if query matches regional titles
-    for (const m of [...imdbResults, ...tmdbFiltered]) {
-      const normTitle = (m.title || m.name || '').trim().toLowerCase();
-      const idKey = m.id;
-      if (!seenIds.has(idKey) && (!normTitle || !seenTitles.has(normTitle))) {
-        seenIds.add(idKey);
-        if (normTitle) seenTitles.add(normTitle);
-        combined.push(m);
-      }
-    }
-
-    return combined;
+    // A title both sources have is shown once, as TMDB's record. IMDb entries open through
+    // Cinemeta, which can hold a stale working title ("Suriya 47" for Scene) and only a year,
+    // so they are kept only for titles TMDB does not carry. Same merge as the phone app.
+    const yearOf = (m: any) => String(m.release_date || m.first_air_date || '').slice(0, 4);
+    const titleOf = (m: any) => String(m.title || m.name || '').trim().toLowerCase();
+    const keyOf = (m: any) => `${titleOf(m)}|${yearOf(m)}`;
+    const tmdbByKey = new Map<string, Movie>();
+    for (const m of tmdbFiltered) if (!tmdbByKey.has(keyOf(m))) tmdbByKey.set(keyOf(m), m);
+    // IMDb's ranking first, with TMDB's record swapped in where it has the title.
+    const ranked: Movie[] = imdbResults.map(m => tmdbByKey.get(keyOf(m)) ?? m);
+    return [...new Set<Movie>([...ranked, ...tmdbFiltered])];
   } catch (error: any) {
     if (error?.name === 'AbortError') throw error;
     return [];
@@ -594,6 +592,11 @@ export const searchMovies = async (query: string, page = 1, signal?: AbortSignal
 
 export const fetchSeasonDetails = async (id: number | string, seasonNumber: number, signal?: AbortSignal): Promise<any> => {
   try {
+    if (typeof id === 'string' && id.startsWith('tt')) {
+      const resolved = await findTmdbByImdbId(id, signal);
+      if (resolved?.type !== 'tv') return null;
+      id = resolved.tmdbId;
+    }
     const response = await fetchWithTimeout(buildUrl(`/tv/${id}/season/${seasonNumber}`), { signal });
     return response.ok ? await response.json() : null;
   } catch (error: any) {

@@ -30,6 +30,7 @@ import { useEscapeClose } from '../utils/useEscapeClose';
 import { useOfflineFirst } from '../components/downloads/helpers';
 import { normalizeServer } from '../constants/providers';
 import { fxDelay, scrollBehavior } from '../store/effectsStore';
+import { adoptTmdbRecord } from '../utils/adoptTmdbRecord';
 import { isUnreleased, formatReleaseDate, releaseCountdown } from '../utils/releaseGate';
 
 function CastCard({ person }: { person: any }) {
@@ -440,10 +441,20 @@ export function MediaDetails() {
   };
 
   useEffect(() => {
-    if (id) {
-      fetchMovieDetails(id, mediaType).then(setMovie);
-    }
-  }, [id, mediaType]);
+    if (!id) return;
+    let live = true;
+    fetchMovieDetails(id, mediaType).then(data => {
+      if (!live) return;
+      setMovie(data);
+      // Opened by IMDb id, but TMDB has the title: move what was saved under the old id (and its
+      // Cinemeta title/poster) to the TMDB record, then continue on the TMDB route.
+      if (data && id.startsWith('tt') && typeof data.id === 'number') {
+        adoptTmdbRecord(id, data);
+        navigate(`/media/${data.media_type}/${data.id}`, { replace: true });
+      }
+    });
+    return () => { live = false; };
+  }, [id, mediaType, navigate]);
 
   if (!movie) {
     return (
