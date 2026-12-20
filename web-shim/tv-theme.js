@@ -49,6 +49,12 @@
     'bottom:var(--tv-safe-y);height:auto;}' +
     'html[data-platform="tv"] .page-content{' +
     'padding:calc(44px + var(--tv-safe-y)) calc(48px + var(--tv-safe-x)) 48px calc(84px + var(--tv-safe-x));}' +
+    // The desktop UI lays a full-screen SVG film-grain layer (feTurbulence, 3% opacity) over EVERYTHING
+    // (body::before, z-index 99999). A TV scales that tiny tile up and its panel shows it as a dotted
+    // moire / noisy dither across the whole app, and the always-on fixed layer costs GPU every frame.
+    'html[data-platform="tv"] body::before{display:none !important;content:none !important;}' +
+    // Elements the build overrides mark as not for TV (e.g. Download buttons): gone, and not focusable.
+    '[data-tv-hide]{display:none !important;}' +
     // No scrollbars / text selection / tap flash on a TV.
     'html[data-platform="tv"] ::-webkit-scrollbar{display:none;}' +
     'html[data-platform="tv"]{-webkit-tap-highlight-color:transparent;overscroll-behavior:none;}' +

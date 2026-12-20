@@ -4,8 +4,8 @@
  * Loaded AFTER spatial-nav.js. Shares state with it through `window.__flixTV`.
  *
  * Player page (#/play/...) has two input modes:
- *   playback mode (default)  Left/Right = seek -/+10s, Up = volume up (+ reveals
- *                            controls), Down = enter "controls mode", OK = play/pause.
+ *   playback mode (default)  Left/Right = seek -/+10s, Up/Down = enter "controls mode"
+ *                            (the app has no volume control on TV), OK = play/pause.
  *                            spatial-nav stands down completely, so the focus ring
  *                            never fights the player's own key handler.
  *   controls mode            spatial-nav drives the D-pad over the control bar
@@ -260,11 +260,11 @@
       okDown = true;
       sendKey(' ', 32);
       reveal();
-    } else if (k === 40) {                   // Down → controls mode
+    } else if (k === 40 || k === 38) {       // Up / Down → controls mode (no volume on TV: the TV's own remote does that)
       e.preventDefault(); e.stopPropagation();
       enterNav();
-    } else if (k === 37 || k === 39 || k === 38) {
-      reveal();                              // player's own handler seeks / changes volume
+    } else if (k === 37 || k === 39) {
+      reveal();                              // player's own handler seeks
     }
   }, true);
 })();

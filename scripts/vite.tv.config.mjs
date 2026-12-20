@@ -20,6 +20,7 @@
  *   - CustomVideoPlayer.tsx: ScrubPreview (mouse-hover thumbnails) is not rendered on TV.
  */
 import { createRequire } from 'module';
+import { readFileSync } from 'fs';
 import { pathToFileURL } from 'url';
 import { join } from 'path';
 
@@ -32,6 +33,10 @@ if (!DESKTOP || !OUT || !CACHE) throw new Error('FLIX_DESKTOP_DIR, FLIX_TV_OUT a
 const req = createRequire(join(DESKTOP, 'package.json'));
 const react = (await import(pathToFileURL(req.resolve('@vitejs/plugin-react')).href)).default;
 
+// Oldest TV version allowed to run (min-version.txt at the repo root). Any build older than this
+// shows only the "Update required" screen. The owner can raise it further without a release by
+// setting `minTvVersion` on the Firestore document config/appConfig; the larger of the two wins.
+const TV_BASE_VERSION = readFileSync(new URL('../min-version.txt', import.meta.url), 'utf8').trim();
 const appVersion = process.env.VITE_APP_VERSION;
 if (!appVersion) throw new Error('VITE_APP_VERSION must be set');
 
@@ -49,6 +54,140 @@ const OVERRIDES = [
     file: /src[\\/]components[\\/]player[\\/]CustomVideoPlayer\.tsx$/,
     from: '{PROJECTOR_UI && <ScrubPreview src={activeStreamUrl} duration={duration} />}',
     to: '{false && <ScrubPreview src={activeStreamUrl} duration={duration} />}',
+  },
+  {
+    // Base-version gate. Desktop exempted the TV from UpdateGate; on TV it now enforces
+    // max(TV_BASE_VERSION, config/appConfig.minTvVersion) and shows the (D-pad reachable) update screen.
+    file: /src[\\/]components[\\/]UpdateGate\.tsx$/,
+    from: 'if (isTV()) return;',
+    to: '/* TV build override: the gate also runs on TV */',
+  },
+  {
+    file: /src[\\/]components[\\/]UpdateGate\.tsx$/,
+    from: "String(result.data?.minDesktopVersion ?? '')",
+    to: "String((isTV() ? result.data?.minTvVersion : result.data?.minDesktopVersion) ?? '')",
+  },
+  {
+    file: /src[\\/]components[\\/]UpdateGate\.tsx$/,
+    from: 'if (!isTV() && minimum && isOlder(APP_VERSION, minimum)) return <UpdateRequired minimum={minimum} />;',
+    to: `const required = isTV() ? (minimum && isOlder('${TV_BASE_VERSION}', minimum) ? minimum : '${TV_BASE_VERSION}') : minimum;
+  if (required && isOlder(APP_VERSION, required)) return <UpdateRequired minimum={required} />;`,
+  },
+  {
+    // Device name for access requests: always registered as "<name>_Android_TV" ("tom" -> "tom_Android_TV").
+    file: /src[\\/]components[\\/]DeviceGuard\.tsx$/,
+    from: "if (os === 'androidtv') return name;",
+    to: `if (os === 'androidtv') {
+    const base = name.replace(/[\\s_-]*android[\\s_-]*tv$/i, '').trim();   // not doubled if typed already
+    return \`\${base || name}_Android_TV\`;
+  }`,
+  },
+  {
+    // Downloads are not offered on TV: no sidebar entry, no Download / Download Season buttons.
+    file: /src[\\/]App\.tsx$/,
+    from: "{ path: '/downloads', label: 'Downloads', icon: Download },",
+    to: '',
+  },
+  {
+    file: /src[\\/]pages[\\/]MediaDetails\.tsx$/,
+    from: 'onClick={handleDownload}',
+    to: 'onClick={handleDownload} data-tv-hide',
+  },
+  {
+    file: /src[\\/]pages[\\/]MediaDetails\.tsx$/,
+    from: 'onClick={handleBatchDownload}',
+    to: 'onClick={handleBatchDownload} data-tv-hide',
+  },
+  {
+    // More download leftovers: the Downloads routes, the download progress toast, and the offline
+    // screen's "Go to Downloads" button and tip.
+    file: /src[\\/]App\.tsx$/,
+    from: '<Route path="/downloads" element={<DownloadsPage />} />',
+    to: '',
+  },
+  {
+    file: /src[\\/]App\.tsx$/,
+    from: '<Route path="/downloads/series/:id" element={<DownloadedSeriesPage />} />',
+    to: '',
+  },
+  {
+    file: /src[\\/]App\.tsx$/,
+    from: '<DownloadToast />',
+    to: '',
+  },
+  {
+    file: /src[\\/]pages[\\/]NoNetworkPage\.tsx$/,
+    from: "onClick={() => navigate('/downloads')}",
+    to: "onClick={() => navigate('/downloads')} data-tv-hide",
+  },
+  {
+    file: /src[\\/]pages[\\/]NoNetworkPage\.tsx$/,
+    from: 'Your downloaded content is available offline in the Downloads section.',
+    to: 'Check that the TV is connected to the internet, then choose Reload Now.',
+  },
+  {
+    // Detail-page loading skeleton, laid out like the real TV page: poster on the left, title / chips /
+    // buttons / text on the right. The desktop one had a big backdrop box overlapped by the poster and
+    // a cast row below, which on a 16:9 screen was taller than the view, so it appeared cut off.
+    file: /src[\\/]pages[\\/]MediaDetails\.tsx$/,
+    from: "style={{ width: '100%', height: '42vh', borderRadius: 20 }}",
+    to: "style={{ display: 'none' }}",
+  },
+  {
+    // (skeleton, continued)
+    file: /src[\\/]pages[\\/]MediaDetails\.tsx$/,
+    from: "marginTop: -60, padding: '0 24px'",
+    to: "marginTop: 0, padding: '0 24px'",
+  },
+  {
+    // (skeleton, continued)
+    file: /src[\\/]pages[\\/]MediaDetails\.tsx$/,
+    from: "style={{ width: 260, height: 390, borderRadius: 16 }}",
+    to: "style={{ width: 280, height: 420, borderRadius: 16 }}",
+  },
+  {
+    // (skeleton, continued)
+    file: /src[\\/]pages[\\/]MediaDetails\.tsx$/,
+    from: "paddingTop: 80 }}>",
+    to: "paddingTop: 24 }}>",
+  },
+  {
+    // (skeleton, continued)
+    file: /src[\\/]pages[\\/]MediaDetails\.tsx$/,
+    from: "style={{ width: '30%', height: 22, borderRadius: 8 }} />",
+    to: "style={{ width: '30%', height: 22, borderRadius: 8 }} /><div className=\"skeleton-tile\" style={{ width: '50%', height: 52, borderRadius: 14, marginTop: 6 }} />",
+  },
+  {
+    // (skeleton, continued)
+    file: /src[\\/]pages[\\/]MediaDetails\.tsx$/,
+    from: "style={{ marginTop: 52, padding: '0 24px' }}",
+    to: "style={{ display: 'none' }}",
+  },
+  {
+    // The "_Android_TV" suffix (11 chars) is added after the name is typed, and the registration id is
+    // cut at 60 characters, so leave room for it.
+    file: /src[\\/]components[\\/]DeviceGuard\.tsx$/,
+    from: 'maxLength={50}',
+    to: 'maxLength={40}',
+  },
+  {
+    // No in-app volume on TV: the viewer uses the TV remote's own volume keys. The mute button and
+    // volume slider are removed (display:none also takes them out of D-pad navigation, so focus no
+    // longer stops on them), and the player stays at its default full volume, unmuted.
+    file: /src[\\/]components[\\/]player[\\/]CustomVideoPlayer\.tsx$/,
+    from: "style={{ display: 'flex', alignItems: 'center', gap: PROJECTOR_UI ? 0 : 6 }}",
+    to: "style={{ display: 'none' }}",
+  },
+  {
+    // Up/Down in the player changed volume by 5%; that must never lower the level on TV.
+    file: /src[\\/]components[\\/]player[\\/]CustomVideoPlayer\.tsx$/,
+    from: 'changeVolume(volume + 0.05, true, true);',
+    to: 'triggerControls(); // TV build override: no in-app volume',
+  },
+  {
+    file: /src[\\/]components[\\/]player[\\/]CustomVideoPlayer\.tsx$/,
+    from: 'changeVolume(volume - 0.05, true, true);',
+    to: 'triggerControls(); // TV build override: no in-app volume',
   },
   {
     // Parallel server search: desktop lets the saved server run ALONE for 15s before the others

@@ -78,13 +78,36 @@ class ExtractBridge(
         if (set.isEmpty()) runCalls.remove(runId, set) // don't accumulate empty sets
     }
 
+    /** Set by [shutdown]: the activity is going away, so nothing may touch its WebView any more. */
+    @Volatile private var closed = false
+
     private fun emit(cb: String, payload: JSONObject?) {
+        if (closed) return
         val literal = payload?.toString() ?: "null"
         webView.post {
-            webView.evaluateJavascript(
-                "window.__flixEmit && window.__flixEmit('x:$cb', $literal)", null
-            )
+            if (closed) return@post
+            runCatching {
+                webView.evaluateJavascript(
+                    "window.__flixEmit && window.__flixEmit('x:$cb', $literal)", null
+                )
+            }
         }
+    }
+
+    /**
+     * Release everything this bridge holds. Call from Activity.onDestroy (UI thread). Without it the
+     * hidden sniffer WebViews stayed attached to a dead window, their timers kept firing, the OkHttp
+     * calls kept running and the worker pool was never stopped.
+     */
+    fun shutdown() {
+        closed = true
+        ui.removeCallbacksAndMessages(null)
+        sniffQueue.clear()
+        activeSniffers.toList().forEach { runCatching { it.cancel() } }   // copy: cancel() edits the list
+        activeSniffers.clear()
+        runCalls.values.toList().forEach { calls -> calls.toList().forEach { runCatching { it.cancel() } } }
+        runCalls.clear()
+        io.shutdownNow()
     }
 
     /**

@@ -47,6 +47,7 @@ class MainActivity : AppCompatActivity(), FlixNativeBridge.PermissionHost {
     private lateinit var assetLoader: WebViewAssetLoader
     private lateinit var nativeBridge: FlixNativeBridge
     private lateinit var updateManager: UpdateManager
+    private lateinit var extractBridge: ExtractBridge
     private val adBlocker = AdBlocker
 
     // Fullscreen video (WebChromeClient custom view) state
@@ -104,7 +105,8 @@ class MainActivity : AppCompatActivity(), FlixNativeBridge.PermissionHost {
         nativeBridge = FlixNativeBridge(this, webView, updateManager)
         webView.addJavascriptInterface(nativeBridge, "FlixNative")
         // Stage 2: native HTTP / altcha / sniffer helpers for the in-WebView extractors
-        webView.addJavascriptInterface(ExtractBridge(this, webView), "FlixExtract")
+        extractBridge = ExtractBridge(this, webView)
+        webView.addJavascriptInterface(extractBridge, "FlixExtract")
         // Stage 5: on-screen keyboard control for the D-pad focus layer
         webView.addJavascriptInterface(TvUi(), "FlixTV")
 
@@ -433,6 +435,7 @@ class MainActivity : AppCompatActivity(), FlixNativeBridge.PermissionHost {
     override fun onPause() { super.onPause(); if (::webView.isInitialized) webView.onPause() }
     override fun onResume() { super.onResume(); if (::webView.isInitialized) webView.onResume() }
     override fun onDestroy() {
+        if (::extractBridge.isInitialized) extractBridge.shutdown()   // sniffers, calls, worker pool
         if (::webView.isInitialized) {
             (webView.parent as? ViewGroup)?.removeView(webView)
             webView.destroy()

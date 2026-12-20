@@ -709,6 +709,10 @@
     if (/^#\/(movie|media)\//.test(route)) {
       var play = findByText(pool, /^(play|watch again|resume|continue)/i);
       if (play) return play;
+      // The page is still loading (the previous title's content can stay on screen for seconds).
+      // Focusing one of ITS cards dragged the scroll back down to "More Like This", so the new
+      // page looked unchanged. Wait for the real primary button instead.
+      if (Date.now() < routeWaitUntil) return null;
     }
     if (/^#\/play\//.test(route)) {
       // Player route without a playing video (no server found / searching): land on the way out
@@ -739,6 +743,18 @@
     if (m) { setFocus(m, null, false); autoFocused = false; }
   }
 
+  // A page's layout is still moving for a moment after its first target is focused (images and
+  // text arrive and push things around), so the first scroll-into-view can end up short or past.
+  // While the viewer has not touched the remote, settle on the target again once it has calmed down.
+  function settleOn(el) {
+    [450, 1300].forEach(function (ms) {
+      setTimeout(function () {
+        if (current !== el || !autoFocused || !document.contains(el)) return;
+        try { el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' }); } catch (e) {}
+      }, ms);
+    });
+  }
+
   function ensureFocus() {
     guardInputs();
     reacquire();
@@ -749,14 +765,15 @@
     if (current && isVisible(current)) {
       // We parked focus on the sidebar before the page content rendered: upgrade
       // to real content once it exists (unless the user already moved).
-      if (autoFocused && inRail(current)) {
+      // Bounded: every pass re-scans the page, so it only runs while a new page is still filling in.
+      if (autoFocused && (inRail(current) || Date.now() < (isDetailRoute() ? routeWaitUntil : routeFocusUntil))) {
         var better = initialFocus();
-        if (better && !inRail(better)) { setFocus(better, null, false); autoFocused = true; }
+        if (better && better !== current && !inRail(better)) { setFocus(better, null, false); autoFocused = true; settleOn(better); }
       }
       return;
     }
     var el = initialFocus();
-    if (el) { setFocus(el, null, false); autoFocused = true; }
+    if (el) { setFocus(el, null, false); autoFocused = true; settleOn(el); }
   }
 
   // Debounced (let a render settle) but with a ceiling: a page that mutates every <300ms
@@ -768,10 +785,37 @@
     clearTimeout(reeval);
     reeval = setTimeout(function () { reeval = 0; ensureFocus(); }, now - reevalSince > 1000 ? 0 : 300);
   }
+  // A new page (e.g. a title picked from "More Like This") reuses the SAME scroll container, so it
+  // opened still scrolled to the bottom: the new page looked identical and the viewer had to
+  // scroll up by hand. Every scroller that is not at the top goes back to the top.
+  // Eased glide, not a snap: a jump to the top showed the OLD page for a frame, then flipped to the
+  // new one. The glide runs while the new page loads, so the change reads as one smooth motion.
+  function resetScroll() {
+    try {
+      var se = document.scrollingElement || document.documentElement;
+      if (se && se.scrollTop > 0) se.scrollTo({ top: 0, behavior: 'smooth' });
+      var els = document.body ? document.body.querySelectorAll('div,main,section') : [];
+      for (var i = 0; i < els.length; i++) {
+        if (els[i].scrollTop > 0) els[i].scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    } catch (e) {}
+  }
+
+  // After a route change the new page renders asynchronously (data loads), so the first target we
+  // pick may belong to the old content or to a half-built page. Until the viewer presses a key,
+  // keep re-picking the page's primary target for this long as it fills in.
+  var routeFocusUntil = 0;
+  var routeWaitUntil = 0;         // a detail page may wait this long for its Play button before falling back
+  function isDetailRoute() { return /^#\/(movie|media)\//.test(routeKey()); }
+
   function onRouteChange() {
     clearFocus();
     lastContent = null;
     settlingUntil = Date.now() + 400;
+    routeFocusUntil = Date.now() + 3500;
+    routeWaitUntil = Date.now() + 8000;
+    setTimeout(scheduleFocus, 8100);          // wake up once the wait is over even if nothing changes
+    resetScroll();
     scheduleFocus();
   }
   // In-app navigation never fires 'hashchange': react-router's HashRouter moves with

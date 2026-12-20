@@ -28,9 +28,12 @@ class FlixNativeBridge(
     /** Deliver an event to the web layer; `payload` must be a valid JS literal. */
     private fun emit(channel: String, payload: String) {
         webView.post {
-            webView.evaluateJavascript(
-                "window.__flixEmit && window.__flixEmit('$channel', $payload)", null
-            )
+            // The page may already be destroyed when a late update/download event arrives.
+            runCatching {
+                webView.evaluateJavascript(
+                    "window.__flixEmit && window.__flixEmit('$channel', $payload)", null
+                )
+            }
         }
     }
 
