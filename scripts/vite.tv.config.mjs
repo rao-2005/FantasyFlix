@@ -171,6 +171,74 @@ const OVERRIDES = [
     to: 'maxLength={40}',
   },
   {
+    // Manual server pick that has no such title. Three faults made the player sit on the spinner and
+    // ignore "Check all servers":
+    //  1. the single-server extraction held loadStream's re-entrancy lock for as long as it ran (a
+    //     sniff can take 40 s), and every later loadStream (another server, "Check all servers")
+    //     returned at once at that lock;
+    //  2. it carried no runId, so picking another server or restarting the search could not cancel it;
+    //  3. its late result was still applied after the viewer had moved on.
+    // Now it runs under a run id (cancellable), gives up after 15 s, is ignored once superseded, and a
+    // cancelled one no longer blocks the next load.
+    file: /src[\\/]pages[\\/]Player\.tsx$/,
+    from: 'if (loadStreamLockRef.current) return;',
+    to: 'if (loadStreamLockRef.current && nativeRunRef.current) return; // TV override: a cancelled load must not block the next one',
+  },
+  {
+    file: /src[\\/]pages[\\/]Player\.tsx$/,
+    from: 'const res = await fetchProviderStream({',
+    to: `const myRun = newNativeRunId('single');
+      nativeRunRef.current = myRun;
+      const res = await Promise.race([new Promise<any>(r => setTimeout(() => r({ success: false, error: 'timed out' }), 15000)), fetchProviderStream({
+        runId: myRun,`,
+  },
+  {
+    file: /src[\\/]pages[\\/]Player\.tsx$/,
+    from: `        imdbId: passedImdbId,
+      });
+
+      if (res.success && res.streamUrls && res.streamUrls.length > 0) {`,
+    to: `        imdbId: passedImdbId,
+      })]);
+      if (nativeRunRef.current !== myRun) return;              // superseded: another server / a new search took over
+      if (res.error === 'timed out') cancelStreamRun(myRun);   // stop the work that is still running
+      if (res.success && res.streamUrls && res.streamUrls.length > 0) {`,
+  },
+  {
+    // "1080p" but pixelated. Two causes in the HLS setup:
+    //  - the quality label followed LEVEL_SWITCHED, which fires when the next picture QUALITY is chosen,
+    //    not when it reaches the screen; with a 45 s buffer the label said 1080p while the viewer still
+    //    watched up to a minute of the earlier, lower-quality segments. It now follows FRAG_CHANGED
+    //    (the segment actually playing);
+    //  - ABR assumed a 3 Mbps link, so playback started low and climbed slowly. A TV is almost always
+    //    on a fast home connection: start from a higher estimate, upgrade more readily, and keep a
+    //    shorter buffer (less stale low-quality picture to play through, less memory on small boxes).
+    file: /src[\\/]components[\\/]player[\\/]CustomVideoPlayer\.tsx$/,
+    from: 'abrEwmaDefaultEstimate: 3_000_000,',
+    to: 'abrEwmaDefaultEstimate: 12_000_000, abrBandWidthUpFactor: 0.85,',
+  },
+  {
+    file: /src[\\/]components[\\/]player[\\/]CustomVideoPlayer\.tsx$/,
+    from: 'maxBufferLength: 45,',
+    to: 'maxBufferLength: 24,',
+  },
+  {
+    file: /src[\\/]components[\\/]player[\\/]CustomVideoPlayer\.tsx$/,
+    from: 'maxMaxBufferLength: 120,',
+    to: 'maxMaxBufferLength: 40,',
+  },
+  {
+    file: /src[\\/]components[\\/]player[\\/]CustomVideoPlayer\.tsx$/,
+    from: 'setActiveHlsLevel(data.level);',
+    to: '/* TV: the label follows FRAG_CHANGED below */',
+  },
+  {
+    file: /src[\\/]components[\\/]player[\\/]CustomVideoPlayer\.tsx$/,
+    from: 'hls.on(Hls.Events.LEVEL_SWITCHED, (_event, data) => {',
+    to: `hls.on(Hls.Events.FRAG_CHANGED, (_e: any, d: any) => { if (d && d.frag && d.frag.type === 'main' && typeof d.frag.level === 'number') setActiveHlsLevel(d.frag.level); });
+      hls.on(Hls.Events.LEVEL_SWITCHED, (_event, data) => {`,
+  },
+  {
     // No in-app volume on TV: the viewer uses the TV remote's own volume keys. The mute button and
     // volume slider are removed (display:none also takes them out of D-pad navigation, so focus no
     // longer stops on them), and the player stays at its default full volume, unmuted.

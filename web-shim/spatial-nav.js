@@ -143,17 +143,33 @@
     return !clippedForGood(el, r);
   }
 
+  // isVisible() without the occlusion hit-test: size, viewport and computed-style checks only.
+  function cheapVisible(el) {
+    if (!el || !el.getClientRects().length) return false;
+    var r = el.getBoundingClientRect();
+    if (r.width < 6 || r.height < 6) return false;
+    if (r.bottom < 0 || r.top > window.innerHeight || r.right < 0 || r.left > window.innerWidth) return false;
+    var cs = getComputedStyle(el);
+    if (cs.visibility === 'hidden' || cs.display === 'none' || cs.pointerEvents === 'none') return false;
+    return parseFloat(cs.opacity || '1') >= 0.05;
+  }
+  function inViewport(r) {
+    return r.bottom >= 0 && r.top <= window.innerHeight && r.right >= 0 && r.left <= window.innerWidth;
+  }
+
   // Collect candidates: explicit focusables + anything the page styles as clickable.
   // extended=true also returns elements that are scrolled out of view (but scrollable into it),
   // so Up/Down/Left/Right can step straight to the next row / card instead of first scrolling a
   // chunk of the page and only then (after ~1s) moving focus. Never used behind a modal.
-  function candidates(extended) {
+  function candidates(extended, lazy) {
     var set = [];
     var seen = new Set();
     var ext = !!extended && !topOverlay();
     function add(el) {
       if (!el || seen.has(el)) return;
-      if (!(isVisible(el) || (ext && isOffscreenReachable(el)))) return;
+      // lazy: skip the per-element occlusion hit-test (elementFromPoint); pick() runs it only on
+      // the few best-scoring targets instead of on every element of the page.
+      if (!((lazy ? cheapVisible(el) : isVisible(el)) || (ext && isOffscreenReachable(el)))) return;
       seen.add(el);
       set.push(el);
     }
@@ -193,9 +209,9 @@
   // Pick the best candidate in a direction from the current element. Visible targets first; if
   // there is none, the nearest one that is merely scrolled out of view (focus then scrolls it in).
   function pick(dir) {
-    var found = pickFrom(candidates(), dir);
+    var found = pickFrom(candidates(false, true), dir);
     if (found || !currentUsable()) return found;
-    return pickFrom(candidates(true), dir);
+    return pickFrom(candidates(true, true), dir);
   }
 
   function pickFrom(list, dir) {
@@ -217,7 +233,7 @@
     if (dir === 'left' && inRail(current)) return null;
 
     var cr = rectOf(current), cc = center(cr);
-    var best = null, bestScore = Infinity;
+    var scored = [];
 
     for (var i = 0; i < list.length; i++) {
       var el = list[i];
@@ -252,8 +268,15 @@
       // Primary axis distance + heavy penalty for cross-axis drift.
       var primary = (dir === 'left' || dir === 'right') ? Math.abs(dx) : Math.abs(dy);
       var cross = (dir === 'left' || dir === 'right') ? Math.abs(dy) : Math.abs(dx);
-      var score = primary + cross * 2.5;
-      if (score < bestScore) { bestScore = score; best = el; }
+      scored.push({ el: el, score: primary + cross * 2.5 });
+    }
+
+    // Best first; the occlusion hit-test runs only until one target passes (usually the first).
+    scored.sort(function (a, b) { return a.score - b.score; });
+    var best = null;
+    for (var si = 0; si < scored.length && si < 12; si++) {
+      var cand = scored[si].el;
+      if (!inViewport(rectOf(cand)) || isVisible(cand)) { best = cand; break; }
     }
 
     // Left from content with nothing further left (or the best hit is a sidebar
@@ -263,20 +286,24 @@
       for (var k = 0; k < list.length; k++) {
         if (inRail(list[k]) && list[k].classList.contains('active')) { active = list[k]; break; }
       }
-      if (active) return active;
+      if (active && isVisible(active)) return active;
     }
     return best;
   }
 
+  // Nearest to the screen centre that is really reachable. The lists handed in by pick() skip the
+  // occlusion hit-test, so one covered by a modal must be rejected here, or focus would land behind it.
   function nearestToViewportCenter(list) {
     var vx = window.innerWidth / 2, vy = window.innerHeight / 2;
-    var best = null, bestD = Infinity;
-    for (var i = 0; i < list.length; i++) {
-      var c = center(rectOf(list[i]));
-      var d = Math.hypot(c.x - vx, c.y - vy);
-      if (d < bestD) { bestD = d; best = list[i]; }
+    var ranked = list.map(function (el) {
+      var c = center(rectOf(el));
+      return { el: el, d: Math.hypot(c.x - vx, c.y - vy) };
+    }).sort(function (a, b) { return a.d - b.d; });
+    for (var i = 0; i < ranked.length && i < 12; i++) {
+      var r = rectOf(ranked[i].el);
+      if (!inViewport(r) || isVisible(ranked[i].el)) return ranked[i].el;
     }
-    return best;
+    return null;
   }
 
   // ── Focus bookkeeping (per-route memory) ────────────────────────────────────
@@ -447,16 +474,67 @@
     } else {
       try { el.focus({ preventScroll: true }); } catch (e) {}
     }
-    // Horizontal moves must not jolt the page vertically (and vice versa).
+    scrollToEl(el, dir);
+  }
+
+  // ── Focus scrolling ─────────────────────────────────────────────────────────
+  // The browser's own smooth scrollIntoView takes ~400-700ms for a long jump and queues up under
+  // held keys, which is what made moving down from the hero feel laggy. This moves the same
+  // distance in ~120-200ms (eased), cancels cleanly when the next key arrives, and still never
+  // jolts the page sideways on a vertical move (or the reverse).
+  var scrollAnim = null;
+
+  function scrollerFor(el, axis) {
+    var node = el.parentElement;
+    while (node && node !== document.body && node !== document.documentElement) {
+      var cs = getComputedStyle(node);
+      var o = axis === 'y' ? cs.overflowY : cs.overflowX;
+      if ((o === 'auto' || o === 'scroll') &&
+          (axis === 'y' ? node.scrollHeight > node.clientHeight + 1 : node.scrollWidth > node.clientWidth + 1)) return node;
+      node = node.parentElement;
+    }
+    return document.scrollingElement || document.documentElement;
+  }
+
+  function scrollJob(el, axis, centered) {
+    var sc = scrollerFor(el, axis);
+    var root = sc === document.scrollingElement || sc === document.documentElement || sc === document.body;
+    var vr = root ? { top: 0, left: 0, width: window.innerWidth, height: window.innerHeight } : sc.getBoundingClientRect();
+    var r = el.getBoundingClientRect();
+    var y = axis === 'y';
+    var from = y ? sc.scrollTop : sc.scrollLeft;
+    var max = y ? sc.scrollHeight - sc.clientHeight : sc.scrollWidth - sc.clientWidth;
+    var start = y ? r.top : r.left, size = y ? r.height : r.width;
+    var vStart = y ? vr.top : vr.left, vSize = y ? vr.height : vr.width;
+    var margin = 24, delta = 0;
+    if (centered) delta = (start + size / 2) - (vStart + vSize / 2);
+    else if (start < vStart + margin) delta = start - vStart - margin;
+    else if (start + size > vStart + vSize - margin) delta = start + size - (vStart + vSize) + margin;
+    var to = Math.max(0, Math.min(max, from + delta));
+    return Math.abs(to - from) < 1 ? null : { sc: sc, y: y, from: from, to: to };
+  }
+
+  function scrollToEl(el, dir) {
     var horizontal = (dir === 'left' || dir === 'right');
     var vertical = (dir === 'up' || dir === 'down');
-    try {
-      el.scrollIntoView({
-        block: horizontal ? 'nearest' : 'center',
-        inline: vertical ? 'nearest' : 'center',
-        behavior: 'smooth'
+    var jobs;
+    try { jobs = [scrollJob(el, 'y', !horizontal), scrollJob(el, 'x', !vertical)].filter(Boolean); }
+    catch (e) { return; }
+    if (scrollAnim) { cancelAnimationFrame(scrollAnim); scrollAnim = null; }
+    if (!jobs.length) return;
+    var dist = 0;
+    jobs.forEach(function (j) { dist = Math.max(dist, Math.abs(j.to - j.from)); });
+    var dur = Math.min(220, 110 + dist / 9);
+    var t0 = performance.now();
+    (function frame(now) {
+      var k = Math.min(1, (now - t0) / dur);
+      var e = 1 - Math.pow(1 - k, 3);                       // ease-out cubic
+      jobs.forEach(function (j) {
+        var v = j.from + (j.to - j.from) * e;
+        try { j.sc.scrollTo(j.y ? { top: v, behavior: 'instant' } : { left: v, behavior: 'instant' }); } catch (er) {}
       });
-    } catch (e) {}
+      scrollAnim = k < 1 ? requestAnimationFrame(frame) : null;
+    })(t0);
   }
 
   function activate(el) {
@@ -750,7 +828,7 @@
     [450, 1300].forEach(function (ms) {
       setTimeout(function () {
         if (current !== el || !autoFocused || !document.contains(el)) return;
-        try { el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' }); } catch (e) {}
+        scrollToEl(el, null);
       }, ms);
     });
   }
@@ -808,14 +886,19 @@
   var routeWaitUntil = 0;         // a detail page may wait this long for its Play button before falling back
   function isDetailRoute() { return /^#\/(movie|media)\//.test(routeKey()); }
 
+  var prevRoute = routeKey();
   function onRouteChange() {
+    var cameFromDetail = /^#\/(movie|media)\//.test(prevRoute);
+    prevRoute = routeKey();
     clearFocus();
     lastContent = null;
     settlingUntil = Date.now() + 400;
     routeFocusUntil = Date.now() + 3500;
     routeWaitUntil = Date.now() + 8000;
     setTimeout(scheduleFocus, 8100);          // wake up once the wait is over even if nothing changes
-    resetScroll();
+    // Only a title opened FROM another title (More Like This) reuses the scrolled page. Every other
+    // navigation (Play, Home, Search...) must leave the scroll alone: it used to glide up on Play.
+    if (cameFromDetail && isDetailRoute()) resetScroll();
     scheduleFocus();
   }
   // In-app navigation never fires 'hashchange': react-router's HashRouter moves with
