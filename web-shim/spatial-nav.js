@@ -57,6 +57,9 @@
     '.nav-rail:focus-within .nav-rail-center{width:200px;}' +
     '.nav-rail:focus-within .nav-rail-link{width:200px;min-width:0;overflow:visible;gap:12px;}' +
     '.nav-rail:focus-within .nav-rail-link-label{opacity:1;transform:translateY(-50%) translateX(0);}' +
+    // Slider in "adjust" mode (OK pressed on it): Left/Right change the value. White ring = armed.
+    '.flix-tv-focus.flix-tv-adjust{outline-color:#fff !important;' +
+    'box-shadow:0 0 0 4px rgba(255,255,255,.35),0 0 22px rgba(139,92,247,.8) !important;}' +
     // NOTE: do NOT force cursor:none on children — the nav detects clickable
     // elements via computed cursor:pointer. TVs show no cursor anyway.
     'html[data-platform="tv"]{cursor:none;}';
@@ -100,12 +103,57 @@
     return false;
   }
 
+  // How far beyond the viewport an element may be and still count as a D-pad target when
+  // `candidates(true)` is used (multiples of the viewport size).
+  var EXT = 1.5;
+
+  function inExtendedRange(r) {
+    var w = window.innerWidth, h = window.innerHeight;
+    return r.bottom > -h * EXT && r.top < h * (1 + EXT) && r.right > -w * EXT && r.left < w * (1 + EXT);
+  }
+
+  // True when an ancestor clips `el` away AND cannot be scrolled to bring it back (an
+  // overflow:hidden carousel viewport, a collapsed panel...). Such an element is off-screen for
+  // good: scrolling "to" it would not make it appear, so it must never receive focus.
+  function clippedForGood(el, r) {
+    var p = el.parentElement;
+    while (p && p !== document.body && p !== document.documentElement) {
+      var cs = getComputedStyle(p);
+      if (cs.overflowX !== 'visible' || cs.overflowY !== 'visible') {
+        var pr = p.getBoundingClientRect();
+        var outX = r.right <= pr.left + 1 || r.left >= pr.right - 1;
+        var outY = r.bottom <= pr.top + 1 || r.top >= pr.bottom - 1;
+        var scrollX = cs.overflowX === 'auto' || cs.overflowX === 'scroll';
+        var scrollY = cs.overflowY === 'auto' || cs.overflowY === 'scroll';
+        if ((outX && !scrollX) || (outY && !scrollY)) return true;
+      }
+      p = p.parentElement;
+    }
+    return false;
+  }
+
+  // An element that is rendered but currently scrolled out of the viewport and can be scrolled in.
+  function isOffscreenReachable(el) {
+    if (!el || !el.getClientRects().length) return false;
+    var r = el.getBoundingClientRect();
+    if (r.width < 6 || r.height < 6 || !inExtendedRange(r)) return false;
+    var cs = getComputedStyle(el);
+    if (cs.visibility === 'hidden' || cs.display === 'none' || cs.pointerEvents === 'none') return false;
+    if (parseFloat(cs.opacity || '1') < 0.05) return false;
+    return !clippedForGood(el, r);
+  }
+
   // Collect candidates: explicit focusables + anything the page styles as clickable.
-  function candidates() {
+  // extended=true also returns elements that are scrolled out of view (but scrollable into it),
+  // so Up/Down/Left/Right can step straight to the next row / card instead of first scrolling a
+  // chunk of the page and only then (after ~1s) moving focus. Never used behind a modal.
+  function candidates(extended) {
     var set = [];
     var seen = new Set();
+    var ext = !!extended && !topOverlay();
     function add(el) {
-      if (!el || seen.has(el) || !isVisible(el)) return;
+      if (!el || seen.has(el)) return;
+      if (!(isVisible(el) || (ext && isOffscreenReachable(el)))) return;
       seen.add(el);
       set.push(el);
     }
@@ -115,6 +163,11 @@
     for (var i = 0; i < all.length; i++) {
       var el = all[i];
       if (seen.has(el)) continue;
+      // Cheap rejections first: getComputedStyle on every node of a big page is what made each
+      // key press feel slow on TV hardware.
+      var rr = el.getBoundingClientRect();
+      if (rr.width < 6 || rr.height < 6) continue;
+      if (!(ext ? inExtendedRange(rr) : (rr.bottom >= 0 && rr.top <= window.innerHeight && rr.right >= 0 && rr.left <= window.innerWidth))) continue;
       if (getComputedStyle(el).cursor === 'pointer' && el.offsetWidth < window.innerWidth * 0.9) {
         // cursor is inherited: keep only the outermost pointer element (the one
         // that owns the click handler), not every child inside it.
@@ -129,11 +182,25 @@
   function rectOf(el) { return el.getBoundingClientRect(); }
   function center(r) { return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }
 
-  // Pick the best candidate in a direction from the current element.
+  var lastMoveAt = 0;             // last key-driven focus move (ms)
+
+  // `current` stays valid for a moment after a move even while the page is still smooth-scrolling
+  // it into view; otherwise a quick second key press saw it as "gone" and jumped to the centre.
+  function currentUsable() {
+    return !!current && document.contains(current) && (isVisible(current) || Date.now() - lastMoveAt < 700);
+  }
+
+  // Pick the best candidate in a direction from the current element. Visible targets first; if
+  // there is none, the nearest one that is merely scrolled out of view (focus then scrolls it in).
   function pick(dir) {
-    var list = candidates();
+    var found = pickFrom(candidates(), dir);
+    if (found || !currentUsable()) return found;
+    return pickFrom(candidates(true), dir);
+  }
+
+  function pickFrom(list, dir) {
     if (!list.length) return null;
-    if (!current || !isVisible(current)) {
+    if (!currentUsable()) {
       var contentOnly = list.filter(function (el) { return !inRail(el); });
       return nearestToViewportCenter(contentOnly.length ? contentOnly : list);
     }
@@ -332,9 +399,29 @@
     }, 0);
   }, true);
 
+  // Sliders (volume, subtitle size...) used to eat Left/Right whenever they held focus, so the
+  // ring could never leave a volume bar along the bottom row. Now a slider only takes
+  // Left/Right after OK arms it ("adjust" mode); until then the arrows move focus as usual.
+  // Up / Down / OK / Back / moving focus disarm it again.
+  var adjusting = null;
+  var moveSeq = 0;                // bumps on every focus change; lets late callbacks see they are stale
+  function isSliderEl(el) {
+    return !!el && ((el.getAttribute && el.getAttribute('role') === 'slider') ||
+                    (el.tagName === 'INPUT' && el.type === 'range'));
+  }
+  function setAdjust(el) {
+    if (adjusting && adjusting !== el) adjusting.classList.remove('flix-tv-adjust');
+    adjusting = el || null;
+    if (adjusting) adjusting.classList.add('flix-tv-adjust');
+  }
+  TV.adjusting = function () { return !!adjusting; };
+  TV.endAdjust = function () { var was = !!adjusting; setAdjust(null); return was; };
+
   function clearFocus() {
+    setAdjust(null);
     if (current) current.classList.remove('flix-tv-focus', 'flix-tv-pop');
     current = null;
+    moveSeq++;
   }
 
   // dir: 'left'|'right'|'up'|'down'|null — drives how the element is scrolled into view.
@@ -342,6 +429,7 @@
   function setFocus(el, dir, keyDriven) {
     if (!el) return;
     var prev = current;
+    if (prev !== el) { setAdjust(null); moveSeq++; }
     if (prev && prev !== el) {
       prev.classList.remove('flix-tv-focus', 'flix-tv-pop');
       if (isTextField(prev) && prev !== el) closeIme();
@@ -351,7 +439,7 @@
     el.classList.add('flix-tv-focus');
     if (popEligible(el)) el.classList.add('flix-tv-pop');
     if (!inRail(el)) lastContent = el;
-    if (keyDriven) { autoFocused = false; remember(el); }
+    if (keyDriven) { autoFocused = false; remember(el); lastMoveAt = Date.now(); }
     // Text boxes get the ring only; real DOM focus (and the keyboard) arrives when OK is pressed.
     // A really-focused box makes the WebView swallow the OK key before the page ever sees it.
     if (isTextField(el) && el !== imeInput) {
@@ -411,6 +499,7 @@
     return { total: list.length, reachable: seen.size, unreachable: lost };
   };
   TV.current = function () { return current; };
+  TV.refocus = function () { scheduleFocus(); };   // re-evaluate focus now (e.g. video appeared/died)
 
   // Nearest ancestor that can really scroll in `dir` (has overflow AND room left to move).
   // Horizontal card rows also report overflow-y:auto with a few px of slack; skipping those
@@ -490,7 +579,7 @@
 
       // ARIA slider (the player's volume bar is a <div role="slider">): Left/Right adjust it.
       // The player's volume keys are Up/Down, so translate; other sliders get the arrow itself.
-      var aria = (current && current.getAttribute && current.getAttribute('role') === 'slider') ? current : null;
+      var aria = (current && adjusting === current && current.getAttribute && current.getAttribute('role') === 'slider') ? current : null;
       if (aria && (dir === 'left' || dir === 'right')) {
         e.preventDefault();
         e.stopPropagation();
@@ -509,7 +598,7 @@
 
       // Slider (volume, subtitle size...): Left/Right change the value in steps instead of
       // moving focus away or being swallowed; Up/Down still move focus off it.
-      var slider = (current && current.tagName === 'INPUT' && current.type === 'range') ? current : null;
+      var slider = (current && adjusting === current && current.tagName === 'INPUT' && current.type === 'range') ? current : null;
       if (slider && (dir === 'left' || dir === 'right')) {
         e.preventDefault();
         e.stopPropagation();                      // never also seek the video
@@ -525,6 +614,16 @@
         if (TV.revealControls && TV.inPlayer && TV.inPlayer()) TV.revealControls();
         return;
       }
+      if (adjusting && (dir === 'up' || dir === 'down')) setAdjust(null);   // leave the slider, then move on
+
+      // Holding a direction fires key repeats faster than a TV can re-scan the page; each one
+      // queued a full scan + smooth scroll and the ring lagged seconds behind the remote.
+      // Drop repeats that arrive before the previous move had a chance to land.
+      if (e.repeat && Date.now() - lastMoveAt < 120) {
+        e.preventDefault();
+        if (inPlayer) e.stopPropagation();
+        return;
+      }
       var next = pick(dir);
       if (next) {
         e.preventDefault();
@@ -538,7 +637,9 @@
       if (scrolled) {
         e.preventDefault();
         if (inPlayer) e.stopPropagation();
+        var seqAtScroll = moveSeq;
         afterScroll(scrolled, function () {
+          if (moveSeq !== seqAtScroll) return;      // focus already moved on (another key press)
           // Pick again from the (unchanged) current element now that new content is on screen.
           // Never jump to "whatever is nearest the centre": if nothing is there, stay put.
           var after = pick(dir);
@@ -560,6 +661,11 @@
       if (current) {
         e.preventDefault();
         if (inPlayer) e.stopPropagation();
+        if (isSliderEl(current)) {          // OK arms / disarms the slider instead of clicking its middle
+          setAdjust(adjusting === current ? null : current);
+          if (TV.revealControls && inPlayer) TV.revealControls();
+          return;
+        }
         remember(current);                  // so Back restores the card that was opened
         activate(current);
       }
@@ -604,6 +710,12 @@
       var play = findByText(pool, /^(play|watch again|resume|continue)/i);
       if (play) return play;
     }
+    if (/^#\/play\//.test(route)) {
+      // Player route without a playing video (no server found / searching): land on the way out
+      // (retry / pick another server) rather than the top-left Back button.
+      var recover = findByText(pool, /^(check all servers|retry|try again|try another)/i);
+      if (recover) return recover;
+    }
     if (route === '#/' || route === '#' || route === '') {
       var hero = findByText(pool, /^watch now/i);
       if (hero) return hero;
@@ -647,10 +759,14 @@
     if (el) { setFocus(el, null, false); autoFocused = true; }
   }
 
-  var reeval;
+  // Debounced (let a render settle) but with a ceiling: a page that mutates every <300ms
+  // (carousel, spinner, live counters) used to reset the timer forever and never got focus.
+  var reeval = 0, reevalSince = 0;
   function scheduleFocus() {
+    var now = Date.now();
+    if (!reeval) reevalSince = now;
     clearTimeout(reeval);
-    reeval = setTimeout(ensureFocus, 300);
+    reeval = setTimeout(function () { reeval = 0; ensureFocus(); }, now - reevalSince > 1000 ? 0 : 300);
   }
   function onRouteChange() {
     clearFocus();
@@ -743,6 +859,7 @@
 
   window.__flixHandleBack = function () {
     try {
+      if (adjusting) { setAdjust(null); return true; }
       if (dismissOverlay()) return true;
       if (TV.playerBack && TV.playerBack()) return true;
     } catch (e) { /* fall through to native */ }

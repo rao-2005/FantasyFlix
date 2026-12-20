@@ -484,8 +484,13 @@ class ExtractBridge(
     }
 
     companion object {
-        /** Hidden sniffer WebViews allowed at once; more queue. */
-        private const val MAX_CONCURRENT_SNIFFERS = 2
+        /**
+         * Hidden sniffer WebViews allowed at once; more queue. Was 2: with ~8 servers falling back to
+         * a sniff, the later ones sat in the queue (up to [SNIFF_QUEUE_TIMEOUT_MS]) and looked like
+         * servers checked one after another. 6 lets the whole race start together; lower this if a
+         * low-RAM box struggles.
+         */
+        private const val MAX_CONCURRENT_SNIFFERS = 6
 
         /** How long a sniff may wait for a slot before it is answered with "nothing found". */
         private const val SNIFF_QUEUE_TIMEOUT_MS = 25_000L

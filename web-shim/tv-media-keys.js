@@ -27,7 +27,6 @@
   TV.playerNav = false;
 
   function inPlayer() { return /^#\/play\//.test(location.hash); }
-  TV.inPlayer = inPlayer;
 
   function getVideo() {
     var vids = document.querySelectorAll('video');
@@ -36,6 +35,26 @@
     }
     return vids[0] || null;
   }
+
+  // Does the player own the D-pad right now? Only while a picture is actually there to seek /
+  // pause. On the player route with NO decoded video (searching servers, "no server has this",
+  // a dead stream, an error panel, the iframe fallback) Left/Right/Up/Down used to be swallowed
+  // as seek/volume and the server menu / "Check all servers" button could not be reached at all.
+  // In those states the remote drives the page like any other screen.
+  function playbackActive() {
+    var v = getVideo();
+    if (!v || !v.getClientRects().length) return false;
+    return v.readyState >= 2 || v.currentTime > 0;
+  }
+  TV.inPlayer = function () { return inPlayer() && playbackActive(); };
+
+  // A video appearing / failing changes who owns the D-pad without any DOM change the
+  // spatial-nav observer would notice: tell it to re-evaluate (draws or clears the focus ring).
+  ['loadeddata', 'playing', 'emptied', 'error', 'abort'].forEach(function (name) {
+    document.addEventListener(name, function (e) {
+      if (e.target && e.target.tagName === 'VIDEO' && TV.refocus) TV.refocus();
+    }, true);
+  });
 
   // Synthetic keys are tagged so spatial-nav / this file ignore them.
   // `code` matters: the player tests e.code === 'Space' as well as e.key.
@@ -227,7 +246,7 @@
     }
 
     // 2) Player playback-mode D-pad (spatial-nav has already stood down).
-    if (!inPlayer() || TV.playerNav || isTyping(e.target)) return;
+    if (!TV.inPlayer() || TV.playerNav || isTyping(e.target)) return;
 
     var k = e.keyCode;
     if (k === 13 || k === 23) {              // OK / DPAD_CENTER
