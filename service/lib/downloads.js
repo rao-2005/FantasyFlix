@@ -14,9 +14,15 @@ var rootDir = null;
 var emit = function () {};
 var jobs = {};
 
+// fs.mkdirSync(..., {recursive}) needs Node 10.12.
+function mkdirp(d) {
+  if (fs.existsSync(d)) return;
+  mkdirp(path.dirname(d));
+  try { fs.mkdirSync(d); } catch (e) { if (e.code !== 'EEXIST') throw e; }
+}
 function pickDir(candidates) {
   for (var i = 0; i < candidates.length; i++) {
-    try { fs.mkdirSync(candidates[i], { recursive: true }); fs.accessSync(candidates[i], fs.constants.W_OK); return candidates[i]; } catch (e) {}
+    try { mkdirp(candidates[i]); fs.accessSync(candidates[i], fs.constants.W_OK); return candidates[i]; } catch (e) {}
   }
   return null;
 }
@@ -75,16 +81,24 @@ function Smoother() {
 }
 function Cancelled() { var e = new Error('Download cancelled'); e.cancelled = true; return e; }
 
-function newReq(job, url, referer, cb, extraHeaders) {
+function forget(list, x) { var i = list.indexOf(x); if (i >= 0) list.splice(i, 1); }
+function abortAll(job) {
+  job.reqs.slice().forEach(function (r) { r.destroy(); });
+  job.outs.slice().forEach(function (o) { try { o.destroy(); } catch (e) {} });
+}
+
+function newReq(job, url, referer, cb, extraHeaders, hops) {
   var headers = { 'User-Agent': UA, Referer: referer, 'Accept-Encoding': 'identity' };
   Object.keys(extraHeaders || {}).forEach(function (k) { headers[k] = extraHeaders[k]; });
   var r = http.raw(url, { headers: headers, timeout: 60000 }, function (err, res) {
-    if (err) return cb(err);
-    var loc = res.headers.location;
-    if (res.statusCode >= 300 && res.statusCode < 400 && loc) {
-      res.resume(); job.reqs.splice(job.reqs.indexOf(r), 1);
-      return newReq(job, urlmod.resolve(url, loc), referer, cb, extraHeaders);
+    if (err) { forget(job.reqs, r); return cb(err); }
+    var next = http.redirectOf(res, url);
+    if (next) {
+      res.resume(); forget(job.reqs, r);
+      if ((hops || 0) >= http.MAX_REDIRECTS) return cb(new Error('too many redirects'));
+      return newReq(job, next, referer, cb, extraHeaders, (hops || 0) + 1);
     }
+    res.on('close', function () { forget(job.reqs, r); });
     cb(null, res);
   });
   job.reqs.push(r);
@@ -95,35 +109,42 @@ function fetchText(job, url, referer, cb) {
   newReq(job, url, referer, function (err, res) {
     if (err) return cb(err);
     if (res.statusCode < 200 || res.statusCode > 299) { res.resume(); return cb(new Error('HTTP ' + res.statusCode + ' loading playlist')); }
-    var c = []; res.on('data', function (d) { c.push(d); }); res.on('error', cb);
-    res.on('end', function () { cb(null, Buffer.concat(c).toString('utf8')); });
+    var c = [], broken = false;
+    http.onBroken(res, function (e) { broken = true; cb(e); });
+    res.on('data', function (d) { c.push(d); });
+    res.on('end', function () { if (!broken) cb(null, Buffer.concat(c).toString('utf8')); });
   });
 }
 function download(job, url, referer, file, onBytes, cb) {
   var tmp = file + '.part', got = 0, tries = 0;
   (function attempt() {
-    if (job.cancelled) return cb(Cancelled());
+    if (job.cancelled || job.failed) return cb(Cancelled());
     got = 0;
+    var over = false;   // this attempt has ended: a broken transfer reports itself more than once
     newReq(job, url, referer, function (err, res) {
       function retry(e) {
+        if (over) return;
+        over = true;
         onBytes(-got);
-        if (job.cancelled) return cb(Cancelled());
+        if (job.cancelled || job.failed) return cb(Cancelled());
         if (++tries >= RETRIES) return cb(e);
         setTimeout(attempt, 400 * tries);
       }
       if (err) return retry(err);
       if (res.statusCode < 200 || res.statusCode > 299) { res.resume(); return retry(new Error('HTTP ' + res.statusCode + ' for ' + path.basename(file))); }
-      var out = fs.createWriteStream(tmp), total = Number(res.headers['content-length']) || 0;
-      job.total = total;
-      res.on('data', function (d) { got += d.length; onBytes(d.length); });
-      res.on('error', function (e) { out.destroy(); retry(e); });
+      var out = fs.createWriteStream(tmp);
+      job.outs.push(out);
+      http.onBroken(res, function (e) { out.destroy(); retry(e); });
+      res.on('data', function (d) { if (!over) { got += d.length; onBytes(d.length); } });
       res.pipe(out);
-      out.on('error', function (e) { retry(e); });
+      out.on('error', function (e) { res.destroy(); retry(e); });
+      out.on('close', function () { forget(job.outs, out); });
       out.on('finish', function () {
+        if (over) return;
         try { fs.renameSync(tmp, file); } catch (e) { return retry(e); }
+        over = true;
         cb(null);
       });
-      job.outs.push(out);
     });
   })();
 }
@@ -246,7 +267,7 @@ function downloadHls(job, p, folder, cb) {
         runPool(all, HLS_PARALLEL, function (item, d) {
           download(job, item.url, p.referer, item.file, function (n) { bytes += n; }, function (e) { if (!e) { done++; report(false); } d(e); });
         }, function (e) {
-          if (e) return cb(e);
+          if (e) { job.failed = true; abortAll(job); return cb(e); }   // one segment failed for good: stop the others
           try {
             if (arw) {
               fs.writeFileSync(path.join(folder, 'video.m3u8'), vrw.text);
@@ -286,19 +307,20 @@ function downloadDirect(job, p, out, cb) {
     if (res.statusCode < 200 || res.statusCode > 299) { res.resume(); return cb(new Error('HTTP ' + res.statusCode)); }
     var total = Number(res.headers['content-length']) || 0;
     if (total && total + MIN_FREE > freeBytes(path.dirname(out))) { res.destroy(); return cb(new Error('Not enough storage space on this device')); }
-    var ws = fs.createWriteStream(out); job.outs.push(ws);
+    var ws = fs.createWriteStream(out), over = false; job.outs.push(ws);
+    function end(e) { if (over) return; over = true; cb(e); }
+    http.onBroken(res, function (e) { ws.destroy(); end(e); });
     res.on('data', function (d) {
       got += d.length;
       var now = Date.now();
-      if (now - lastEmit >= 500) {
+      if (!over && now - lastEmit >= 500) {
         lastEmit = now;
         progress(p.key, { status: 'downloading', progress: Math.min(total ? got * 100 / total : 0, 99), downloadedBytes: got, totalBytes: total, speed: smooth.update(got), providerName: p.providerName });
       }
     });
-    res.on('error', cb);
     res.pipe(ws);
-    ws.on('error', cb);
-    ws.on('finish', function () { cb(job.cancelled ? Cancelled() : null); });
+    ws.on('error', function (e) { res.destroy(); end(e); });
+    ws.on('finish', function () { end(job.cancelled ? Cancelled() : total && got !== total ? new Error('Download incomplete') : null); });
   });
 }
 
@@ -329,15 +351,14 @@ function start(params) {
   if (!url) return { success: false, error: 'Missing stream URL' };
   var p = { key: key, title: str('title') || 'download', streamUrl: url, subtitleUrl: str('subtitleUrl'), referer: str('referer') || DEFAULT_REFERER, filename: str('filename'), providerName: str('providerName') || 'Unknown' };
   if (jobs[key]) cancelJob(jobs[key]);
-  var job = { key: key, cancelled: false, reqs: [], outs: [], partial: null };
+  var job = { key: key, cancelled: false, failed: false, reqs: [], outs: [], partial: null };
   jobs[key] = job;
   setImmediate(function () { run(job, p); });
   return { accepted: true };
 }
 function cancelJob(job) {
   job.cancelled = true;
-  job.reqs.forEach(function (r) { try { r.destroy(); } catch (e) {} });
-  job.outs.forEach(function (o) { try { o.destroy(); } catch (e) {} });
+  abortAll(job);
 }
 function cancel(key) {
   var job = jobs[key];
@@ -347,7 +368,10 @@ function cancel(key) {
 function run(job, p) {
   progress(p.key, { status: 'downloading', progress: 0, providerName: p.providerName });
   var safe = sanitize(p.filename || p.title);
+  var over = false;
   function fail(e) {
+    if (over) return;
+    over = true;
     if (jobs[p.key] && jobs[p.key] !== job) return; // superseded
     if (job.partial) rmrf(job.partial);
     delete jobs[p.key];
@@ -358,6 +382,7 @@ function run(job, p) {
   }
   function ok(localPath, sub) {
     if (job.cancelled) return fail(Cancelled());
+    over = true;
     delete jobs[p.key];
     progress(p.key, { status: 'completed', progress: 100, localPath: localPath, subtitlePath: sub || null, providerName: p.providerName });
     result(p.key, true, localPath);
@@ -366,7 +391,7 @@ function run(job, p) {
     if (isHls) {
       var folder = path.join(rootDir, safe);
       rmrf(folder);
-      try { fs.mkdirSync(folder, { recursive: true }); } catch (e) { return fail(new Error('Cannot create download folder')); }
+      try { mkdirp(folder); } catch (e) { return fail(new Error('Cannot create download folder')); }
       job.partial = folder;
       downloadHls(job, p, folder, function (e) {
         if (e) return fail(e);
@@ -402,15 +427,18 @@ function serve(req, res, rel, cors) {
   if (range && /^bytes=/.test(range)) {
     var spec = range.slice(6).split(',')[0].trim(), a = spec.split('-')[0].trim(), b = (spec.split('-')[1] || '').trim();
     if (!a) { var n = Number(b); if (!(n > 0)) { h['Content-Range'] = 'bytes */' + len; res.writeHead(416, h); return res.end(); } start = Math.max(0, len - n); }
-    else { start = Number(a); if (!isFinite(start)) { h['Content-Range'] = 'bytes */' + len; res.writeHead(416, h); return res.end(); } if (b) end = Math.min(Number(b), len - 1); }
+    else { start = Number(a); if (!isFinite(start)) { h['Content-Range'] = 'bytes */' + len; res.writeHead(416, h); return res.end(); } if (b && isFinite(Number(b))) end = Math.min(Number(b), len - 1); }
     if (start >= len || start > end) { h['Content-Range'] = 'bytes */' + len; res.writeHead(416, h); return res.end(); }
     h['Content-Range'] = 'bytes ' + start + '-' + end + '/' + len; code = 206;
   }
   h['Content-Length'] = end - start + 1;
   res.writeHead(code, h);
-  if (req.method === 'HEAD') return res.end();
+  if (req.method === 'HEAD' || !len) return res.end();
   var rs = fs.createReadStream(file, { start: start, end: end });
+  rs.on('error', function () { res.destroy(); });
   rs.pipe(res); res.on('close', function () { rs.destroy(); });
 }
 
-module.exports = { init: init, getDir: getDir, start: start, cancel: cancel, checkExists: checkExists, deleteFile: deleteFile, serve: serve };
+function busy() { return Object.keys(jobs).length > 0; }
+
+module.exports = { init: init, busy: busy, mkdirp: mkdirp, getDir: getDir, start: start, cancel: cancel, checkExists: checkExists, deleteFile: deleteFile, serve: serve };

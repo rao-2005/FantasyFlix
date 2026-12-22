@@ -4,8 +4,8 @@
  * Loaded AFTER spatial-nav.js. Shares state with it through `window.__flixTV`.
  *
  * Player page (#/play/...) has two input modes:
- *   playback mode (default)  Left/Right = seek -/+10s, Up = volume up (+ reveals
- *                            controls), Down = enter "controls mode", OK = play/pause.
+ *   playback mode (default)  Left/Right = seek -/+10s, Up/Down = enter "controls mode"
+ *                            (the app has no volume control on TV), OK = play/pause.
  *                            spatial-nav stands down completely, so the focus ring
  *                            never fights the player's own key handler.
  *   controls mode            spatial-nav drives the D-pad over the control bar
@@ -17,8 +17,8 @@
  * Remote media keys (Play/Pause, FF, Rew, Next, Prev, Stop) are delivered two
  * ways, both funnelled into the same handler:
  *   - DOM keydown (e.key = MediaPlayPause / MediaFastForward / …), and
- *   - window.__flixMediaKey(name), called by MainActivity.dispatchKeyEvent for
- *     the Android keycodes the WebView does not reliably translate.
+ *   - window.__flixMediaKey(name), called by webos-keys.js for the webOS keycodes
+ *     that are not mapped below (Pause 19, Stop 413).
  */
 (function () {
   'use strict';
@@ -27,7 +27,6 @@
   TV.playerNav = false;
 
   function inPlayer() { return /^#\/play\//.test(location.hash); }
-  TV.inPlayer = inPlayer;
 
   function getVideo() {
     var vids = document.querySelectorAll('video');
@@ -36,6 +35,26 @@
     }
     return vids[0] || null;
   }
+
+  // Does the player own the D-pad right now? Only while a picture is actually there to seek /
+  // pause. On the player route with NO decoded video (searching servers, "no server has this",
+  // a dead stream, an error panel, the iframe fallback) Left/Right/Up/Down used to be swallowed
+  // as seek/volume and the server menu / "Check all servers" button could not be reached at all.
+  // In those states the remote drives the page like any other screen.
+  function playbackActive() {
+    var v = getVideo();
+    if (!v || !v.getClientRects().length) return false;
+    return v.readyState >= 2 || v.currentTime > 0;
+  }
+  TV.inPlayer = function () { return inPlayer() && playbackActive(); };
+
+  // A video appearing / failing changes who owns the D-pad without any DOM change the
+  // spatial-nav observer would notice: tell it to re-evaluate (draws or clears the focus ring).
+  ['loadeddata', 'playing', 'emptied', 'error', 'abort'].forEach(function (name) {
+    document.addEventListener(name, function (e) {
+      if (e.target && e.target.tagName === 'VIDEO' && TV.refocus) TV.refocus();
+    }, true);
+  });
 
   // Synthetic keys are tagged so spatial-nav / this file ignore them.
   // `code` matters: the player tests e.code === 'Space' as well as e.key.
@@ -123,6 +142,8 @@
     clearInterval(keepAlive);
     keepAlive = null;
     if (TV.clearFocus) TV.clearFocus();
+    // The video may have died while the controls were open: its error screen needs the ring back.
+    if (TV.refocus) TV.refocus();
   }
 
   TV.enterPlayerNav = enterNav;
@@ -184,7 +205,7 @@
     return true;
   }
 
-  // Called from native (MainActivity.dispatchKeyEvent). Returns true if handled.
+  // Called from webos-keys.js (Android: MainActivity.dispatchKeyEvent). Returns true if handled.
   window.__flixMediaKey = function (name) { return mediaAction(name); };
 
   var KEY_NAMES = {
@@ -227,7 +248,7 @@
     }
 
     // 2) Player playback-mode D-pad (spatial-nav has already stood down).
-    if (!inPlayer() || TV.playerNav || isTyping(e.target)) return;
+    if (!TV.inPlayer() || TV.playerNav || isTyping(e.target)) return;
 
     var k = e.keyCode;
     if (k === 13 || k === 23) {              // OK / DPAD_CENTER
@@ -241,11 +262,11 @@
       okDown = true;
       sendKey(' ', 32);
       reveal();
-    } else if (k === 40) {                   // Down → controls mode
+    } else if (k === 40 || k === 38) {       // Up / Down → controls mode (no volume on TV: the TV's own remote does that)
       e.preventDefault(); e.stopPropagation();
       enterNav();
-    } else if (k === 37 || k === 39 || k === 38) {
-      reveal();                              // player's own handler seeks / changes volume
+    } else if (k === 37 || k === 39) {
+      reveal();                              // player's own handler seeks
     }
   }, true);
 })();

@@ -12,7 +12,8 @@
  *   - picks a sensible initial focus per page (Play Now / hero / first card),
  *   - makes the sidebar reachable with Left and returns to content with Right,
  *   - stands down on the player page's playback mode (see tv-media-keys.js),
- *   - exposes __flixHandleBack() and __flixVoiceSearch() for the native host.
+ *   - exposes __flixHandleBack() and __flixVoiceSearch() for the host (webos-keys.js, webos-native.js),
+ *   - webOS only: lets the Magic Remote pointer move the same ring (see "Magic Remote pointer").
  *
  * Shared state with tv-media-keys.js lives on window.__flixTV.
  */
@@ -31,6 +32,7 @@
     // 10-foot "pop": cards/buttons grow slightly while focused. Uses the
     // independent `scale` property so it composes with any inline transform.
     '.flix-tv-focus.flix-tv-pop{scale:1.045;}' +
+    '.flix-tv-focus.flix-tv-inset{outline-offset:-3px !important;}' +
     // Sidebar rail: the rail clips outside outlines and links are 44px wide.
     // Draw the ring INSIDE the pill, keep the pill radius, and expand the rail
     // (labels visible) while any rail item holds D-pad focus — same as mouse hover.
@@ -57,9 +59,11 @@
     '.nav-rail:focus-within .nav-rail-center{width:200px;}' +
     '.nav-rail:focus-within .nav-rail-link{width:200px;min-width:0;overflow:visible;gap:12px;}' +
     '.nav-rail:focus-within .nav-rail-link-label{opacity:1;transform:translateY(-50%) translateX(0);}' +
-    // NOTE: do NOT force cursor:none on children — the nav detects clickable
-    // elements via computed cursor:pointer. TVs show no cursor anyway.
-    'html[data-platform="tv"]{cursor:none;}';
+    // Slider in "adjust" mode (OK pressed on it): Left/Right change the value. White ring = armed.
+    '.flix-tv-focus.flix-tv-adjust{outline-color:#fff !important;' +
+    'box-shadow:0 0 0 4px rgba(255,255,255,.35),0 0 22px rgba(139,92,247,.8) !important;}';
+    // NOTE: never force cursor:none here (Android TV does, on <html>): the nav detects clickable
+    // elements via computed cursor:pointer, and webOS would hide the Magic Remote pointer.
   (document.head || document.documentElement).appendChild(style);
 
   var current = null;
@@ -88,8 +92,12 @@
     if (parseFloat(cs.opacity || '1') < 0.05) return false;
     // Occlusion: if a modal/overlay covers this element, it is not reachable.
     // Keeps D-pad focus (and scrolling) inside the topmost layer.
-    var cx = Math.min(Math.max(r.left + r.width / 2, 1), window.innerWidth - 1);
-    var cy = Math.min(Math.max(r.top + r.height / 2, 1), window.innerHeight - 1);
+    // Test the middle of the part that is ON SCREEN. Clamping the element's own centre to the edge
+    // probed the very rim of the screen for a card sticking out above/below it.
+    var vl = Math.max(r.left, 0), vr = Math.min(r.right, window.innerWidth);
+    var vt = Math.max(r.top, 0), vb = Math.min(r.bottom, window.innerHeight);
+    var cx = Math.min(Math.max((vl + vr) / 2, 1), window.innerWidth - 1);
+    var cy = Math.min(Math.max((vt + vb) / 2, 1), window.innerHeight - 1);
     var hit = document.elementFromPoint(cx, cy);
     if (!hit) return false;
     if (el === hit || el.contains(hit) || hit.contains(el)) return true;
@@ -100,12 +108,81 @@
     return false;
   }
 
+  // How far beyond the viewport an element may be and still count as a D-pad target when
+  // `candidates(true)` is used (multiples of the viewport size).
+  var EXT = 1.5;
+
+  function inExtendedRange(r) {
+    var w = window.innerWidth, h = window.innerHeight;
+    return r.bottom > -h * EXT && r.top < h * (1 + EXT) && r.right > -w * EXT && r.left < w * (1 + EXT);
+  }
+
+  // True when an ancestor clips `el` away AND cannot be scrolled to bring it back (an
+  // overflow:hidden carousel viewport, a collapsed panel...). Such an element is off-screen for
+  // good: scrolling "to" it would not make it appear, so it must never receive focus.
+  function clippedForGood(el, r) {
+    // Once a scroller on an axis has been found that can bring the element into view, ancestors
+    // OUTSIDE that scroller no longer matter for that axis: they clip the scroller itself (the app
+    // shell is overflow:hidden and exactly viewport-sized), not where the element sits inside it.
+    // Without this, every element scrolled out of the page's scroller counted as clipped for good,
+    // so Up to a row above the screen found nothing and fell back to the slow native scroll.
+    var xDone = false, yDone = false;
+    var p = el.parentElement;
+    while (p && p !== document.body && p !== document.documentElement) {
+      var cs = getComputedStyle(p);
+      if (cs.overflowX !== 'visible' || cs.overflowY !== 'visible') {
+        var pr = p.getBoundingClientRect();
+        var outX = r.right <= pr.left + 1 || r.left >= pr.right - 1;
+        var outY = r.bottom <= pr.top + 1 || r.top >= pr.bottom - 1;
+        var scrollX = (cs.overflowX === 'auto' || cs.overflowX === 'scroll') && p.scrollWidth > p.clientWidth + 1;
+        var scrollY = (cs.overflowY === 'auto' || cs.overflowY === 'scroll') && p.scrollHeight > p.clientHeight + 1;
+        if (!xDone && cs.overflowX !== 'visible' && outX) { if (scrollX) xDone = true; else return true; }
+        if (!yDone && cs.overflowY !== 'visible' && outY) { if (scrollY) yDone = true; else return true; }
+      }
+      p = p.parentElement;
+    }
+    return false;
+  }
+
+  // An element that is rendered but currently scrolled out of the viewport and can be scrolled in.
+  function isOffscreenReachable(el) {
+    if (!el || !el.getClientRects().length) return false;
+    var r = el.getBoundingClientRect();
+    if (r.width < 6 || r.height < 6 || !inExtendedRange(r)) return false;
+    var cs = getComputedStyle(el);
+    if (cs.visibility === 'hidden' || cs.display === 'none' || cs.pointerEvents === 'none') return false;
+    if (parseFloat(cs.opacity || '1') < 0.05) return false;
+    return !clippedForGood(el, r);
+  }
+
+  // isVisible() without the occlusion hit-test: size, viewport and computed-style checks only.
+  function cheapVisible(el) {
+    if (!el || !el.getClientRects().length) return false;
+    var r = el.getBoundingClientRect();
+    if (r.width < 6 || r.height < 6) return false;
+    if (r.bottom < 0 || r.top > window.innerHeight || r.right < 0 || r.left > window.innerWidth) return false;
+    var cs = getComputedStyle(el);
+    if (cs.visibility === 'hidden' || cs.display === 'none' || cs.pointerEvents === 'none') return false;
+    return parseFloat(cs.opacity || '1') >= 0.05;
+  }
+  function inViewport(r) {
+    return r.bottom >= 0 && r.top <= window.innerHeight && r.right >= 0 && r.left <= window.innerWidth;
+  }
+
   // Collect candidates: explicit focusables + anything the page styles as clickable.
-  function candidates() {
+  // extended=true also returns elements that are scrolled out of view (but scrollable into it),
+  // so Up/Down/Left/Right can step straight to the next row / card instead of first scrolling a
+  // chunk of the page and only then (after ~1s) moving focus. Never used behind a modal.
+  function candidates(extended, lazy) {
     var set = [];
     var seen = new Set();
+    var menu = openMenu();          // an open dropdown holds the D-pad until a choice or Back
+    var ext = !!extended && (!!menu || !topOverlay());
     function add(el) {
-      if (!el || seen.has(el) || !isVisible(el)) return;
+      if (!el || seen.has(el) || (menu && !menu.contains(el))) return;
+      // lazy: skip the per-element occlusion hit-test (elementFromPoint); pick() runs it only on
+      // the few best-scoring targets instead of on every element of the page.
+      if (!((lazy ? cheapVisible(el) : isVisible(el)) || (ext && isOffscreenReachable(el)))) return;
       seen.add(el);
       set.push(el);
     }
@@ -115,25 +192,59 @@
     for (var i = 0; i < all.length; i++) {
       var el = all[i];
       if (seen.has(el)) continue;
-      if (getComputedStyle(el).cursor === 'pointer' && el.offsetWidth < window.innerWidth * 0.9) {
+      // Cheap rejections first: getComputedStyle on every node of a big page is what made each
+      // key press feel slow on TV hardware.
+      var rr = el.getBoundingClientRect();
+      if (rr.width < 6 || rr.height < 6) continue;
+      if (!(ext ? inExtendedRange(rr) : (rr.bottom >= 0 && rr.top <= window.innerHeight && rr.right >= 0 && rr.left <= window.innerWidth))) continue;
+      if (isPointerEl(el) && el.offsetWidth < window.innerWidth * 0.9) {
         // cursor is inherited: keep only the outermost pointer element (the one
         // that owns the click handler), not every child inside it.
         var par = el.parentElement;
-        if (par && getComputedStyle(par).cursor === 'pointer') continue;
+        if (par && isPointerEl(par)) continue;
         add(el);
       }
     }
     return set;
   }
 
+  // getComputedStyle(el).cursor for hundreds of nodes on every key press was most of the scan cost.
+  // A node's cursor does not change on a TV (no pointer), so remember it per element.
+  var pointerCache = (typeof WeakMap === 'function') ? new WeakMap() : null;
+  function isPointerEl(el) {
+    if (pointerCache) { var hit = pointerCache.get(el); if (hit !== undefined) return hit; }
+    var v = getComputedStyle(el).cursor === 'pointer';
+    if (pointerCache) pointerCache.set(el, v);
+    return v;
+  }
+
   function rectOf(el) { return el.getBoundingClientRect(); }
   function center(r) { return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }
 
-  // Pick the best candidate in a direction from the current element.
+  var lastMoveAt = 0;             // last key-driven focus move (ms)
+
+  // `current` stays valid for a moment after a move even while the page is still smooth-scrolling
+  // it into view; otherwise a quick second key press saw it as "gone" and jumped to the centre.
+  function currentUsable() {
+    return !!current && document.contains(current) && (isVisible(current) || Date.now() - lastMoveAt < 700);
+  }
+
+  // Pick the best candidate in a direction from the current element. Visible targets first; if
+  // there is none, the nearest one that is merely scrolled out of view (focus then scrolls it in).
   function pick(dir) {
-    var list = candidates();
+    // ONE scan that includes targets scrolled just out of view, then prefer the on-screen ones. Going Up
+    // toward the hero used to scan the whole page twice (the visible pass found nothing, so an extended
+    // pass ran), which made Up feel slower than Down.
+    var all = candidates(true, true);
+    var onScreen = all.filter(function (el) { return inViewport(rectOf(el)); });
+    var found = pickFrom(onScreen, dir);
+    if (found || !currentUsable() || onScreen.length === all.length) return found;
+    return pickFrom(all, dir);
+  }
+
+  function pickFrom(list, dir) {
     if (!list.length) return null;
-    if (!current || !isVisible(current)) {
+    if (!currentUsable()) {
       var contentOnly = list.filter(function (el) { return !inRail(el); });
       return nearestToViewportCenter(contentOnly.length ? contentOnly : list);
     }
@@ -150,7 +261,8 @@
     if (dir === 'left' && inRail(current)) return null;
 
     var cr = rectOf(current), cc = center(cr);
-    var best = null, bestScore = Infinity;
+    var scored = [];
+    var sideways = (dir === 'left' || dir === 'right') && inCardRow(current);
 
     for (var i = 0; i < list.length; i++) {
       var el = list[i];
@@ -167,6 +279,9 @@
       // and Right (back out) cross that boundary. Without this, the nearest item
       // "above"/"below" the content was often a sidebar icon.
       if ((dir === 'up' || dir === 'down') && inRail(el) !== inRail(current)) continue;
+
+      // Left/Right stay in the card row: at its end, Right used to drop into the row below.
+      if (sideways && !inRail(el) && (r.top >= cr.bottom || r.bottom <= cr.top)) continue;
 
       // A card and its inner image/label are one target: nested elements at (almost) the
       // same spot made focus "move" without going anywhere.
@@ -185,8 +300,15 @@
       // Primary axis distance + heavy penalty for cross-axis drift.
       var primary = (dir === 'left' || dir === 'right') ? Math.abs(dx) : Math.abs(dy);
       var cross = (dir === 'left' || dir === 'right') ? Math.abs(dy) : Math.abs(dx);
-      var score = primary + cross * 2.5;
-      if (score < bestScore) { bestScore = score; best = el; }
+      scored.push({ el: el, score: primary + cross * 2.5 });
+    }
+
+    // Best first; the occlusion hit-test runs only until one target passes (usually the first).
+    scored.sort(function (a, b) { return a.score - b.score; });
+    var best = null;
+    for (var si = 0; si < scored.length && si < 12; si++) {
+      var cand = scored[si].el;
+      if (!inViewport(rectOf(cand)) || isVisible(cand)) { best = cand; break; }
     }
 
     // Left from content with nothing further left (or the best hit is a sidebar
@@ -196,20 +318,32 @@
       for (var k = 0; k < list.length; k++) {
         if (inRail(list[k]) && list[k].classList.contains('active')) { active = list[k]; break; }
       }
-      if (active) return active;
+      if (active && isVisible(active)) return active;
     }
     return best;
   }
 
+  function inCardRow(el) {
+    for (var p = el.parentElement, i = 0; p && i < 4; p = p.parentElement, i++) {
+      var o = getComputedStyle(p).overflowX;
+      if (o === 'auto' || o === 'scroll') return p.scrollHeight <= p.clientHeight + 24;
+    }
+    return false;
+  }
+
+  // Nearest to the screen centre that is really reachable. The lists handed in by pick() skip the
+  // occlusion hit-test, so one covered by a modal must be rejected here, or focus would land behind it.
   function nearestToViewportCenter(list) {
     var vx = window.innerWidth / 2, vy = window.innerHeight / 2;
-    var best = null, bestD = Infinity;
-    for (var i = 0; i < list.length; i++) {
-      var c = center(rectOf(list[i]));
-      var d = Math.hypot(c.x - vx, c.y - vy);
-      if (d < bestD) { bestD = d; best = list[i]; }
+    var ranked = list.map(function (el) {
+      var c = center(rectOf(el));
+      return { el: el, d: Math.hypot(c.x - vx, c.y - vy) };
+    }).sort(function (a, b) { return a.d - b.d; });
+    for (var i = 0; i < ranked.length && i < 12; i++) {
+      var r = rectOf(ranked[i].el);
+      if (!inViewport(r) || isVisible(ranked[i].el)) return ranked[i].el;
     }
-    return best;
+    return null;
   }
 
   // ── Focus bookkeeping (per-route memory) ────────────────────────────────────
@@ -249,6 +383,18 @@
     if (inRail(el) || isTextField(el) || /^select$/i.test(el.tagName || '')) return false;
     var r = rectOf(el);
     return r.width > 40 && r.width < window.innerWidth * 0.42 && r.height < window.innerHeight * 0.7;
+  }
+
+  // A list row that fills an overflow:hidden panel (Settings): a ring drawn outside it is cut off.
+  function ringClipped(el) {
+    if (inRail(el)) return false;
+    var r = rectOf(el), p = el.parentElement;
+    for (var i = 0; p && i < 4; i++, p = p.parentElement) {
+      if (getComputedStyle(p).overflowX === 'visible') continue;
+      var pr = rectOf(p);
+      if (r.left - pr.left < 5 || pr.right - r.right < 5) return true;
+    }
+    return false;
   }
 
   function showIme() { try { if (window.FlixTV && window.FlixTV.showKeyboard) window.FlixTV.showKeyboard(); } catch (e) {} }
@@ -301,6 +447,16 @@
     }
     hideIme();
   }
+  // webOS opens its keyboard on focus at once, so blurring afterwards (focusin below) made it flash open and
+  // shut. Script focus on a text box the viewer has not opened is ignored instead.
+  [window.HTMLInputElement, window.HTMLTextAreaElement].forEach(function (C) {
+    if (!C) return;
+    var nativeFocus = HTMLElement.prototype.focus;
+    C.prototype.focus = function (opts) {
+      if (this !== imeInput && !NON_TEXT.test((this.getAttribute('type') || 'text').toLowerCase())) return;
+      return nativeFocus.call(this, opts);
+    };
+  });
   // Pages auto-focus their text box on mount (search); that would pop the keyboard before
   // our guard runs. Catch every focus synchronously and suppress the keyboard unless the
   // user explicitly pressed OK on that box.
@@ -332,26 +488,56 @@
     }, 0);
   }, true);
 
+  // Sliders (volume, subtitle size...) used to eat Left/Right whenever they held focus, so the
+  // ring could never leave a volume bar along the bottom row. Now a slider only takes
+  // Left/Right after OK arms it ("adjust" mode); until then the arrows move focus as usual.
+  // Up / Down / OK / Back / moving focus disarm it again.
+  var adjusting = null;
+  var moveSeq = 0;                // bumps on every focus change; lets late callbacks see they are stale
+  function isSliderEl(el) {
+    return !!el && ((el.getAttribute && el.getAttribute('role') === 'slider') ||
+                    (el.tagName === 'INPUT' && el.type === 'range'));
+  }
+  function setAdjust(el) {
+    if (adjusting && adjusting !== el) adjusting.classList.remove('flix-tv-adjust');
+    adjusting = el || null;
+    if (adjusting) adjusting.classList.add('flix-tv-adjust');
+  }
+  TV.adjusting = function () { return !!adjusting; };
+  TV.endAdjust = function () { var was = !!adjusting; setAdjust(null); return was; };
+
   function clearFocus() {
-    if (current) current.classList.remove('flix-tv-focus', 'flix-tv-pop');
+    setAdjust(null);
+    if (current) current.classList.remove('flix-tv-focus', 'flix-tv-pop', 'flix-tv-inset');
     current = null;
+    moveSeq++;
   }
 
   // dir: 'left'|'right'|'up'|'down'|null — drives how the element is scrolled into view.
   // keyDriven: true when a key press caused this move (remembered + not "auto").
-  function setFocus(el, dir, keyDriven) {
+  // noScroll: the element is on screen already; leave the page where it is.
+  function setFocus(el, dir, keyDriven, noScroll) {
     if (!el) return;
+    lost = null;
     var prev = current;
+    if (prev !== el) { setAdjust(null); moveSeq++; }
     if (prev && prev !== el) {
-      prev.classList.remove('flix-tv-focus', 'flix-tv-pop');
+      prev.classList.remove('flix-tv-focus', 'flix-tv-pop', 'flix-tv-inset');
       if (isTextField(prev) && prev !== el) closeIme();
     }
     current = el;
-    try { currentFp = fingerprint(el); } catch (e) { currentFp = null; }
+    try {
+      currentFp = fingerprint(el);
+      currentFp.parent = el.parentElement;      // only on this live copy, never in the per-route memory
+      currentFp.rail = inRail(el);
+      currentFp.scroller = scrollerFor(el, 'y');
+      currentFp.scrollTop = currentFp.scroller.scrollTop;
+    } catch (e) { currentFp = null; }
     el.classList.add('flix-tv-focus');
     if (popEligible(el)) el.classList.add('flix-tv-pop');
+    else if (ringClipped(el)) el.classList.add('flix-tv-inset');
     if (!inRail(el)) lastContent = el;
-    if (keyDriven) { autoFocused = false; remember(el); }
+    if (keyDriven) { autoFocused = false; remember(el); lastMoveAt = Date.now(); }
     // Text boxes get the ring only; real DOM focus (and the keyboard) arrives when OK is pressed.
     // A really-focused box makes the WebView swallow the OK key before the page ever sees it.
     if (isTextField(el) && el !== imeInput) {
@@ -359,16 +545,108 @@
     } else {
       try { el.focus({ preventScroll: true }); } catch (e) {}
     }
-    // Horizontal moves must not jolt the page vertically (and vice versa).
+    if (!noScroll) scrollToEl(el, dir);
+  }
+
+  // ── Focus scrolling ─────────────────────────────────────────────────────────
+  // One critically damped spring per scroller and axis. A new target keeps the current position AND
+  // speed, so holding Down glides through the rows instead of stopping and restarting at each one,
+  // and it never overshoots. Vertical moves never shift the page sideways (or the reverse).
+  var SPRING = 20;                // stiffness (1/s): ~90% of the way in 0.2s
+  var glides = [];                // running: { sc, y, pos, vel, to }
+  var glideRaf = 0, glideLast = 0;
+
+  function readScroll(g) { return g.y ? g.sc.scrollTop : g.sc.scrollLeft; }
+  function writeScroll(g, v) {
+    g.sc.scrollTo(g.y ? { top: v, behavior: 'instant' } : { left: v, behavior: 'instant' });
+    g.seen = readScroll(g);       // the browser rounds / clamps what it was given
+  }
+
+  function glideTo(sc, y, to) {
+    var g = null;
+    for (var i = 0; i < glides.length; i++) if (glides[i].sc === sc && glides[i].y === y) g = glides[i];
+    if (!g) {
+      g = { sc: sc, y: y, pos: 0, vel: 0, to: to, seen: 0 };
+      g.pos = g.seen = readScroll(g);
+      if (Math.abs(to - g.pos) < 1) return;
+      glides.push(g);
+    }
+    g.to = to;
+    if (!glideRaf) { glideLast = 0; glideRaf = requestAnimationFrame(glideFrame); }
+  }
+
+  function stopGlides() {
+    glides = [];
+    if (glideRaf) cancelAnimationFrame(glideRaf);
+    glideRaf = 0;
+  }
+
+  // Time comes only from the frame timestamps. The previous version measured from performance.now(),
+  // which is later than the first frame's timestamp, so every scroll began with a jerk backwards.
+  function glideFrame(now) {
+    var dt = glideLast ? Math.min(0.05, Math.max(0, (now - glideLast) / 1000)) : 1 / 60;
+    glideLast = now;
+    var decay = Math.exp(-SPRING * dt);
+    glides = glides.filter(function (g) {
+      if (!g.sc.isConnected) return false;
+      var real = readScroll(g);
+      if (Math.abs(real - g.seen) > 2) { g.pos = real; g.vel = 0; }     // something else moved it
+      var max = g.y ? g.sc.scrollHeight - g.sc.clientHeight : g.sc.scrollWidth - g.sc.clientWidth;
+      var to = Math.max(0, Math.min(max, g.to));
+      var off = g.pos - to, c = g.vel + SPRING * off;
+      g.pos = to + (off + c * dt) * decay;
+      g.vel = (g.vel - SPRING * c * dt) * decay;
+      var done = Math.abs(g.pos - to) < 0.5 && Math.abs(g.vel) < 20;
+      if (done) g.pos = to;
+      writeScroll(g, g.pos);
+      return !done;
+    });
+    glideRaf = glides.length ? requestAnimationFrame(glideFrame) : 0;
+  }
+
+  function scrollerFor(el, axis) {
+    var node = el.parentElement;
+    while (node && node !== document.body && node !== document.documentElement) {
+      var cs = getComputedStyle(node);
+      var o = axis === 'y' ? cs.overflowY : cs.overflowX;
+      if ((o === 'auto' || o === 'scroll') &&
+          (axis === 'y' ? node.scrollHeight > node.clientHeight + 24 : node.scrollWidth > node.clientWidth + 24)) return node;
+      node = node.parentElement;
+    }
+    return document.scrollingElement || document.documentElement;
+  }
+
+  function isRoot(sc) { return sc === document.scrollingElement || sc === document.documentElement || sc === document.body; }
+
+  // shift: how far another scroller is about to move the element; scroller: use this one.
+  function scrollJob(el, axis, centered, shift, scroller) {
+    var sc = scroller || scrollerFor(el, axis);
+    var root = isRoot(sc);
+    var vr = root ? { top: 0, left: 0, width: window.innerWidth, height: window.innerHeight } : sc.getBoundingClientRect();
+    var r = el.getBoundingClientRect();
+    var y = axis === 'y';
+    var from = y ? sc.scrollTop : sc.scrollLeft;
+    var max = y ? sc.scrollHeight - sc.clientHeight : sc.scrollWidth - sc.clientWidth;
+    var start = (y ? r.top : r.left) + (shift || 0), size = y ? r.height : r.width;
+    var vStart = y ? vr.top : vr.left, vSize = y ? vr.height : vr.width;
+    var margin = 24, delta = 0;
+    if (y && centered && start - vStart + from + size <= vSize - margin) delta = -from;   // fits on the first screen: show the page from its top
+    else if (centered) delta = (start + size / 2) - (vStart + vSize / 2);
+    else if (start < vStart + margin) delta = start - vStart - margin;
+    else if (start + size > vStart + vSize - margin) delta = start + size - (vStart + vSize) + margin;
+    return { sc: sc, y: y, to: Math.max(0, Math.min(max, from + delta)) };
+  }
+
+  function scrollToEl(el, dir) {
     var horizontal = (dir === 'left' || dir === 'right');
     var vertical = (dir === 'up' || dir === 'down');
     try {
-      el.scrollIntoView({
-        block: horizontal ? 'nearest' : 'center',
-        inline: vertical ? 'nearest' : 'center',
-        behavior: 'smooth'
-      });
-    } catch (e) {}
+      var jy = scrollJob(el, 'y', !horizontal), jx = scrollJob(el, 'x', !vertical);
+      // A dropdown scrolls inside the page: once it has moved, the page may still have to follow.
+      var outer = isRoot(jy.sc) ? null : scrollerFor(jy.sc, 'y');
+      var jo = outer && !isRoot(outer) ? scrollJob(el, 'y', false, jy.sc.scrollTop - jy.to, outer) : null;
+      [jy, jx, jo].forEach(function (j) { if (j) glideTo(j.sc, j.y, j.to); });
+    } catch (e) { /* element went away mid-measure */ }
   }
 
   function activate(el) {
@@ -411,6 +689,8 @@
     return { total: list.length, reachable: seen.size, unreachable: lost };
   };
   TV.current = function () { return current; };
+  TV.pick = function (dir) { return pick(dir); };   // debug/QA
+  TV.refocus = function () { scheduleFocus(); };   // re-evaluate focus now (e.g. video appeared/died)
 
   // Nearest ancestor that can really scroll in `dir` (has overflow AND room left to move).
   // Horizontal card rows also report overflow-y:auto with a few px of slack; skipping those
@@ -445,19 +725,20 @@
       : document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2);
     var sc = scrollableAncestor(base, dir);
     if (!sc) return null;
+    if (layer && !layer.node.contains(sc)) return null;     // never scroll the page behind a pop-up or dropdown
     if (dir === 'up' || dir === 'down') {
       var maxY = sc.scrollHeight - sc.clientHeight;
       if (dir === 'down' ? sc.scrollTop >= maxY - 2 : sc.scrollTop <= 2) return null;
-      sc.scrollBy({ top: (dir === 'down' ? 1 : -1) * window.innerHeight * 0.6, behavior: 'smooth' });
+      glideTo(sc, true, Math.max(0, Math.min(maxY, sc.scrollTop + (dir === 'down' ? 1 : -1) * window.innerHeight * 0.6)));
     } else {
       var maxX = sc.scrollWidth - sc.clientWidth;
       if (dir === 'right' ? sc.scrollLeft >= maxX - 2 : sc.scrollLeft <= 2) return null;
-      sc.scrollBy({ left: (dir === 'right' ? 1 : -1) * window.innerWidth * 0.6, behavior: 'smooth' });
+      glideTo(sc, false, Math.max(0, Math.min(maxX, sc.scrollLeft + (dir === 'right' ? 1 : -1) * window.innerWidth * 0.6)));
     }
     return sc;
   }
 
-  // Run cb once the (smooth) scroll of `sc` has come to rest.
+  // Run cb once the scroll of `sc` has come to rest.
   function afterScroll(sc, cb) {
     var last = null, still = 0, t0 = Date.now();
     (function tick() {
@@ -482,7 +763,8 @@
 
     var dir = DIR[e.keyCode];
     if (dir) {
-      reacquire();
+      reacquire(true);
+      if (!inPlayer && syncLayer()) { e.preventDefault(); return; }   // a pop-up opened a moment ago: step into it
       // If focus is inside a text field, let Left/Right move the caret.
       var ae = document.activeElement;
       var inText = ae && isTextField(ae) && (dir === 'left' || dir === 'right');
@@ -490,7 +772,7 @@
 
       // ARIA slider (the player's volume bar is a <div role="slider">): Left/Right adjust it.
       // The player's volume keys are Up/Down, so translate; other sliders get the arrow itself.
-      var aria = (current && current.getAttribute && current.getAttribute('role') === 'slider') ? current : null;
+      var aria = (current && adjusting === current && current.getAttribute && current.getAttribute('role') === 'slider') ? current : null;
       if (aria && (dir === 'left' || dir === 'right')) {
         e.preventDefault();
         e.stopPropagation();
@@ -509,7 +791,7 @@
 
       // Slider (volume, subtitle size...): Left/Right change the value in steps instead of
       // moving focus away or being swallowed; Up/Down still move focus off it.
-      var slider = (current && current.tagName === 'INPUT' && current.type === 'range') ? current : null;
+      var slider = (current && adjusting === current && current.tagName === 'INPUT' && current.type === 'range') ? current : null;
       if (slider && (dir === 'left' || dir === 'right')) {
         e.preventDefault();
         e.stopPropagation();                      // never also seek the video
@@ -525,6 +807,16 @@
         if (TV.revealControls && TV.inPlayer && TV.inPlayer()) TV.revealControls();
         return;
       }
+      if (adjusting && (dir === 'up' || dir === 'down')) setAdjust(null);   // leave the slider, then move on
+
+      // Holding a direction fires key repeats faster than a TV can re-scan the page; each one
+      // queued a full scan + smooth scroll and the ring lagged seconds behind the remote.
+      // Drop repeats that arrive before the previous move had a chance to land.
+      if (e.repeat && Date.now() - lastMoveAt < 120) {
+        e.preventDefault();
+        if (inPlayer) e.stopPropagation();
+        return;
+      }
       var next = pick(dir);
       if (next) {
         e.preventDefault();
@@ -538,7 +830,9 @@
       if (scrolled) {
         e.preventDefault();
         if (inPlayer) e.stopPropagation();
+        var seqAtScroll = moveSeq;
         afterScroll(scrolled, function () {
+          if (moveSeq !== seqAtScroll) return;      // focus already moved on (another key press)
           // Pick again from the (unchanged) current element now that new content is on screen.
           // Never jump to "whatever is nearest the centre": if nothing is there, stay put.
           var after = pick(dir);
@@ -560,10 +854,62 @@
       if (current) {
         e.preventDefault();
         if (inPlayer) e.stopPropagation();
+        if (isSliderEl(current)) {          // OK arms / disarms the slider instead of clicking its middle
+          setAdjust(adjusting === current ? null : current);
+          if (TV.revealControls && inPlayer) TV.revealControls();
+          return;
+        }
         remember(current);                  // so Back restores the card that was opened
+        if (currentFp) { trail.push(currentFp); if (trail.length > 5) trail.shift(); }
         activate(current);
       }
     }
+  }, true);
+
+  // ── Magic Remote pointer (webOS) ─────────────────────────────────────────────
+  // Pointing at a target moves the ring onto it without scrolling, so OK / the arrows carry on from
+  // there once the pointer hides. Clicks are ordinary mouse clicks and reach the page by themselves.
+  function pointerTarget(node) {
+    var menu = openMenu();
+    if (menu && !menu.contains(node)) return null;
+    for (var el = node; el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
+      if (el.matches(FOCUSABLE_SEL)) return el;
+      if (isPointerEl(el) && !(el.parentElement && isPointerEl(el.parentElement))) {
+        return el.offsetWidth < window.innerWidth * 0.9 ? el : null;
+      }
+    }
+    return null;
+  }
+  var pointerX = -1, pointerY = -1, pointerNode = null;
+  window.addEventListener('mousemove', function (e) {
+    if (!e.isTrusted) return;                                  // tv-media-keys.js reveal()
+    // The browser repeats mousemove when the page scrolls under a pointer that is not moving; that
+    // must not pull the ring away from the remote's arrows.
+    if (e.screenX === pointerX && e.screenY === pointerY) return;
+    pointerX = e.screenX; pointerY = e.screenY;
+    if (e.target === pointerNode && current && document.contains(current)) return;
+    pointerNode = e.target;
+    if (imeInput || adjusting) return;                         // typing / adjusting a slider: leave it alone
+    if (TV.inPlayer && TV.inPlayer() && !TV.playerNav) return; // playback: no ring, the player shows its controls
+    var el = e.target && e.target.matches ? pointerTarget(e.target) : null;
+    if (el && el !== current) setFocus(el, null, true, true);
+  }, true);
+  // Clicking a text box is as deliberate as pressing OK on it: let it take focus (the guard above
+  // would drop it) so the system keyboard opens. mousedown comes before the browser moves focus.
+  window.addEventListener('mousedown', function (e) {
+    var t = e.target;
+    if (!e.isTrusted || !isTextField(t) || t === imeInput) return;
+    if (NON_TEXT.test((t.getAttribute('type') || 'text').toLowerCase())) return;
+    if (current !== t) setFocus(t, null, true, true);
+    imeInput = t;
+    if (t.__flixGuard) {
+      if (t.__flixMode) t.setAttribute('inputmode', t.__flixMode); else t.removeAttribute('inputmode');
+    }
+  }, true);
+  window.addEventListener('click', function (e) {
+    if (!e.isTrusted || !current || !current.contains(e.target)) return;
+    remember(current);                                         // so Back restores the card that was opened
+    if (currentFp) { trail.push(currentFp); if (trail.length > 5) trail.shift(); }
   }, true);
 
   // ── Initial focus / restore ──────────────────────────────────────────────────
@@ -585,16 +931,20 @@
   }
 
   function initialFocus() {
-    var list = candidates();
-    if (!list.length) return null;
     var route = routeKey();
+    var goingBack = navKind === 'pop' && Date.now() < routeFocusUntil;
+    var list = candidates(goingBack);
+    if (!list.length) return null;
 
     // 1) Restore what the user had focused last time on this route (Back).
     var saved = lastByRoute[route];
     if (saved) {
       var m = matchFingerprint(list, saved);
       if (m) return m;
+      // Coming back: the card may still be fading in. Taking the page's first target would scroll away from it.
+      if (goingBack && Date.now() < routeFocusUntil - 1500) { setTimeout(scheduleFocus, 200); return null; }
     }
+    if (goingBack) list = list.filter(function (el) { return inViewport(rectOf(el)); });
 
     var content = list.filter(function (el) { return !inRail(el); });
     var pool = content.length ? content : list;
@@ -603,6 +953,16 @@
     if (/^#\/(movie|media)\//.test(route)) {
       var play = findByText(pool, /^(play|watch again|resume|continue)/i);
       if (play) return play;
+      // The page is still loading (the previous title's content can stay on screen for seconds).
+      // Focusing one of ITS cards dragged the scroll back down to "More Like This", so the new
+      // page looked unchanged. Wait for the real primary button instead.
+      if (Date.now() < routeWaitUntil) return null;
+    }
+    if (/^#\/play\//.test(route)) {
+      // Player route without a playing video (no server found / searching): land on the way out
+      // (retry / pick another server) rather than the top-left Back button.
+      var recover = findByText(pool, /^(check all servers|retry|try again|try another)/i);
+      if (recover) return recover;
     }
     if (route === '#/' || route === '#' || route === '') {
       var hero = findByText(pool, /^watch now/i);
@@ -613,49 +973,211 @@
     }
 
     // 3) Default: first thing in reading order (sidebar only when nothing else).
-    return readingOrderFirst(pool);
+    var safe = pool.filter(function (el) { return !/^(clear all|remove|delete)/i.test((el.innerText || '').trim()); });
+    return readingOrderFirst(safe.length ? safe : pool);
   }
 
-  // React re-renders (hero carousel, row refresh) replace DOM nodes: the focused element
-  // is then detached and focus would be lost or jump elsewhere. Find its equivalent.
-  function reacquire() {
-    if (!current || document.contains(current)) return;
-    var fp = currentFp;
-    clearFocus();
-    if (!fp) return;
-    var m = matchFingerprint(candidates(), fp);
-    if (m) { setFocus(m, null, false); autoFocused = false; }
+  // React re-renders (hero carousel, row refresh, a button that disappears while it works) remove the
+  // focused element. Find its equivalent, or wait for it, without ever scrolling the page away.
+  // Returns true while waiting: the caller must then leave focus alone.
+  var LOST_WAIT_MS = 20000;
+  var lost = null;                // { fp, at } of a focused element that vanished
+  var trail = [];                 // what was pressed on this page, to return to it (Settings category -> list)
+  function reacquire(byKey) {
+    if (current && !document.contains(current)) {
+      var gone = currentFp;
+      clearFocus();
+      lost = gone ? { fp: gone, at: Date.now() } : null;
+      if (lost) setTimeout(scheduleFocus, LOST_WAIT_MS + 50);
+    }
+    if (current) lost = null;
+    if (!lost) return false;
+
+    var fp = lost.fp;
+    // Where the element would be now: the page may have scrolled since the position was recorded.
+    var at = { x: fp.x, y: fp.y };
+    if (fp.scroller && fp.scroller.isConnected) at.y += fp.scrollTop - fp.scroller.scrollTop;
+    var list = candidates().filter(function (el) { return !inRail(el) || fp.rail; });
+    var m = matchFingerprint(list, fp);
+    for (var i = trail.length - 1; !m && i >= 0; i--) m = matchFingerprint(list, trail[i]);
+    if (m) { lost = null; setFocus(m, null, false); autoFocused = false; return false; }
+
+    // Its container is still there: take what replaced it. Nothing yet ("Check for updates" is removed
+    // while the check runs): wait, instead of jumping to some other control at the top of the page.
+    var home = fp.parent && fp.parent.isConnected && fp.parent.getClientRects().length ? fp.parent : null;
+    if (home) {
+      m = nearestTo(list.filter(function (el) { return home.contains(el); }), at);
+      if (!m && !byKey && Date.now() - lost.at < LOST_WAIT_MS) return true;
+    }
+    if (!m) {
+      m = nearestTo(list, at);
+      if (m && Math.hypot(center(rectOf(m)).x - at.x, center(rectOf(m)).y - at.y) > Math.max(window.innerWidth, window.innerHeight) * 0.6) m = null;
+    }
+    lost = null;
+    // Everything in `list` is already on screen, so no scrolling.
+    if (m) { setFocus(m, null, false, true); autoFocused = false; }
+    return false;
+  }
+
+  function nearestTo(list, at) {
+    var best = null, bestD = Infinity;
+    list.forEach(function (el) {
+      var c = center(rectOf(el)), d = Math.hypot(c.x - at.x, c.y - at.y);
+      if (d < bestD) { bestD = d; best = el; }
+    });
+    return best;
+  }
+
+  // A page's layout is still moving for a moment after its first target is focused (images and
+  // text arrive and push things around), so the first scroll-into-view can end up short or past.
+  // While the viewer has not touched the remote, settle on the target again once it has calmed down.
+  function settleOn(el) {
+    [450, 1300].forEach(function (ms) {
+      setTimeout(function () {
+        if (current !== el || !autoFocused || !document.contains(el)) return;
+        scrollToEl(el, null);
+      }, ms);
+    });
+  }
+
+  // ── Pop-ups and dropdowns ────────────────────────────────────────────────────
+  // While one is open, focus lives inside it; when it closes, focus returns to what opened it.
+  var layer = null;               // { node, opener, tries }
+  function isPlayRoute() { return /^#\/play\//.test(routeKey()); }
+  function openMenu() {
+    var list = document.querySelectorAll('[data-tv-menu]');
+    return list.length ? list[list.length - 1] : null;
+  }
+
+  // Returns true when it moved focus.
+  function syncLayer() {
+    var node = isPlayRoute() ? null : (openMenu() || topOverlay());
+    if (!node) {
+      if (!layer) return false;
+      var opener = layer.opener;
+      layer = null;
+      if (!opener || !document.contains(opener) || !isVisible(opener)) return false;
+      setFocus(opener, null, false, true);
+      autoFocused = false;
+      return true;
+    }
+    // A dropdown inside a pop-up keeps the pop-up's own opener out of the way.
+    if (!layer || layer.node !== node) layer = { node: node, opener: current, tries: 0 };
+    if (current && node.contains(current)) return false;
+    var list = candidates().filter(function (el) { return node.contains(el); });
+    if (!list.length) {                       // still fading in
+      if (layer.tries++ < 10) setTimeout(scheduleFocus, 200);
+      return false;
+    }
+    var first = null;
+    if (node.hasAttribute('data-tv-menu')) {
+      for (var i = 0; i < list.length && !first; i++) if (parseInt(getComputedStyle(list[i]).fontWeight, 10) >= 600) first = list[i];   // the selected entry
+    }
+    if (!first) {
+      var useful = list.filter(function (el) { return !/close|dismiss/i.test(el.getAttribute('aria-label') || ''); });
+      first = readingOrderFirst(useful.length ? useful : list);
+    }
+    setFocus(first, null, false);
+    autoFocused = false;
+    return true;
   }
 
   function ensureFocus() {
     guardInputs();
-    reacquire();
+    var waiting = reacquire(false);
     // Player playback mode: no ring at all.
     if (TV.inPlayer && TV.inPlayer() && !TV.playerNav) { if (current) clearFocus(); return; }
     if (Date.now() < settlingUntil) { scheduleFocus(); return; }
+    if (syncLayer()) return;
+    if (waiting) return;
 
-    if (current && isVisible(current)) {
+    if (current && document.contains(current)) {
+      current.classList.add('flix-tv-focus');   // React rewrites className (sidebar links) and drops the ring
+      var visibleNow = isVisible(current);
       // We parked focus on the sidebar before the page content rendered: upgrade
       // to real content once it exists (unless the user already moved).
-      if (autoFocused && inRail(current)) {
+      // Bounded: every pass re-scans the page, so it only runs while a new page is still filling in.
+      if (visibleNow && autoFocused && (inRail(current) || Date.now() < (isDetailRoute() ? routeWaitUntil : routeFocusUntil))) {
         var better = initialFocus();
-        if (better && !inRail(better)) { setFocus(better, null, false); autoFocused = true; }
+        if (better && better !== current && !inRail(better)) { setFocus(better, null, false); autoFocused = true; settleOn(better); }
       }
-      return;
+      // A focus the viewer moved there stays, even while it is scrolled out of view (mid-scroll, or a
+      // row re-rendering). Replacing it with the page's first target jumped the page back to the hero.
+      if (visibleNow || !autoFocused || Date.now() - lastMoveAt < 1500) return;
     }
     var el = initialFocus();
-    if (el) { setFocus(el, null, false); autoFocused = true; }
+    if (el) { setFocus(el, null, false); autoFocused = true; settleOn(el); }
   }
 
-  var reeval;
+  // Debounced (let a render settle) but with a ceiling: a page that mutates every <300ms
+  // (carousel, spinner, live counters) used to reset the timer forever and never got focus.
+  var reeval = 0, reevalSince = 0;
   function scheduleFocus() {
+    var now = Date.now();
+    if (!reeval) reevalSince = now;
     clearTimeout(reeval);
-    reeval = setTimeout(ensureFocus, 300);
+    reeval = setTimeout(function () { reeval = 0; ensureFocus(); }, now - reevalSince > 1000 ? 0 : 300);
   }
+  // A new page (e.g. a title picked from "More Like This") reuses the SAME scroll container, so it
+  // opened still scrolled to the bottom: the new page looked identical and the viewer had to
+  // scroll up by hand. Every scroller that is not at the top goes back to the top.
+  // Eased glide, not a snap: a jump to the top showed the OLD page for a frame, then flipped to the
+  // new one. The glide runs while the new page loads, so the change reads as one smooth motion.
+  function resetScroll() {
+    try {
+      var se = document.scrollingElement || document.documentElement;
+      if (se && se.scrollTop > 0) glideTo(se, true, 0);
+      var els = document.body ? document.body.querySelectorAll('div,main,section') : [];
+      for (var i = 0; i < els.length; i++) {
+        if (els[i].scrollTop > 0) glideTo(els[i], true, 0);
+      }
+    } catch (e) {}
+  }
+
+  // After a route change the new page renders asynchronously (data loads), so the first target we
+  // pick may belong to the old content or to a half-built page. Until the viewer presses a key,
+  // keep re-picking the page's primary target for this long as it fills in.
+  var routeFocusUntil = 0;
+  var routeWaitUntil = 0;         // a detail page may wait this long for its Play button before falling back
+  function isDetailRoute() { return /^#\/(movie|media)\//.test(routeKey()); }
+
+  // The page scroller is shared by all pages. A title opened from a scrolled Home showed the bottom of
+  // its page, and Back returned to the wrong place. The old page fades out first, so the position is
+  // set at the moment the new page is put in: 0, or on Back where the viewer had left it.
+  var navKind = 'push';
+  var scrollByRoute = Object.create(null);
+  function mainScroller() { return document.querySelector('.app-main'); }
+  function watchPageSwap() {
+    var main = mainScroller();
+    if (!main || main.__flixSwap) return;
+    main.__flixSwap = true;
+    new MutationObserver(function (records) {
+      if (!records.some(function (r) { return r.addedNodes.length; })) return;
+      stopGlides();
+      main.scrollTo({ top: navKind === 'pop' ? (scrollByRoute[routeKey()] || 0) : 0, behavior: 'instant' });
+    }).observe(main, { childList: true });
+  }
+
+  var prevRoute = routeKey();
   function onRouteChange() {
+    var main = mainScroller();
+    if (main) scrollByRoute[prevRoute] = main.scrollTop;
+    watchPageSwap();
+    layer = null;
+    trail = [];
+    var cameFromDetail = /^#\/(movie|media)\//.test(prevRoute);
+    prevRoute = routeKey();
     clearFocus();
+    lost = null;
+    stopGlides();                              // a glide aimed at the old page must not scroll the new one
     lastContent = null;
     settlingUntil = Date.now() + 400;
+    routeFocusUntil = Date.now() + 3500;
+    routeWaitUntil = Date.now() + 8000;
+    setTimeout(scheduleFocus, 8100);          // wake up once the wait is over even if nothing changes
+    // Only a title opened FROM another title (More Like This) reuses the scrolled page. Every other
+    // navigation (Play, Home, Search...) must leave the scroll alone: it used to glide up on Play.
+    if (cameFromDetail && isDetailRoute()) resetScroll();
     scheduleFocus();
   }
   // In-app navigation never fires 'hashchange': react-router's HashRouter moves with
@@ -664,10 +1186,11 @@
   // ran on Back, and after choosing a page in the sidebar the focus stayed on the sidebar.
   // Emit 'flix:route' whenever the route (hash path, query ignored) actually changes.
   var lastRoute = routeKey();
-  function checkRoute() {
+  function checkRoute(e) {
     var r = routeKey();
     if (r === lastRoute) return;
     lastRoute = r;
+    navKind = e && e.type === 'popstate' ? 'pop' : 'push';
     try { window.dispatchEvent(new Event('flix:route')); } catch (e) {}
   }
   ['pushState', 'replaceState'].forEach(function (name) {
@@ -743,8 +1266,15 @@
 
   window.__flixHandleBack = function () {
     try {
+      if (adjusting) { setAdjust(null); return true; }
       if (dismissOverlay()) return true;
       if (TV.playerBack && TV.playerBack()) return true;
+      if (!isPlayRoute()) {               // an open dropdown closes on Escape and says so with preventDefault
+        var esc = new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true, cancelable: true });
+        esc.__flixSynth = true;
+        window.dispatchEvent(esc);
+        if (esc.defaultPrevented) return true;
+      }
     } catch (e) { /* fall through to native */ }
     return false;
   };

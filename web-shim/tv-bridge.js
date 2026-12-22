@@ -23,6 +23,7 @@
   window.__flixEmit = function (channel, payload) {
     var fns = listeners[channel];
     if (!fns) return;
+    fns = fns.slice();   // a listener may unsubscribe itself, which made the next one miss the event
     for (var i = 0; i < fns.length; i++) {
       try { fns[i](payload); } catch (e) { /* ignore listener errors */ }
     }

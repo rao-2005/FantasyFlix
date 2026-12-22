@@ -35,8 +35,8 @@
 
   // webOS: the local service serves the downloads dir at <base>/d/<token>/<relative path> (Range supported).
   // The token sits in the PATH so hls.js's relative segment URLs keep it.
-  var S = window.__flixSvc || {};
-  var ORIGIN = (S.base || '') + '/d/' + (S.token || '');
+  // Read at use time: the service can come back on another port (webos-boot.js).
+  function origin() { var S = window.__flixSvc || {}; return (S.base || '') + '/d/' + (S.token || ''); }
   var SERVED_PREFIX = '/';
 
   function parse(json) {
@@ -163,7 +163,7 @@
 
     var rel = relInsideDir(rest);
     if (rel == null) return u;
-    return ORIGIN + SERVED_PREFIX + rel.split('/').map(encodeURIComponent).join('/') + tail;
+    return origin() + SERVED_PREFIX + rel.split('/').map(encodeURIComponent).join('/') + tail;
   }
 
   function mapAny(u) {

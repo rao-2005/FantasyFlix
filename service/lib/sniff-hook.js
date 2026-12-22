@@ -1,8 +1,8 @@
 /*
  * Injected into every proxied embed page (see sniff.js). Runs inside the hidden sniffer iframe.
- * Reports stream/subtitle URLs to the parent via postMessage, routes cross-origin fetch/XHR through
+ * Reports stream/subtitle URLs to the app (top: this frame may be nested) via postMessage, routes cross-origin fetch/XHR through
  * the local proxy (CORS + Referer/Origin), re-routes nested iframes through the sniffer, and
- * auto-clicks play. Config comes from window.__FLIX_SNIFF = {id, embed, px, sniff, token}.
+ * auto-clicks play. Config comes from window.__FLIX_SNIFF = {id, embed, px, sniff, token, blocked}.
  */
 (function () {
   var C = window.__FLIX_SNIFF;
@@ -12,6 +12,27 @@
 
   function abs(u) { try { return new URL(u, C.embed).href; } catch (e) { return null; } }
   function isLocal(u) { return u.indexOf(C.px.split('/px')[0]) === 0; }
+
+  function post(m) { m.__flixSniff = 1; m.id = C.id; try { top.postMessage(m, '*'); } catch (e) {} }
+  function blocked(u) {
+    var m = /^https?:\/\/([^\/?#:]+)/i.exec(u || '');
+    var h = m && m[1].toLowerCase();
+    return !!h && (C.blocked || []).some(function (s) { return h === s || h.slice(-s.length - 1) === '.' + s; });
+  }
+
+  // The injected <base> makes history URLs resolve to the embed's own origin. Normally that throws; a webOS
+  // app page runs with web security off, so it goes through and the browser kills the whole app's renderer
+  // ("bad IPC message, reason 114"). Keep the state, drop a URL that is not on this frame's origin.
+  ['pushState', 'replaceState'].forEach(function (name) {
+    try {
+      var orig = History.prototype[name];
+      History.prototype[name] = function (state, title, url) {
+        var own = false;
+        try { own = url == null || new URL(url, document.baseURI).origin === location.origin; } catch (e) {}
+        return own && url != null ? orig.call(this, state, title, url) : orig.call(this, state, title);
+      };
+    } catch (e) {}
+  });
 
   function classify(u) {
     var isSub = (/\.(vtt|srt)$/.test(u) || u.indexOf('format=vtt') !== -1) && u.indexOf('wyzie.io') === -1;
@@ -27,16 +48,16 @@
     return (m3u8 || mp4 || tou || vid) ? 'stream' : null;
   }
   function report(u) {
-    if (!u || seen[u]) return;
+    if (!u || seen[u] || isLocal(u) || blocked(u)) return;
     var kind = classify(u);
     if (!kind) return;
     seen[u] = 1;
-    try { parent.postMessage({ __flixSniff: 1, id: C.id, kind: kind, url: u }, '*'); } catch (e) {}
+    post({ kind: kind, url: u });
   }
   function viaProxy(u) {
     return C.px + '?t=' + C.token + '&r=' + encodeURIComponent(C.embed) + '&u=' + encodeURIComponent(u);
   }
-  function viaSniff(u) { return C.sniff + '?t=' + C.token + '&id=' + encodeURIComponent(C.id) + '&u=' + encodeURIComponent(u); }
+  function viaSniff(u) { return C.sniff + '?n=1&t=' + C.token + '&id=' + encodeURIComponent(C.id) + '&u=' + encodeURIComponent(u); }
   function routeUrl(raw) {
     if (typeof raw !== 'string') raw = raw && raw.href ? raw.href : null;
     if (!raw || /^(data|blob|javascript|about):/i.test(raw)) return raw;
@@ -61,12 +82,20 @@
       try { a[1] = routeUrl(u); } catch (e) {}
       return ox.apply(this, a);
     };
+    // Players resolve relative playlist lines against responseURL: give them the real address.
+    var ru = Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype, 'responseURL');
+    if (ru && ru.get) Object.defineProperty(XMLHttpRequest.prototype, 'responseURL', { configurable: true, enumerable: true, get: function () {
+      var v = ru.get.call(this);
+      if (!v || v.indexOf(C.px + '?') !== 0) return v;
+      return this.getResponseHeader('X-Flix-Url') || new URL(v).searchParams.get('u') || v;
+    } });
     function hookSrc(Ctor, route) {
       var d = Object.getOwnPropertyDescriptor(Ctor.prototype, 'src');
       if (!d || !d.set) return;
       Object.defineProperty(Ctor.prototype, 'src', { configurable: true, enumerable: d.enumerable, get: d.get, set: function (v) { d.set.call(this, route(v)); } });
     }
     function mediaRoute(v) { var u = abs(v); if (u && /^https?:/i.test(u)) report(u); return v; }
+    function scriptRoute(v) { return blocked(abs(v)) ? 'data:text/javascript,' : v; }
     function frameRoute(v) {
       var u = abs(v);
       if (u && /^https?:/i.test(u) && !isLocal(u)) return viaSniff(u);
@@ -76,11 +105,13 @@
     if (window.HTMLSourceElement) hookSrc(HTMLSourceElement, mediaRoute);
     if (window.HTMLTrackElement) hookSrc(HTMLTrackElement, mediaRoute);
     if (window.HTMLIFrameElement) hookSrc(HTMLIFrameElement, frameRoute);
+    if (window.HTMLScriptElement) hookSrc(HTMLScriptElement, scriptRoute);
     var sa = Element.prototype.setAttribute;
     Element.prototype.setAttribute = function (n, v) {
       var ln = String(n).toLowerCase();
       if (ln === 'src') {
         if (this.tagName === 'IFRAME') v = frameRoute(v);
+        else if (this.tagName === 'SCRIPT') v = scriptRoute(v);
         else if (this.tagName === 'VIDEO' || this.tagName === 'SOURCE' || this.tagName === 'TRACK' || this.tagName === 'AUDIO') mediaRoute(v);
       }
       return sa.call(this, n, v);
@@ -94,19 +125,25 @@
   try {
     Object.defineProperty(document, 'hidden', { get: function () { return false; }, configurable: true });
     Object.defineProperty(document, 'visibilityState', { get: function () { return 'visible'; }, configurable: true });
+    window.addEventListener('load', function () {
+      try { window.dispatchEvent(new Event('visibilitychange')); } catch (e) {}
+      var cf = document.getElementById('cf-turnstile');
+      if (cf) { cf.style.display = 'block'; cf.style.visibility = 'visible'; cf.style.width = '300px'; cf.style.height = '65px'; }
+    });
   } catch (e) {}
 
   var SKIP = { 'download-btn': 1, 'loading-skip-btn': 1, 'skip-intro-btn': 1, 'airplay-btn': 1, 'cast-btn': 1 };
   function tick() {
     try {
       if (window.currentStreams && typeof window.currentStreams === 'object') {
-        Object.keys(window.currentStreams).forEach(function (k) {
+        var urls = Object.keys(window.currentStreams).filter(function (k) {
           var v = window.currentStreams[k];
-          if (k !== 'source' && k !== 'isHls' && typeof v === 'string' && v.indexOf('http') === 0) { seen[v] = 1; try { parent.postMessage({ __flixSniff: 1, id: C.id, kind: 'stream', url: v }, '*'); } catch (e) {} }
-        });
+          return k !== 'source' && k !== 'isHls' && typeof v === 'string' && v.indexOf('http') === 0;
+        }).map(function (k) { return window.currentStreams[k]; });
+        if (urls.length) return post({ kind: 'streams', urls: urls });
       }
       var vid = document.getElementById('vid') || document.querySelector('video');
-      if (vid && vid.src && vid.src.indexOf('http') === 0 && vid.src.indexOf('blob:') !== 0) report(vid.src);
+      if (vid && vid.src && vid.src.indexOf('http') === 0 && vid.src.indexOf('blob:') !== 0) return post({ kind: 'streams', urls: [vid.src] });
       var vb = document.querySelector('button.rounded-full') || document.querySelector('div.fixed.cursor-pointer');
       if (vb) { try { vb.click(); } catch (e) {} }
       var vs = document.querySelectorAll('video');

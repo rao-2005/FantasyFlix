@@ -34,6 +34,7 @@ function cancelRun(runId) {
 function httpFetch(req, cb) {
   var runId = req.runId || '';
   if (isCancelled(runId)) return cb({ ok: false, status: 0, error: 'cancelled' });
+  if (typeof req.url !== 'string') return cb({ ok: false, status: 0, error: 'No url' });
   var headers = {};
   Object.keys(req.headers || {}).forEach(function (k) { headers[k] = req.headers[k]; });
   var hasUa = Object.keys(headers).some(function (k) { return k.toLowerCase() === 'user-agent'; });
@@ -62,15 +63,19 @@ function solveAltcha(ch, cb) {
   var runId = ch.runId || '';
   var max = ch.maxnumber != null ? Number(ch.maxnumber) : 1000000;
   var algo = { 'SHA-384': 'sha384', 'SHA-512': 'sha512' }[ch.algorithm] || 'sha256';
-  var target = String(ch.challenge || '').toLowerCase();
-  var salt = String(ch.salt || '');
+  if (ch.salt == null || !ch.challenge || !isFinite(max)) return cb({ number: -1, error: 'bad challenge' });
+  var target = String(ch.challenge).toLowerCase();
+  var salt = String(ch.salt);
   var n = 0;
+  // Short time slices: this thread also feeds the video that may be playing.
   function step() {
     if (isCancelled(runId)) return cb({ number: -1, error: 'cancelled' });
-    var end = Math.min(n + 20000, max);
-    for (; n <= end; n++) {
-      if (crypto.createHash(algo).update(salt + n).digest('hex') === target) return cb({ number: n });
-    }
+    var stopAt = Date.now() + 12;
+    do {
+      for (var end = Math.min(n + 249, max); n <= end; n++) {
+        if (crypto.createHash(algo).update(salt + n).digest('hex') === target) return cb({ number: n });
+      }
+    } while (n <= max && Date.now() < stopAt);
     if (n > max) return cb({ number: -1 });
     setImmediate(step);
   }
@@ -98,40 +103,42 @@ function resolveUrl(base, ref) { try { return urlmod.resolve(base, ref); } catch
 function probeOne(item, deadline, runId, handles, done) {
   var fin = false;
   function end(ok, reason) { if (fin) return; fin = true; done(ok, reason); }
-  function get(url, range, limit, cb) {
+  function get(url, range, limit, cb, hops) {
     var remaining = deadline - Date.now();
     if (remaining <= 50) return cb(new Error('timeout'));
     var headers = policy.probeHeaders(url);
-    Object.keys(item.headers || {}).forEach(function (k) { headers[k] = item.headers[k]; });
-    if (range) headers.Range = 'bytes=0-2047';
-    headers.Accept = '*/*';
+    Object.keys(item.headers || {}).forEach(function (k) { http.setHeader(headers, k, item.headers[k]); });
+    if (range) http.setHeader(headers, 'Range', 'bytes=0-2047');
+    http.setHeader(headers, 'Accept', '*/*');
     var got = false, chunks = [], size = 0, req;
     var timer = setTimeout(function () { if (!got) { got = true; try { req.destroy(); } catch (e) {} cb(new Error('timeout')); } }, remaining);
     req = http.raw(url, { headers: headers }, function (err, res) {
       if (got) { if (res) res.destroy(); return; }
       if (err) { got = true; clearTimeout(timer); return cb(err); }
-      var loc = res.headers.location;
-      if (res.statusCode >= 300 && res.statusCode < 400 && loc) {
-        res.resume(); got = true; clearTimeout(timer);
-        return get(resolveUrl(url, loc), range, limit, cb);
+      var next = http.redirectOf(res, url);
+      if (next) {
+        res.resume(); got = true; clearTimeout(timer); drop();
+        if ((hops || 0) >= http.MAX_REDIRECTS) return cb(new Error('too many redirects'));
+        return get(next, range, limit, cb, (hops || 0) + 1);
       }
-      var enc = String(res.headers['content-encoding'] || '');
       var finish = function () {
-        if (got) return; got = true; clearTimeout(timer);
-        cb(null, { code: res.statusCode, bytes: Buffer.concat(chunks).slice(0, limit) });
+        if (got) return; got = true; clearTimeout(timer); drop();
+        cb(null, { url: url, code: res.statusCode, bytes: Buffer.concat(chunks).slice(0, limit) });
       };
-      res.on('data', function (c) { chunks.push(c); size += c.length; if (size >= limit && !enc) { finish(); res.destroy(); } });
+      http.onBroken(res, function (e) { if (!got) { got = true; clearTimeout(timer); drop(); cb(e); } });
+      res.on('data', function (c) { chunks.push(c); size += c.length; if (size >= limit) { finish(); res.destroy(); } });
       res.on('end', finish);
-      res.on('error', function (e) { if (!got) { got = true; clearTimeout(timer); cb(e); } });
     });
     var h = { abort: function () { try { req.destroy(); } catch (e) {} } };
+    function drop() { var i = handles.indexOf(h); if (i >= 0) handles.splice(i, 1); untrack(runId, h); }
     handles.push(h); track(runId, h);
   }
   function fail(r) { end(false, r); }
   function err(e) {
     var m = (e && e.message) || '';
-    fail(/timeout/i.test(m) || Date.now() >= deadline ? 'timeout' : /cancel|socket hang up|destroy/i.test(m) ? 'cancelled' : m.slice(0, 40) || 'network error');
+    fail(/timeout/i.test(m) || Date.now() >= deadline ? 'timeout' : isCancelled(runId) || /cancel/i.test(m) ? 'cancelled' : m.slice(0, 40) || 'network error');
   }
+  if (!item || typeof item.url !== 'string') return fail('no url');
   var path = item.url.toLowerCase().split('?')[0];
   if (/\.(mp4|webm|mkv|m4v)$/.test(path)) {
     return get(item.url, true, 2048, function (e, r) {
@@ -163,17 +170,17 @@ function probeOne(item, deadline, runId, handles, done) {
     if (text.indexOf('#EXT-X-STREAM-INF') !== -1) {
       var variant = firstUriAfter(text, '#EXT-X-STREAM-INF');
       if (!variant) return fail('empty master');
-      var vUrl = resolveUrl(item.url, variant);
+      var vUrl = resolveUrl(first.url, variant);
       if (!vUrl) return fail('bad variant url');
       return get(vUrl, false, 512 * 1024, function (e2, v) {
         if (e2) return err(e2);
         if (v.code < 200 || v.code > 299) return fail('variant http ' + v.code);
         var vt = getText(v.bytes);
         if (vt.indexOf('#EXTM3U') !== 0) return fail('variant not a playlist');
-        seg(vUrl, vt);
+        seg(v.url, vt);
       });
     }
-    seg(item.url, text);
+    seg(first.url, text);   // relative lines count from where a redirect led, as in the player
   });
 }
 
@@ -188,7 +195,7 @@ function probeStream(req, cb) {
   var deadline = t0 + timeoutMs, handles = [], failed = 0, firstReason = null, settled = false;
   function settle(out) {
     if (settled) return; settled = true; clearTimeout(timer);
-    handles.forEach(function (h) { untrack(runId, h); try { h.abort(); } catch (e) {} });
+    handles.slice().forEach(function (h) { untrack(runId, h); try { h.abort(); } catch (e) {} });
     out.ms = Date.now() - t0; cb(out);
   }
   var timer = setTimeout(function () { settle({ ok: false, reason: isCancelled(runId) ? 'cancelled' : 'timeout' }); }, timeoutMs);

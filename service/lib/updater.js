@@ -3,7 +3,6 @@
 var fs = require('fs');
 var os = require('os');
 var path = require('path');
-var http = require('http');
 var hc = require('./http');
 
 var OWNER = 'rao-2005', REPO = 'FantasyFlix-webOS-Releases';
@@ -12,13 +11,16 @@ var state = {
   progress: null, error: null, lastCheckedAt: null, autoCheck: true, installMode: 'auto', manualReason: null,
   platform: 'webos', isDev: false
 };
-var emit = function () {}, lunaCall = null, appId = 'app.fantasyflix.webos', pendingUrl = null, ipkFile = null;
+var emit = function () {}, lunaWatch = null, appId = 'app.fantasyflix.webos', pendingUrl = null, ipkFile = null, dir = os.tmpdir();
+var releasesUrl = 'https://api.github.com/repos/' + OWNER + '/' + REPO + '/releases/latest';
 
 function init(o) {
-  emit = o.emit; lunaCall = o.lunaCall || null; state.currentVersion = o.version; appId = o.appId || appId;
-  if (!lunaCall) { state.installMode = 'manual'; state.manualReason = 'Install is only available on the TV (Developer Mode).'; }
+  emit = o.emit; lunaWatch = o.lunaWatch || null; state.currentVersion = o.version; appId = o.appId || appId;
+  dir = o.dir || dir; releasesUrl = o.releasesUrl || releasesUrl;
+  if (!lunaWatch) { state.installMode = 'manual'; state.manualReason = 'Install is only available on the TV (Developer Mode).'; }
 }
 function patch(p) { Object.keys(p).forEach(function (k) { state[k] = p[k]; }); emit('update:state', state); }
+function is() { return Array.prototype.indexOf.call(arguments, state.status) >= 0; }
 function json() { return JSON.stringify(state); }
 
 function isNewer(remote, local) {
@@ -28,8 +30,10 @@ function isNewer(remote, local) {
 }
 
 function check() {
+  // A check must not throw away a running or finished download (it reset the state to "available").
+  if (is('checking', 'downloading', 'ready')) return json();
   patch({ status: 'checking', error: null });
-  hc.fetch('https://api.github.com/repos/' + OWNER + '/' + REPO + '/releases/latest', {
+  hc.fetch(releasesUrl, {
     headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'FantasyFlixWebOS' }, timeout: 15000
   }, function (err, r) {
     var now = Date.now();
@@ -47,40 +51,63 @@ function check() {
 }
 
 function download() {
+  if (is('downloading', 'ready')) return json();
   if (!pendingUrl) { patch({ status: 'error', error: 'No update to download' }); return json(); }
-  patch({ status: 'downloading' });
-  var file = path.join(os.tmpdir(), 'FantasyFlixWebOS-update.ipk');
+  patch({ status: 'downloading', error: null, progress: null });
+  // Not the OS temp dir: the service runs in a jail and the TV's installer cannot see its /tmp.
+  var file = path.join(dir, 'FantasyFlixWebOS-update.ipk'), over = false;
+  function fail(e) { if (over) return; over = true; try { fs.unlinkSync(file); } catch (x) {} patch({ status: 'error', error: e.message || 'Download failed', progress: null }); }
   try { fs.unlinkSync(file); } catch (e) {}
   (function get(url, hops) {
     hc.raw(url, { headers: { 'User-Agent': 'FantasyFlixWebOS', 'Accept-Encoding': 'identity' }, timeout: 60000 }, function (err, res) {
-      if (err) return patch({ status: 'error', error: err.message, progress: null });
-      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && hops < 6) { res.resume(); return get(require('url').resolve(url, res.headers.location), hops + 1); }
-      if (res.statusCode !== 200) { res.resume(); return patch({ status: 'error', error: 'HTTP ' + res.statusCode, progress: null }); }
+      if (err) return fail(err);
+      var next = hc.redirectOf(res, url);
+      if (next) { res.resume(); return hops < hc.MAX_REDIRECTS ? get(next, hops + 1) : fail(new Error('too many redirects')); }
+      if (res.statusCode !== 200) { res.resume(); return fail(new Error('HTTP ' + res.statusCode)); }
       var total = Number(res.headers['content-length']) || 0, got = 0, t0 = Date.now(), last = 0, out = fs.createWriteStream(file);
+      hc.onBroken(res, function (e) { out.destroy(); fail(e); });
       res.on('data', function (d) {
         got += d.length; var now = Date.now();
-        if (now - last > 300) { last = now; patch({ progress: { percent: total ? got * 100 / total : 0, transferred: got, total: total, bytesPerSecond: got / Math.max(0.001, (now - t0) / 1000) } }); }
+        if (!over && now - last > 300) { last = now; patch({ progress: { percent: total ? got * 100 / total : 0, transferred: got, total: total, bytesPerSecond: got / Math.max(0.001, (now - t0) / 1000) } }); }
       });
       res.pipe(out);
-      out.on('finish', function () { ipkFile = file; patch({ status: 'ready', progress: null }); });
-      out.on('error', function (e) { patch({ status: 'error', error: e.message, progress: null }); });
+      out.on('finish', function () {
+        if (over) return;
+        if (total && got !== total) return fail(new Error('Download incomplete'));
+        over = true; ipkFile = file; patch({ status: 'ready', progress: null });
+      });
+      out.on('error', function (e) { res.destroy(); fail(e); });
     });
   })(pendingUrl, 0);
   return json();
 }
 
-function install() {
-  if (!ipkFile) return JSON.stringify({ ok: false, error: 'No update downloaded' });
-  if (!lunaCall) return JSON.stringify({ ok: false, error: 'Install is only available on the TV' });
-  patch({ status: 'installing' });
-  lunaCall('luna://com.webos.appInstallService/dev/install', { id: appId, ipkUrl: ipkFile, subscribe: true }, function (resp) {
-    var d = String((resp && resp.details && resp.details.state) || (resp && resp.statusValue) || '');
-    if (resp && resp.returnValue === false) return patch({ status: 'error', error: resp.errorText || 'Install failed (is Developer Mode on?)' });
-    if (/installed|success/i.test(d) || (resp && resp.details && resp.details.progress === 100)) patch({ status: 'ready', error: null });
+/**
+ * Hand the .ipk to the TV's installer. cb(json) with its first answer, because that is where a TV
+ * without Developer Mode refuses; it never waits longer than 1.5 s (the page is blocked meanwhile).
+ * The state stays 'ready', as on Android, so the user can press Install again.
+ */
+function install(cb) {
+  if (!ipkFile || !fs.existsSync(ipkFile)) {
+    if (is('ready')) { ipkFile = null; patch({ status: pendingUrl ? 'available' : 'idle' }); }
+    return cb(JSON.stringify({ ok: false, error: 'No update downloaded' }));
+  }
+  if (!lunaWatch) return cb(JSON.stringify({ ok: false, error: 'Install is only available on the TV' }));
+  var answered = false;
+  function answer(o) { if (answered) return; answered = true; clearTimeout(t); cb(JSON.stringify(o)); }
+  var t = setTimeout(function () { answer({ ok: true }); }, 1500);
+  patch({ error: null });
+  lunaWatch('luna://com.webos.appInstallService/dev/install', { id: appId, ipkUrl: ipkFile, subscribe: true }, function (resp) {
+    var d = (resp && resp.details) || {};
+    var failed = !resp || resp.returnValue === false || /fail|error/i.test(String(d.state || ''));
+    if (!failed) return answer({ ok: true });
+    var why = (resp && resp.errorText) || d.reason || 'Install failed (is Developer Mode on?)';
+    if (answered) patch({ error: why });
+    answer({ ok: false, error: why });
   });
-  return JSON.stringify({ ok: true });
 }
+function busy() { return is('downloading'); }
 function postpone() { return json(); }
 function setAutoCheck(b) { patch({ autoCheck: !!b }); return json(); }
 
-module.exports = { init: init, stateJson: json, check: check, download: download, install: install, postpone: postpone, setAutoCheck: setAutoCheck };
+module.exports = { init: init, stateJson: json, check: check, download: download, install: install, postpone: postpone, setAutoCheck: setAutoCheck, busy: busy };

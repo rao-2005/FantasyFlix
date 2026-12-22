@@ -62,6 +62,25 @@
   };
   Object.keys(seed).forEach(function (k) { hostReferers[k] = seed[k]; });
 
+  // ── Ad / tracker hosts (port of Android AdBlocker) ──────────────────────────
+  // Never block these: playback depends on them.
+  var ALLOWED = ['youtube.com', 'youtube-nocookie.com', 'ytimg.com', 'googlevideo.com', 'googleusercontent.com', 'gstatic.com', 'ggpht.com'];
+  var BLOCKED = [
+    'doubleclick.net', 'googlesyndication.com', 'google-analytics.com', 'googletagmanager.com',
+    'googletagservices.com', 'adservice.google.com', 'adnxs.com', 'scorecardresearch.com', 'moatads.com',
+    'pubmatic.com', 'rubiconproject.com', 'openx.net', 'criteo.com', 'taboola.com', 'outbrain.com',
+    'popads.net', 'popcash.net', 'propellerads.com', 'onclickads.net', 'adsterra.com', 'exoclick.com',
+    'juicyads.com', 'hilltopads.net', 'mgid.com', 'revcontent.com', 'amazon-adsystem.com', 'facebook.net',
+    'connect.facebook.net'
+  ];
+  function onList(host, list) {
+    return list.some(function (s) { return host === s || host.slice(-s.length - 1) === '.' + s; });
+  }
+  function isBlocked(url) {
+    var u = parseUrl(url);
+    return !!u && !onList(u.host, ALLOWED) && onList(u.host, BLOCKED);
+  }
+
   function has(h, s) { return h.indexOf(s) !== -1; }
 
   function isVidoraHost(h) {
@@ -85,7 +104,7 @@
   function getTouReferer() { return lastTouStreamReferer; }
 
   function parseUrl(url) {
-    var m = /^(https?):\/\/([^\/?#:]+)(?::\d+)?([^?#]*)/i.exec(String(url || ''));
+    var m = /^(https?):\/\/(?:[^\/?#@]*@)?([^\/?#:]+)(?::\d+)?([^?#]*)/i.exec(String(url || ''));
     return m ? { scheme: m[1].toLowerCase(), host: m[2].toLowerCase(), path: m[3] || '' } : null;
   }
 
@@ -177,6 +196,7 @@
   return {
     CHROME_UA: CHROME_UA, DEFAULT_REFERER: DEFAULT_REFERER,
     register: register, setTouReferer: setTouReferer, getTouReferer: getTouReferer,
+    BLOCKED: BLOCKED, isBlocked: isBlocked,
     policyFor: policyFor, shouldProxy: shouldProxy, probeHeaders: probeHeaders, forceTsMime: forceTsMime
   };
 });

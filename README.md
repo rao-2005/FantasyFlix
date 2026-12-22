@@ -1,7 +1,7 @@
 # FantasyFlix — LG webOS TV
 
 The desktop React renderer (`desktop` branch) packaged as a webOS web app, plus a Node **JS service**
-that replaces what Android TV's Kotlin layer provides. The android-tv web shims are reused unchanged
+that replaces what Android TV's Kotlin layer provides. The android-tv web shims are reused with small webOS changes
 (`tv-bridge`, `tv-downloads`, `tv-extract`, `tv-calls`, `spatial-nav`, `tv-media-keys`, `tv-theme`), driven by
 `webos-native.js`, which exposes the same `window.FlixNative` / `window.FlixExtract` objects over loopback HTTP.
 
@@ -42,13 +42,19 @@ Developer Mode sessions expire (default 50 h) until extended in the Dev Mode app
 Local dev without a TV: `node service/lib/main.js` (prints a token), serve `build/app` over http, open
 `index.html?svc=38417&tok=<token>`.
 
+Service tests: `node --test service/test/`
+
 ## Features (all ported from the Android TV app)
-- UI, D-pad spatial navigation, Back (461), media keys (play/pause/stop/rew/ff), TV theme.
+- UI, D-pad spatial navigation, Magic Remote pointer, Back (461), media keys (play/pause/stop/rew/ff), TV theme.
 - Stream extraction: `httpFetch` with forbidden headers / no CORS, Altcha proof-of-work, stream probe, run cancel.
 - Playback proxy: Referer/Origin/UA policy for stream CDNs (shared `lib/policy.js`), disguised-segment MIME fix.
 - Embed sniffer: hidden iframe loading the embed through the service (hook reports m3u8/mp4/vtt, auto-clicks play).
-- Downloads: direct files + HLS (segments + local VOD playlist), progress events, offline playback with Range.
+- Downloads: the service supports them, but the UI hides them, as on Android TV.
+- Minimum version: `min-version.txt`, or `minWebosVersion` on Firestore `config/appConfig`; the larger wins.
 - Updates: GitHub Releases check + .ipk download; install via the TV's Dev Mode installer service.
+- Remote kill switch: same Firestore document as Android TV (`config/killSwitch`), fails open.
+- Service recovery: if the service dies or its port is taken, the page restarts it and follows it to the new port.
+  It also listens on 5 extra loopback ports, because the browser allows only 6 connections per port.
 - LAN continuity server, device id, permissions panel (mic), watch-party leave-on-exit, voice-search launch params.
 
 ## Not verified on a real TV yet
