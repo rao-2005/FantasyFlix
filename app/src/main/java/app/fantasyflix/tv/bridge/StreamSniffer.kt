@@ -84,6 +84,15 @@ class StreamSniffer(
                 return null
             }
 
+            // Shares the renderer process with the main WebView: every client must handle its death.
+            @androidx.annotation.RequiresApi(26)
+            override fun onRenderProcessGone(
+                view: WebView, detail: android.webkit.RenderProcessGoneDetail
+            ): Boolean {
+                main.post { finish(false) }
+                return true
+            }
+
             override fun onPageFinished(view: WebView, url: String) {
                 view.evaluateJavascript(SPOOF_JS, null)
             }

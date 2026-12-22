@@ -31,6 +31,7 @@
     // 10-foot "pop": cards/buttons grow slightly while focused. Uses the
     // independent `scale` property so it composes with any inline transform.
     '.flix-tv-focus.flix-tv-pop{scale:1.045;}' +
+    '.flix-tv-focus.flix-tv-inset{outline-offset:-3px !important;}' +
     // Sidebar rail: the rail clips outside outlines and links are 44px wide.
     // Draw the ring INSIDE the pill, keep the pill radius, and expand the rail
     // (labels visible) while any rail item holds D-pad focus — same as mouse hover.
@@ -175,9 +176,10 @@
   function candidates(extended, lazy) {
     var set = [];
     var seen = new Set();
-    var ext = !!extended && !topOverlay();
+    var menu = openMenu();          // an open dropdown holds the D-pad until a choice or Back
+    var ext = !!extended && (!!menu || !topOverlay());
     function add(el) {
-      if (!el || seen.has(el)) return;
+      if (!el || seen.has(el) || (menu && !menu.contains(el))) return;
       // lazy: skip the per-element occlusion hit-test (elementFromPoint); pick() runs it only on
       // the few best-scoring targets instead of on every element of the page.
       if (!((lazy ? cheapVisible(el) : isVisible(el)) || (ext && isOffscreenReachable(el)))) return;
@@ -260,6 +262,7 @@
 
     var cr = rectOf(current), cc = center(cr);
     var scored = [];
+    var sideways = (dir === 'left' || dir === 'right') && inCardRow(current);
 
     for (var i = 0; i < list.length; i++) {
       var el = list[i];
@@ -276,6 +279,9 @@
       // and Right (back out) cross that boundary. Without this, the nearest item
       // "above"/"below" the content was often a sidebar icon.
       if ((dir === 'up' || dir === 'down') && inRail(el) !== inRail(current)) continue;
+
+      // Left/Right stay in the card row: at its end, Right used to drop into the row below.
+      if (sideways && !inRail(el) && (r.top >= cr.bottom || r.bottom <= cr.top)) continue;
 
       // A card and its inner image/label are one target: nested elements at (almost) the
       // same spot made focus "move" without going anywhere.
@@ -315,6 +321,14 @@
       if (active && isVisible(active)) return active;
     }
     return best;
+  }
+
+  function inCardRow(el) {
+    for (var p = el.parentElement, i = 0; p && i < 4; p = p.parentElement, i++) {
+      var o = getComputedStyle(p).overflowX;
+      if (o === 'auto' || o === 'scroll') return p.scrollHeight <= p.clientHeight + 24;
+    }
+    return false;
   }
 
   // Nearest to the screen centre that is really reachable. The lists handed in by pick() skip the
@@ -369,6 +383,18 @@
     if (inRail(el) || isTextField(el) || /^select$/i.test(el.tagName || '')) return false;
     var r = rectOf(el);
     return r.width > 40 && r.width < window.innerWidth * 0.42 && r.height < window.innerHeight * 0.7;
+  }
+
+  // A list row that fills an overflow:hidden panel (Settings): a ring drawn outside it is cut off.
+  function ringClipped(el) {
+    if (inRail(el)) return false;
+    var r = rectOf(el), p = el.parentElement;
+    for (var i = 0; p && i < 4; i++, p = p.parentElement) {
+      if (getComputedStyle(p).overflowX === 'visible') continue;
+      var pr = rectOf(p);
+      if (r.left - pr.left < 5 || pr.right - r.right < 5) return true;
+    }
+    return false;
   }
 
   function showIme() { try { if (window.FlixTV && window.FlixTV.showKeyboard) window.FlixTV.showKeyboard(); } catch (e) {} }
@@ -472,25 +498,34 @@
 
   function clearFocus() {
     setAdjust(null);
-    if (current) current.classList.remove('flix-tv-focus', 'flix-tv-pop');
+    if (current) current.classList.remove('flix-tv-focus', 'flix-tv-pop', 'flix-tv-inset');
     current = null;
     moveSeq++;
   }
 
   // dir: 'left'|'right'|'up'|'down'|null — drives how the element is scrolled into view.
   // keyDriven: true when a key press caused this move (remembered + not "auto").
-  function setFocus(el, dir, keyDriven) {
+  // noScroll: the element is on screen already; leave the page where it is.
+  function setFocus(el, dir, keyDriven, noScroll) {
     if (!el) return;
+    lost = null;
     var prev = current;
     if (prev !== el) { setAdjust(null); moveSeq++; }
     if (prev && prev !== el) {
-      prev.classList.remove('flix-tv-focus', 'flix-tv-pop');
+      prev.classList.remove('flix-tv-focus', 'flix-tv-pop', 'flix-tv-inset');
       if (isTextField(prev) && prev !== el) closeIme();
     }
     current = el;
-    try { currentFp = fingerprint(el); } catch (e) { currentFp = null; }
+    try {
+      currentFp = fingerprint(el);
+      currentFp.parent = el.parentElement;      // only on this live copy, never in the per-route memory
+      currentFp.rail = inRail(el);
+      currentFp.scroller = scrollerFor(el, 'y');
+      currentFp.scrollTop = currentFp.scroller.scrollTop;
+    } catch (e) { currentFp = null; }
     el.classList.add('flix-tv-focus');
     if (popEligible(el)) el.classList.add('flix-tv-pop');
+    else if (ringClipped(el)) el.classList.add('flix-tv-inset');
     if (!inRail(el)) lastContent = el;
     if (keyDriven) { autoFocused = false; remember(el); lastMoveAt = Date.now(); }
     // Text boxes get the ring only; real DOM focus (and the keyboard) arrives when OK is pressed.
@@ -500,15 +535,64 @@
     } else {
       try { el.focus({ preventScroll: true }); } catch (e) {}
     }
-    scrollToEl(el, dir);
+    if (!noScroll) scrollToEl(el, dir);
   }
 
   // ── Focus scrolling ─────────────────────────────────────────────────────────
-  // The browser's own smooth scrollIntoView takes ~400-700ms for a long jump and queues up under
-  // held keys, which is what made moving down from the hero feel laggy. This moves the same
-  // distance in ~120-200ms (eased), cancels cleanly when the next key arrives, and still never
-  // jolts the page sideways on a vertical move (or the reverse).
-  var scrollAnim = null;
+  // One critically damped spring per scroller and axis. A new target keeps the current position AND
+  // speed, so holding Down glides through the rows instead of stopping and restarting at each one,
+  // and it never overshoots. Vertical moves never shift the page sideways (or the reverse).
+  var SPRING = 20;                // stiffness (1/s): ~90% of the way in 0.2s
+  var glides = [];                // running: { sc, y, pos, vel, to }
+  var glideRaf = 0, glideLast = 0;
+
+  function readScroll(g) { return g.y ? g.sc.scrollTop : g.sc.scrollLeft; }
+  function writeScroll(g, v) {
+    g.sc.scrollTo(g.y ? { top: v, behavior: 'instant' } : { left: v, behavior: 'instant' });
+    g.seen = readScroll(g);       // the browser rounds / clamps what it was given
+  }
+
+  function glideTo(sc, y, to) {
+    var g = null;
+    for (var i = 0; i < glides.length; i++) if (glides[i].sc === sc && glides[i].y === y) g = glides[i];
+    if (!g) {
+      g = { sc: sc, y: y, pos: 0, vel: 0, to: to, seen: 0 };
+      g.pos = g.seen = readScroll(g);
+      if (Math.abs(to - g.pos) < 1) return;
+      glides.push(g);
+    }
+    g.to = to;
+    if (!glideRaf) { glideLast = 0; glideRaf = requestAnimationFrame(glideFrame); }
+  }
+
+  function stopGlides() {
+    glides = [];
+    if (glideRaf) cancelAnimationFrame(glideRaf);
+    glideRaf = 0;
+  }
+
+  // Time comes only from the frame timestamps. The previous version measured from performance.now(),
+  // which is later than the first frame's timestamp, so every scroll began with a jerk backwards.
+  function glideFrame(now) {
+    var dt = glideLast ? Math.min(0.05, Math.max(0, (now - glideLast) / 1000)) : 1 / 60;
+    glideLast = now;
+    var decay = Math.exp(-SPRING * dt);
+    glides = glides.filter(function (g) {
+      if (!g.sc.isConnected) return false;
+      var real = readScroll(g);
+      if (Math.abs(real - g.seen) > 2) { g.pos = real; g.vel = 0; }     // something else moved it
+      var max = g.y ? g.sc.scrollHeight - g.sc.clientHeight : g.sc.scrollWidth - g.sc.clientWidth;
+      var to = Math.max(0, Math.min(max, g.to));
+      var off = g.pos - to, c = g.vel + SPRING * off;
+      g.pos = to + (off + c * dt) * decay;
+      g.vel = (g.vel - SPRING * c * dt) * decay;
+      var done = Math.abs(g.pos - to) < 0.5 && Math.abs(g.vel) < 20;
+      if (done) g.pos = to;
+      writeScroll(g, g.pos);
+      return !done;
+    });
+    glideRaf = glides.length ? requestAnimationFrame(glideFrame) : 0;
+  }
 
   function scrollerFor(el, axis) {
     var node = el.parentElement;
@@ -522,45 +606,37 @@
     return document.scrollingElement || document.documentElement;
   }
 
-  function scrollJob(el, axis, centered) {
-    var sc = scrollerFor(el, axis);
-    var root = sc === document.scrollingElement || sc === document.documentElement || sc === document.body;
+  function isRoot(sc) { return sc === document.scrollingElement || sc === document.documentElement || sc === document.body; }
+
+  // shift: how far another scroller is about to move the element; scroller: use this one.
+  function scrollJob(el, axis, centered, shift, scroller) {
+    var sc = scroller || scrollerFor(el, axis);
+    var root = isRoot(sc);
     var vr = root ? { top: 0, left: 0, width: window.innerWidth, height: window.innerHeight } : sc.getBoundingClientRect();
     var r = el.getBoundingClientRect();
     var y = axis === 'y';
     var from = y ? sc.scrollTop : sc.scrollLeft;
     var max = y ? sc.scrollHeight - sc.clientHeight : sc.scrollWidth - sc.clientWidth;
-    var start = y ? r.top : r.left, size = y ? r.height : r.width;
+    var start = (y ? r.top : r.left) + (shift || 0), size = y ? r.height : r.width;
     var vStart = y ? vr.top : vr.left, vSize = y ? vr.height : vr.width;
     var margin = 24, delta = 0;
-    if (centered) delta = (start + size / 2) - (vStart + vSize / 2);
+    if (y && centered && start - vStart + from + size <= vSize - margin) delta = -from;   // fits on the first screen: show the page from its top
+    else if (centered) delta = (start + size / 2) - (vStart + vSize / 2);
     else if (start < vStart + margin) delta = start - vStart - margin;
     else if (start + size > vStart + vSize - margin) delta = start + size - (vStart + vSize) + margin;
-    var to = Math.max(0, Math.min(max, from + delta));
-    return Math.abs(to - from) < 1 ? null : { sc: sc, y: y, from: from, to: to };
+    return { sc: sc, y: y, to: Math.max(0, Math.min(max, from + delta)) };
   }
 
   function scrollToEl(el, dir) {
     var horizontal = (dir === 'left' || dir === 'right');
     var vertical = (dir === 'up' || dir === 'down');
-    var jobs;
-    try { jobs = [scrollJob(el, 'y', !horizontal), scrollJob(el, 'x', !vertical)].filter(Boolean); }
-    catch (e) { return; }
-    if (scrollAnim) { cancelAnimationFrame(scrollAnim); scrollAnim = null; }
-    if (!jobs.length) return;
-    var dist = 0;
-    jobs.forEach(function (j) { dist = Math.max(dist, Math.abs(j.to - j.from)); });
-    var dur = Math.min(220, 110 + dist / 9);
-    var t0 = performance.now();
-    (function frame(now) {
-      var k = Math.min(1, (now - t0) / dur);
-      var e = 1 - Math.pow(1 - k, 3);                       // ease-out cubic
-      jobs.forEach(function (j) {
-        var v = j.from + (j.to - j.from) * e;
-        try { j.sc.scrollTo(j.y ? { top: v, behavior: 'instant' } : { left: v, behavior: 'instant' }); } catch (er) {}
-      });
-      scrollAnim = k < 1 ? requestAnimationFrame(frame) : null;
-    })(t0);
+    try {
+      var jy = scrollJob(el, 'y', !horizontal), jx = scrollJob(el, 'x', !vertical);
+      // A dropdown scrolls inside the page: once it has moved, the page may still have to follow.
+      var outer = isRoot(jy.sc) ? null : scrollerFor(jy.sc, 'y');
+      var jo = outer && !isRoot(outer) ? scrollJob(el, 'y', false, jy.sc.scrollTop - jy.to, outer) : null;
+      [jy, jx, jo].forEach(function (j) { if (j) glideTo(j.sc, j.y, j.to); });
+    } catch (e) { /* element went away mid-measure */ }
   }
 
   function activate(el) {
@@ -639,19 +715,20 @@
       : document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2);
     var sc = scrollableAncestor(base, dir);
     if (!sc) return null;
+    if (layer && !layer.node.contains(sc)) return null;     // never scroll the page behind a pop-up or dropdown
     if (dir === 'up' || dir === 'down') {
       var maxY = sc.scrollHeight - sc.clientHeight;
       if (dir === 'down' ? sc.scrollTop >= maxY - 2 : sc.scrollTop <= 2) return null;
-      sc.scrollBy({ top: (dir === 'down' ? 1 : -1) * window.innerHeight * 0.6, behavior: 'smooth' });
+      glideTo(sc, true, Math.max(0, Math.min(maxY, sc.scrollTop + (dir === 'down' ? 1 : -1) * window.innerHeight * 0.6)));
     } else {
       var maxX = sc.scrollWidth - sc.clientWidth;
       if (dir === 'right' ? sc.scrollLeft >= maxX - 2 : sc.scrollLeft <= 2) return null;
-      sc.scrollBy({ left: (dir === 'right' ? 1 : -1) * window.innerWidth * 0.6, behavior: 'smooth' });
+      glideTo(sc, false, Math.max(0, Math.min(maxX, sc.scrollLeft + (dir === 'right' ? 1 : -1) * window.innerWidth * 0.6)));
     }
     return sc;
   }
 
-  // Run cb once the (smooth) scroll of `sc` has come to rest.
+  // Run cb once the scroll of `sc` has come to rest.
   function afterScroll(sc, cb) {
     var last = null, still = 0, t0 = Date.now();
     (function tick() {
@@ -676,7 +753,8 @@
 
     var dir = DIR[e.keyCode];
     if (dir) {
-      reacquire();
+      reacquire(true);
+      if (!inPlayer && syncLayer()) { e.preventDefault(); return; }   // a pop-up opened a moment ago: step into it
       // If focus is inside a text field, let Left/Right move the caret.
       var ae = document.activeElement;
       var inText = ae && isTextField(ae) && (dir === 'left' || dir === 'right');
@@ -772,6 +850,7 @@
           return;
         }
         remember(current);                  // so Back restores the card that was opened
+        if (currentFp) { trail.push(currentFp); if (trail.length > 5) trail.shift(); }
         activate(current);
       }
     }
@@ -796,16 +875,20 @@
   }
 
   function initialFocus() {
-    var list = candidates();
-    if (!list.length) return null;
     var route = routeKey();
+    var goingBack = navKind === 'pop' && Date.now() < routeFocusUntil;
+    var list = candidates(goingBack);
+    if (!list.length) return null;
 
     // 1) Restore what the user had focused last time on this route (Back).
     var saved = lastByRoute[route];
     if (saved) {
       var m = matchFingerprint(list, saved);
       if (m) return m;
+      // Coming back: the card may still be fading in. Taking the page's first target would scroll away from it.
+      if (goingBack && Date.now() < routeFocusUntil - 1500) { setTimeout(scheduleFocus, 200); return null; }
     }
+    if (goingBack) list = list.filter(function (el) { return inViewport(rectOf(el)); });
 
     var content = list.filter(function (el) { return !inRail(el); });
     var pool = content.length ? content : list;
@@ -834,31 +917,59 @@
     }
 
     // 3) Default: first thing in reading order (sidebar only when nothing else).
-    return readingOrderFirst(pool);
+    var safe = pool.filter(function (el) { return !/^(clear all|remove|delete)/i.test((el.innerText || '').trim()); });
+    return readingOrderFirst(safe.length ? safe : pool);
   }
 
-  // React re-renders (hero carousel, row refresh) replace DOM nodes: the focused element
-  // is then detached and focus would be lost or jump elsewhere. Find its equivalent.
-  function reacquire() {
-    if (!current || document.contains(current)) return;
-    var fp = currentFp;
-    clearFocus();
-    if (!fp) return;
-    var list = candidates();
-    var m = matchFingerprint(list, fp);
-    if (!m) {
-      // A re-render replaced the card and nothing matches exactly: take the nearest target to where it
-      // was, rather than falling through to the page's first target (the hero), which scrolled the
-      // whole page back up while moving down.
-      var bestD = Infinity;
-      for (var i = 0; i < list.length; i++) {
-        var c = center(rectOf(list[i]));
-        var d = Math.hypot(c.x - fp.x, c.y - fp.y);
-        if (d < bestD && inRail(list[i]) === false) { bestD = d; m = list[i]; }
-      }
-      if (m && bestD > Math.max(window.innerWidth, window.innerHeight) * 0.6) m = null;
+  // React re-renders (hero carousel, row refresh, a button that disappears while it works) remove the
+  // focused element. Find its equivalent, or wait for it, without ever scrolling the page away.
+  // Returns true while waiting: the caller must then leave focus alone.
+  var LOST_WAIT_MS = 20000;
+  var lost = null;                // { fp, at } of a focused element that vanished
+  var trail = [];                 // what was pressed on this page, to return to it (Settings category -> list)
+  function reacquire(byKey) {
+    if (current && !document.contains(current)) {
+      var gone = currentFp;
+      clearFocus();
+      lost = gone ? { fp: gone, at: Date.now() } : null;
+      if (lost) setTimeout(scheduleFocus, LOST_WAIT_MS + 50);
     }
-    if (m) { setFocus(m, null, false); autoFocused = false; }
+    if (current) lost = null;
+    if (!lost) return false;
+
+    var fp = lost.fp;
+    // Where the element would be now: the page may have scrolled since the position was recorded.
+    var at = { x: fp.x, y: fp.y };
+    if (fp.scroller && fp.scroller.isConnected) at.y += fp.scrollTop - fp.scroller.scrollTop;
+    var list = candidates().filter(function (el) { return !inRail(el) || fp.rail; });
+    var m = matchFingerprint(list, fp);
+    for (var i = trail.length - 1; !m && i >= 0; i--) m = matchFingerprint(list, trail[i]);
+    if (m) { lost = null; setFocus(m, null, false); autoFocused = false; return false; }
+
+    // Its container is still there: take what replaced it. Nothing yet ("Check for updates" is removed
+    // while the check runs): wait, instead of jumping to some other control at the top of the page.
+    var home = fp.parent && fp.parent.isConnected && fp.parent.getClientRects().length ? fp.parent : null;
+    if (home) {
+      m = nearestTo(list.filter(function (el) { return home.contains(el); }), at);
+      if (!m && !byKey && Date.now() - lost.at < LOST_WAIT_MS) return true;
+    }
+    if (!m) {
+      m = nearestTo(list, at);
+      if (m && Math.hypot(center(rectOf(m)).x - at.x, center(rectOf(m)).y - at.y) > Math.max(window.innerWidth, window.innerHeight) * 0.6) m = null;
+    }
+    lost = null;
+    // Everything in `list` is already on screen, so no scrolling.
+    if (m) { setFocus(m, null, false, true); autoFocused = false; }
+    return false;
+  }
+
+  function nearestTo(list, at) {
+    var best = null, bestD = Infinity;
+    list.forEach(function (el) {
+      var c = center(rectOf(el)), d = Math.hypot(c.x - at.x, c.y - at.y);
+      if (d < bestD) { bestD = d; best = el; }
+    });
+    return best;
   }
 
   // A page's layout is still moving for a moment after its first target is focused (images and
@@ -873,14 +984,59 @@
     });
   }
 
+  // ── Pop-ups and dropdowns ────────────────────────────────────────────────────
+  // While one is open, focus lives inside it; when it closes, focus returns to what opened it.
+  var layer = null;               // { node, opener, tries }
+  function isPlayRoute() { return /^#\/play\//.test(routeKey()); }
+  function openMenu() {
+    var list = document.querySelectorAll('[data-tv-menu]');
+    return list.length ? list[list.length - 1] : null;
+  }
+
+  // Returns true when it moved focus.
+  function syncLayer() {
+    var node = isPlayRoute() ? null : (openMenu() || topOverlay());
+    if (!node) {
+      if (!layer) return false;
+      var opener = layer.opener;
+      layer = null;
+      if (!opener || !document.contains(opener) || !isVisible(opener)) return false;
+      setFocus(opener, null, false, true);
+      autoFocused = false;
+      return true;
+    }
+    // A dropdown inside a pop-up keeps the pop-up's own opener out of the way.
+    if (!layer || layer.node !== node) layer = { node: node, opener: current, tries: 0 };
+    if (current && node.contains(current)) return false;
+    var list = candidates().filter(function (el) { return node.contains(el); });
+    if (!list.length) {                       // still fading in
+      if (layer.tries++ < 10) setTimeout(scheduleFocus, 200);
+      return false;
+    }
+    var first = null;
+    if (node.hasAttribute('data-tv-menu')) {
+      for (var i = 0; i < list.length && !first; i++) if (parseInt(getComputedStyle(list[i]).fontWeight, 10) >= 600) first = list[i];   // the selected entry
+    }
+    if (!first) {
+      var useful = list.filter(function (el) { return !/close|dismiss/i.test(el.getAttribute('aria-label') || ''); });
+      first = readingOrderFirst(useful.length ? useful : list);
+    }
+    setFocus(first, null, false);
+    autoFocused = false;
+    return true;
+  }
+
   function ensureFocus() {
     guardInputs();
-    reacquire();
+    var waiting = reacquire(false);
     // Player playback mode: no ring at all.
     if (TV.inPlayer && TV.inPlayer() && !TV.playerNav) { if (current) clearFocus(); return; }
     if (Date.now() < settlingUntil) { scheduleFocus(); return; }
+    if (syncLayer()) return;
+    if (waiting) return;
 
     if (current && document.contains(current)) {
+      current.classList.add('flix-tv-focus');   // React rewrites className (sidebar links) and drops the ring
       var visibleNow = isVisible(current);
       // We parked focus on the sidebar before the page content rendered: upgrade
       // to real content once it exists (unless the user already moved).
@@ -914,10 +1070,10 @@
   function resetScroll() {
     try {
       var se = document.scrollingElement || document.documentElement;
-      if (se && se.scrollTop > 0) se.scrollTo({ top: 0, behavior: 'smooth' });
+      if (se && se.scrollTop > 0) glideTo(se, true, 0);
       var els = document.body ? document.body.querySelectorAll('div,main,section') : [];
       for (var i = 0; i < els.length; i++) {
-        if (els[i].scrollTop > 0) els[i].scrollTo({ top: 0, behavior: 'smooth' });
+        if (els[i].scrollTop > 0) glideTo(els[i], true, 0);
       }
     } catch (e) {}
   }
@@ -929,11 +1085,35 @@
   var routeWaitUntil = 0;         // a detail page may wait this long for its Play button before falling back
   function isDetailRoute() { return /^#\/(movie|media)\//.test(routeKey()); }
 
+  // The page scroller is shared by all pages. A title opened from a scrolled Home showed the bottom of
+  // its page, and Back returned to the wrong place. The old page fades out first, so the position is
+  // set at the moment the new page is put in: 0, or on Back where the viewer had left it.
+  var navKind = 'push';
+  var scrollByRoute = Object.create(null);
+  function mainScroller() { return document.querySelector('.app-main'); }
+  function watchPageSwap() {
+    var main = mainScroller();
+    if (!main || main.__flixSwap) return;
+    main.__flixSwap = true;
+    new MutationObserver(function (records) {
+      if (!records.some(function (r) { return r.addedNodes.length; })) return;
+      stopGlides();
+      main.scrollTo({ top: navKind === 'pop' ? (scrollByRoute[routeKey()] || 0) : 0, behavior: 'instant' });
+    }).observe(main, { childList: true });
+  }
+
   var prevRoute = routeKey();
   function onRouteChange() {
+    var main = mainScroller();
+    if (main) scrollByRoute[prevRoute] = main.scrollTop;
+    watchPageSwap();
+    layer = null;
+    trail = [];
     var cameFromDetail = /^#\/(movie|media)\//.test(prevRoute);
     prevRoute = routeKey();
     clearFocus();
+    lost = null;
+    stopGlides();                              // a glide aimed at the old page must not scroll the new one
     lastContent = null;
     settlingUntil = Date.now() + 400;
     routeFocusUntil = Date.now() + 3500;
@@ -950,10 +1130,11 @@
   // ran on Back, and after choosing a page in the sidebar the focus stayed on the sidebar.
   // Emit 'flix:route' whenever the route (hash path, query ignored) actually changes.
   var lastRoute = routeKey();
-  function checkRoute() {
+  function checkRoute(e) {
     var r = routeKey();
     if (r === lastRoute) return;
     lastRoute = r;
+    navKind = e && e.type === 'popstate' ? 'pop' : 'push';
     try { window.dispatchEvent(new Event('flix:route')); } catch (e) {}
   }
   ['pushState', 'replaceState'].forEach(function (name) {
@@ -1032,6 +1213,12 @@
       if (adjusting) { setAdjust(null); return true; }
       if (dismissOverlay()) return true;
       if (TV.playerBack && TV.playerBack()) return true;
+      if (!isPlayRoute()) {               // an open dropdown closes on Escape and says so with preventDefault
+        var esc = new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true, cancelable: true });
+        esc.__flixSynth = true;
+        window.dispatchEvent(esc);
+        if (esc.defaultPrevented) return true;
+      }
     } catch (e) { /* fall through to native */ }
     return false;
   };

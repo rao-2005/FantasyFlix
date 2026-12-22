@@ -164,8 +164,10 @@ object ContinuityServer {
                     return
                 }
                 val byName = try {
-                    if (req.body.isNotEmpty()) JSONObject(req.body).optString("byName", "")
-                        .takeIf { it.isNotEmpty() } else null
+                    if (req.body.isNotEmpty()) JSONObject(req.body).let { o ->
+                        // optString() turns JSON null into the text "null".
+                        if (o.isNull("byName")) null else o.optString("byName", "").takeIf { it.isNotEmpty() }
+                    } else null
                 } catch (_: Exception) { null }
                 try { onTransfer?.invoke(byName) } catch (_: Exception) {}
                 write(out, 200, """{"ok":true}""")

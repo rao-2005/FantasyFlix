@@ -178,6 +178,17 @@ class MainActivity : AppCompatActivity(), FlixNativeBridge.PermissionHost {
                 request: WebResourceRequest
             ): Boolean = false
 
+            // Low-memory TV boxes kill the WebView renderer. Unhandled, that crashes the whole app;
+            // rebuild the screen instead.
+            @androidx.annotation.RequiresApi(26)
+            override fun onRenderProcessGone(
+                view: WebView, detail: android.webkit.RenderProcessGoneDetail
+            ): Boolean {
+                android.util.Log.e("FlixLoad", "renderer gone, crashed=${detail.didCrash()}")
+                if (!isFinishing && !isDestroyed) recreate()
+                return true
+            }
+
             override fun onPageFinished(view: WebView, url: String) {
                 android.util.Log.i("FlixLoad", "onPageFinished: $url")
                 pageLoaded = true

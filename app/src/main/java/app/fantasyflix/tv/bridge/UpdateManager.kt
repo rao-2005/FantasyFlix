@@ -53,6 +53,7 @@ class UpdateManager(private val activity: Activity) {
 
     fun stateJson(): String = state.get().toString()
 
+    @Synchronized   // called from the UI, JS-bridge and io threads: an unlocked read-modify-write lost updates
     private fun patch(block: JSONObject.() -> Unit) {
         val next = JSONObject(state.get().toString()).apply(block)
         state.set(next)
@@ -73,6 +74,8 @@ class UpdateManager(private val activity: Activity) {
     /** Check GitHub for a newer release. Returns the *current* snapshot; the
      *  real result is pushed asynchronously via onState. */
     fun check(): String {
+        // A check must not throw away a running or finished download (it reset the state to "available").
+        if (state.get().optString("status") in setOf("checking", "downloading", "ready")) return stateJson()
         patch {
             put("status", "checking")
             put("error", JSONObject.NULL)
@@ -137,6 +140,7 @@ class UpdateManager(private val activity: Activity) {
 
     /** Download the APK for the available release, streaming progress. */
     fun download(): String {
+        if (state.get().optString("status") in setOf("downloading", "ready")) return stateJson()
         val apkUrl = pendingApkUrl ?: run {
             patch { put("status", "error"); put("error", "No update to download") }
             return stateJson()

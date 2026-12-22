@@ -42,6 +42,54 @@ if (!appVersion) throw new Error('VITE_APP_VERSION must be set');
 
 const OVERRIDES = [
   {
+    // Favourites: the title under a poster is a second link to the same page, so Down needed two presses
+    // per card and the ring all but vanished on the first. Only the poster is a D-pad stop on TV.
+    file: /src[\\/]pages[\\/]FavoritesPage\.tsx$/,
+    from: `style={{ textDecoration: 'none', color: 'inherit' }}
+                  >
+                    <div
+                      style={{
+                        marginTop: 8,`,
+    to: `style={{ textDecoration: 'none', color: 'inherit', pointerEvents: 'none' }}
+                  >
+                    <div
+                      style={{
+                        marginTop: 8,`,
+  },
+  // Mark the season / episode dropdowns so spatial-nav.js keeps the D-pad inside them while open.
+  ...['showSeasonPicker', 'showEpisodePicker'].map((name) => ({
+    file: /src[\\/]pages[\\/]MediaDetails\.tsx$/,
+    from: `{${name} && (
+                    <motion.div`,
+    to: `{${name} && (
+                    <motion.div data-tv-menu`,
+  })),
+  {
+    // Home banner: once scrolled mostly out of view, stop its zoom, progress bar and 6 s rotation.
+    // They kept the GPU and React busy behind the rows, on every frame of a scroll.
+    file: /src[\\/]pages[\\/]HomePage\.tsx$/,
+    from: 'const [isHeroHovered, setIsHeroHovered] = useState(false);',
+    to: `const [isHeroFocused, setIsHeroHovered] = useState(false);
+  const [isHeroAway, setIsHeroAway] = useState(false);
+  const isHeroHovered = isHeroFocused || isHeroAway;
+  useEffect(() => {
+    const scroller = document.querySelector('.app-main');
+    if (!scroller) return;
+    const onScroll = () => setIsHeroAway(scroller.scrollTop > 260);
+    onScroll();
+    scroller.addEventListener('scroll', onScroll, { passive: true });
+    return () => scroller.removeEventListener('scroll', onScroll);
+  }, []);`,
+  },
+  {
+    // "More Like This": room for the first card's focus ring, which the row's own edge cut off.
+    file: /src[\\/]pages[\\/]MediaDetails\.tsx$/,
+    from: `            paddingTop: 10, paddingBottom: 14,
+            marginTop: -10,`,
+    to: `            padding: '10px 48px 14px 12px',
+            margin: '-10px -48px 0 -12px',`,
+  },
+  {
     file: /src[\\/]components[\\/]player[\\/]playerMotion\.ts$/,
     from: 'export const PROJECTOR_UI = !IS_TV;',
     to: 'export const PROJECTOR_UI = true; // TV build override (FantasyFlix-tv scripts/vite.tv.config.mjs)',

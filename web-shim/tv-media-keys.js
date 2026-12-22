@@ -142,6 +142,8 @@
     clearInterval(keepAlive);
     keepAlive = null;
     if (TV.clearFocus) TV.clearFocus();
+    // The video may have died while the controls were open: its error screen needs the ring back.
+    if (TV.refocus) TV.refocus();
   }
 
   TV.enterPlayerNav = enterNav;

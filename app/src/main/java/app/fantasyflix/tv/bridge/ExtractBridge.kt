@@ -292,6 +292,7 @@ class ExtractBridge(
     private fun startSniff(embedUrl: String, cb: String, runId: String?, priority: Int = Int.MAX_VALUE) {
         if (isCancelled(runId)) { emit(cb, null); return }
         activity.runOnUiThread {
+            if (closed) return@runOnUiThread   // posted before onDestroy: no WebView on a dead window
             val q = QueuedSniff(embedUrl, cb, runId, priority)
             sniffQueue.addLast(q)
             // Waiting for a slot is itself bounded. A running sniffer has its own 12s timeout, but
