@@ -217,6 +217,7 @@ export default function DeviceGuard({ children }: { children: React.ReactNode })
     localStorage.setItem(STORAGE_ID,     recordDeviceId);
     localStorage.setItem(STORAGE_DOC_ID, record.id);
     localStorage.setItem(STORAGE_STATUS, status);
+    localStorage.setItem('ff_show_downloads_folder', String(!!record.data?.showDownloadsFolder));
     setDeviceId(recordDeviceId);
     setDocId(record.id);
     setDeviceData({ ...record.data, status });
@@ -305,6 +306,7 @@ export default function DeviceGuard({ children }: { children: React.ReactNode })
           setDeviceData((prev: any) => {
             if (prev?.status !== newStatus) {
               localStorage.setItem(STORAGE_STATUS, newStatus);
+              localStorage.setItem('ff_show_downloads_folder', String(!!docResult.data?.showDownloadsFolder));
               return { ...prev, ...docResult.data, status: newStatus };
             }
             return prev;

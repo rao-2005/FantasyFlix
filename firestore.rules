@@ -32,14 +32,17 @@ service cloud.firestore {
       allow get, list: if true;
 
       allow create: if
-        // Phone, Android TV, PWA and older desktop builds wait for approval ('blocked' is what
-        // the earliest releases write). New desktop builds start allowed, and must claim their
-        // machine in the same write.
+        // Older builds of every platform wait for approval ('blocked' is what the earliest
+        // releases write). New desktop builds start allowed and must claim their machine in the
+        // same write. New phone (android/ios) and Android TV builds also start allowed as soon as
+        // a name is entered; the admin can still block any entry later.
         ('status' in incoming()
           && (incoming().status in [false, 'pending', 'blocked']
               || (incoming().status == true
                   && incoming().os in ['mac', 'win', 'desktop']
-                  && 'machineId' in incoming())))
+                  && 'machineId' in incoming())
+              || (incoming().status == true
+                  && incoming().os in ['android', 'ios', 'androidtv'])))
         && (!('machineId' in incoming()) || linkedToMachine(docId));
 
       // Only the admin changes `status`. `machineId` can be added once and never altered, so a

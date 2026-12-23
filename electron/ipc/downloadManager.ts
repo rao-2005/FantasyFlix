@@ -931,12 +931,11 @@ export function setupDownloadManagerIPC() {
     }
   });
 
-  // Open downloads folder in Finder/Explorer. Development only: in a packaged build the
-  // handler is not registered at all, so there is nothing for the renderer to call.
-  if (!app.isPackaged) {
-    ipcMain.handle('download:openFolder', async () => {
-      const { shell } = require('electron');
-      shell.openPath(getDownloadsDir());
-    });
-  }
+  // Open the app's own downloads folder in Finder/Explorer. Enabled per device by the
+  // showDownloadsFolder flag on the Firestore device doc (the button that calls this is hidden
+  // unless that flag is set), so the handler is always registered.
+  ipcMain.handle('download:openFolder', async () => {
+    const { shell } = require('electron');
+    shell.openPath(getDownloadsDir());
+  });
 }

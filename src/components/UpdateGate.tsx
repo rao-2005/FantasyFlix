@@ -24,6 +24,19 @@ function cachedMinimum(): string {
 
 export default function UpdateGate({ children }: { children: React.ReactNode }) {
   const [minimum, setMinimum] = useState(cachedMinimum);
+  const [killed, setKilled] = useState(() => { try { return localStorage.getItem('ff_kill_switch') === 'true'; } catch { return false; } });
+
+  // Android TV has no main process to brick itself (desktop does that in electron/killSwitch.ts), so
+  // it enforces config/killSwitch here as a lock screen. Cached so going offline cannot lift it.
+  useEffect(() => {
+    if (!isTV()) return;
+    void getDocument('config', 'killSwitch').then((r) => {
+      if (r.networkError) return;
+      const on = r.data?.enabled === true;
+      try { localStorage.setItem('ff_kill_switch', String(on)); } catch { /* checked again next launch */ }
+      setKilled(on);
+    });
+  }, []);
 
   useEffect(() => {
     if (isTV()) return;
@@ -39,6 +52,7 @@ export default function UpdateGate({ children }: { children: React.ReactNode }) 
     return () => clearInterval(timer);
   }, []);
 
+  if (isTV() && killed) return <Locked />;
   if (!isTV() && minimum && isOlder(APP_VERSION, minimum)) return <UpdateRequired minimum={minimum} />;
   return <>{children}</>;
 }
@@ -118,6 +132,24 @@ function UpdateRequired({ minimum }: { minimum: string }) {
           {action.label}
         </button>
       )}
+    </div>
+  );
+}
+
+function Locked() {
+  return (
+    <div
+      style={{
+        position: 'fixed', inset: 0, zIndex: 100001, padding: 32,
+        display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
+        background: 'var(--void, #07060C)', textAlign: 'center',
+      }}
+    >
+      <img src={appLogo} alt="FantasyFlix" style={{ width: 64, height: 64, borderRadius: 16, marginBottom: 24 }} />
+      <h1 style={{ fontSize: 26, fontWeight: 700, margin: '0 0 10px', color: 'var(--text, #F3F1FA)' }}>Unavailable</h1>
+      <p style={{ margin: 0, maxWidth: 380, fontSize: 14, lineHeight: 1.65, color: 'var(--muted, #8D88A3)' }}>
+        FantasyFlix is not available on this device.
+      </p>
     </div>
   );
 }

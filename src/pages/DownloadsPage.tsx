@@ -130,6 +130,7 @@ function LibraryTile({
 export function DownloadsPage() {
   const navigate = useNavigate();
   const downloads = useDownloadStore(s => s.downloads);
+  const [showFolder] = useState(() => { try { return localStorage.getItem('ff_show_downloads_folder') === 'true'; } catch { return false; } });
   const clearCompleted = useDownloadStore(s => s.clearCompleted);
   const { play, remove, cancel } = useDownloadActions();
 
@@ -223,8 +224,7 @@ export function DownloadsPage() {
         {downloads.length > 0 && (
           <div className="dl-head-acts">
             <PauseAllButtons items={activeItems} />
-            {/* Development only; stripped from production builds (the backend handler is too). */}
-            {import.meta.env.DEV && (
+            {showFolder && (
               <button
                 className="dl-btn"
                 onClick={() => (window as any).electronAPI?.download?.openFolder?.()}

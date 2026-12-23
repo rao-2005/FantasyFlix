@@ -994,13 +994,14 @@ export function Player() {
         const saved = !userManuallySelectedRef.current ? resumeMatchRef.current : null;
         const sticky = !!saved && !stickyUsedRef.current;
         stickyUsedRef.current = true;
-        // `provider.id` is the app-wide selection, which the last title played set — seeding the
-        // race with it made one title's server the preference for every later title. Only this
-        // title's own saved server, or a server the viewer picked by hand during this playback,
-        // may steer the race; otherwise it starts clean and the mode decides.
+        // Order of preference: this title's own saved server, then a server picked by hand this
+        // playback, then `provider.id`, the server that last played (as v1.0.56 did). That last
+        // one is only a head start: it is tried first and wins at once if it plays, but it is NOT
+        // sticky (no solo wait) and NOT explicit (short list grace), so a server lacking this title
+        // fails fast and the race carries on. Dropping it made every fresh title search from cold.
         const preferredId = saved
           ? saved.id
-          : userManuallySelectedRef.current && provider.id !== 'vidking'
+          : provider.id !== 'vidking'
             ? provider.id
             : undefined;
         // Did anyone actually ASK for this server, or is it just providers[0]? Only a resume match
