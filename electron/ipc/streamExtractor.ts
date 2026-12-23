@@ -1,4 +1,5 @@
-import { ipcMain, session, BrowserWindow } from 'electron';
+import { app, ipcMain, session, BrowserWindow } from 'electron';
+import path from 'path';
 import axios, { AxiosInstance } from 'axios';
 import crypto from 'crypto';
 import fs from 'fs';
@@ -273,17 +274,50 @@ function raceCancel<T>(job: Job, work: Promise<T>, onCancel: () => T): Promise<T
 // (the rest wait in line) and reuse a fixed pool of in-memory partitions instead of creating a new
 // session per run, which was never freed.
 //
-// Two slots meant the third and later sniffer providers only started 4-7s into a race, so if the
-// title only played on one of those the user waited for it twice over. A third slot shortens that
-// queue; it is still gated on the machine having cores to spare, because each window costs real
-// CPU and memory and starving the winner would be worse than starting a loser late.
-const MAX_SNIFFERS = (() => {
+// Three at once, whatever the machine: two slots meant the third and later sniffer providers only
+// started 4-7s into a race, so a title that played on one of those was waited for twice over. The
+// windows are rendered at 1 fps off-screen, muted and without media-session access (see
+// SNIFFER_PRELOAD), so the third one costs little.
+const MAX_SNIFFERS = 3;
+
+// Sniffer pages must never take over the Mac's "Now Playing" / media keys or touch other apps' audio.
+// The window is muted (setAudioMuted), and this preload, loaded ONLY into the sniffer partitions,
+// also hides navigator.mediaSession behind an inert stand-in and forces every media element muted.
+// The real player window is untouched and keeps its media keys.
+const SNIFFER_PRELOAD_SRC = `const { webFrame } = require('electron');
+webFrame.executeJavaScript(\`(function () {
   try {
-    return os.cpus().length >= 8 ? 3 : 2;
-  } catch {
-    return 2;
+    var noop = function () {};
+    var fake = { metadata: null, playbackState: 'none', setActionHandler: noop, setPositionState: noop,
+      setMicrophoneActive: noop, setCameraActive: noop, setCameraEffect: noop };
+    Object.defineProperty(Navigator.prototype, 'mediaSession', { get: function () { return fake; }, configurable: true });
+  } catch (e) {}
+  try {
+    var mute = function (el) { try { el.muted = true; el.volume = 0; } catch (e) {} };
+    var origPlay = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () { mute(this); return origPlay.apply(this, arguments); };
+    ['play', 'playing', 'volumechange', 'loadedmetadata'].forEach(function (ev) {
+      document.addEventListener(ev, function (e) { var t = e.target; if (t && t.tagName && /^(VIDEO|AUDIO)$/.test(t.tagName) && (!t.muted || t.volume > 0)) mute(t); }, true);
+    });
+  } catch (e) {}
+})();\`).catch(function () {});
+`;
+let snifferPreloadPath: string | null = null;
+function ensureSnifferPreload(): string | null {
+  try {
+    if (snifferPreloadPath && fs.existsSync(snifferPreloadPath)) return snifferPreloadPath;
+    const file = path.join(app.getPath('userData'), 'sniffer-preload.js');
+    let cur = '';
+    try { cur = fs.readFileSync(file, 'utf8'); } catch {}
+    if (cur !== SNIFFER_PRELOAD_SRC) fs.writeFileSync(file, SNIFFER_PRELOAD_SRC);
+    snifferPreloadPath = file;
+    return file;
+  } catch (e: any) {
+    log.warn('[StreamSniffer] could not write the sniffer preload:', e?.message);
+    return null;
   }
-})();
+}
+
 const snifferSlots: boolean[] = new Array(MAX_SNIFFERS).fill(false);
 interface SnifferWaiter { grant: () => boolean; priority: number; job?: Job }
 const snifferWaiters: SnifferWaiter[] = [];
@@ -681,6 +715,8 @@ function sniffEmbedStreamInner(
     // Create an isolated in-memory session partition for this sniffer run
     const partitionId = `sniffer-slot-${slot}`;   // fixed pool: cleared after every run, never grows
     const snifferSession = session.fromPartition(partitionId);
+    const preloadFile = ensureSnifferPreload();
+    if (preloadFile) { try { snifferSession.setPreloads([preloadFile]); } catch {} }
 
     const snifferWin = new BrowserWindow({
       x: -20000,

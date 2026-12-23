@@ -19,6 +19,7 @@ import { fetchSegments, type Segments } from '../api/segmentsApi';
 import { RoomChip } from '../components/player/RoomChip';
 import { CallPanel } from '../components/call/CallPanel';
 import { usePlayerPreferencesStore, QUALITY_FIRST_SERVERS } from '../store/playerPreferencesStore';
+import { adoptPrefetch, prefetchKey, startPrefetch, cancelAllPrefetchExcept, prefetchEnabled, type PrefetchEntry } from '../utils/streamPrefetch';
 
 
 // Projector (desktop): colour, border, blur and shadow come from the stylesheet so hover/press states
@@ -560,11 +561,16 @@ export function Player() {
   const newNativeRunId = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
   // Stops losers/in-flight extraction (hidden windows, WebViews, requests). Servers that were
   // still 'trying' go back to 'queued' (not 'failed') so a later failover can start them.
+  const titleKeyRef = useRef('');                                // startServerRace's closure is not rebuilt per episode
+  titleKeyRef.current = prefetchKey(mediaType, id as string, season, episode);
+  const adoptedSearchRef = useRef<PrefetchEntry | null>(null);   // title-page / next-episode search this race reads from
   const abortInFlight = useCallback((resetStatuses = true) => {
+    const adoptedRun = adoptedSearchRef.current?.runId;
+    if (adoptedSearchRef.current) { adoptedSearchRef.current.release(); adoptedSearchRef.current = null; }
     const run = nativeRunRef.current;
     if (!run) return;
     nativeRunRef.current = null;
-    cancelStreamRun(run);
+    if (run !== adoptedRun) cancelStreamRun(run);   // an adopted search cancels itself when released
     if (resetStatuses) {
       const st = serverStatusRef.current;
       if (Object.values(st).some(v => v === 'trying')) {
@@ -747,9 +753,14 @@ export function Player() {
       return;
     }
     const runId = ++raceIdRef.current;
-    const nativeRunId = newNativeRunId('race');
+    // A search started before the player opened (title page) or while the previous episode neared
+    // its end is ADOPTED: its per-server results feed this same race, nothing is extracted twice.
     abortInFlight(false);                          // never leave an older run behind
+    const adopted = adoptPrefetch(titleKeyRef.current);
+    const nativeRunId = adopted ? adopted.runId : newNativeRunId('race');
+    adoptedSearchRef.current = adopted;
     nativeRunRef.current = nativeRunId;
+    if (adopted) console.warn(`[ParallelSearch] adopting the search started ${Date.now() - adopted.startedAt}ms ago (${adopted.done}/${adopted.total} servers already answered)`);
     // 'quality': the servers that carry the better encodes go first as a block, so the race only
     // reaches the rest if none of them has the title at all.
     if (streamPreferenceRef.current === 'quality') {
@@ -915,18 +926,24 @@ export function Player() {
     const runOne = async (p: any, idx: number) => {
       setStatus(p.id, 'trying');
       const tExtract = Date.now();
+      const pre = adopted?.outcome(p.id);          // already searched (or being searched) before this race
       let res: any;
-      try {
-        res = await extractForRef.current(p, nativeRunId, idx);
-      } catch (e: any) {
-        res = { success: false, error: e?.message || 'Stream extraction error' };
+      if (!pre) {
+        try {
+          res = await extractForRef.current(p, nativeRunId, idx);
+        } catch (e: any) {
+          res = { success: false, error: e?.message || 'Stream extraction error' };
+        }
       }
+      const preOut = pre ? await pre : undefined;
       if (chosen || stale()) return;
-      const extractMs = Date.now() - tExtract;
-      let ok = !!(res && res.success && res.streamUrls && res.streamUrls.length > 0);
-      let probeMs = 0;
-      let why = ok ? '' : (res?.error || 'no stream');
-      if (ok) {
+      if (preOut) res = preOut.res;
+      const extractMs = preOut ? preOut.extractMs : Date.now() - tExtract;
+      let ok = preOut ? preOut.ok : !!(res && res.success && res.streamUrls && res.streamUrls.length > 0);
+      let probeMs = preOut ? preOut.probeMs : 0;
+      let why = preOut ? preOut.why : (ok ? '' : (res?.error || 'no stream'));
+      if (preOut?.unproven) unproven.set(p.id, res);
+      if (ok && !preOut) {
         const pr = await probeStream(res, p.id === 'vidzee' ? 9000 : undefined);   // VidZee's first segment takes 6.5-7.5 s
         probeMs = pr.ms;
         if (!pr.ok) { ok = false; why = `probe failed: ${pr.reason || 'unreachable'}`; unproven.set(p.id, res); }
@@ -1582,6 +1599,57 @@ export function Player() {
       navigate(`/play/tv/${id}?season=${nextSeason}&episode=1`, { replace: true, state: navState });
     }
   }, [movieTitle, posterPath, backdropPath, episode, episodeCount, isWPActive, wpStore, season, totalSeasons, navigate, id]);
+
+  // ─── Next-episode prep ─────────────────────────────────────────────────
+  // Near the end of an episode (3 min out, or where the credits begin if that comes first) the NEXT
+  // episode is searched quietly in the background: the server that is playing now first, and only if
+  // it fails, every server. The result waits as a prefetch entry that the next episode's race adopts
+  // (Next Episode button and auto-next alike), so no new search starts when it begins.
+  const nextEpTarget = useMemo(() => {
+    if (mediaType !== 'tv' || isOfflineMode) return null;
+    if (episode < episodeCount) return { s: season, e: episode + 1 };
+    if (season < totalSeasons) return { s: season + 1, e: 1 };
+    return null;
+  }, [mediaType, isOfflineMode, season, episode, episodeCount, totalSeasons]);
+  const segmentsRef = useRef(segments);
+  segmentsRef.current = segments;
+  const nextPrepKeyRef = useRef<string | null>(null);
+  const resolvedTmdbIdRef = useRef(0);
+  resolvedTmdbIdRef.current = resolvedTmdbId;
+  useEffect(() => {
+    // Whatever was prepared for another title/episode than this one is dropped (this one's own
+    // entry, if any, is waiting to be adopted by the race).
+    cancelAllPrefetchExcept(prefetchKey(mediaType, id as string, season, episode));
+    nextPrepKeyRef.current = null;
+  }, [id, mediaType, season, episode]);
+  useEffect(() => {
+    if (!nextEpTarget || !prefetchEnabled()) return;
+    const nextKey = prefetchKey('tv', id as string, nextEpTarget.s, nextEpTarget.e);
+    const t = setInterval(() => {
+      if (nextPrepKeyRef.current) return;
+      const dur = durationRef.current;
+      const prog = progressRef.current;
+      if (!(dur > 120 && prog > 0)) return;
+      const credits = segmentsRef.current.find(x => x.kind === 'credits' && x.start > dur * 0.6);
+      if (!(dur - prog <= 180 || (credits && prog >= credits.start))) return;
+      const tmdbId = Number(id) || resolvedTmdbIdRef.current;
+      if (!tmdbId) return;
+      const cur = appliedProviderRef.current;
+      const entry = startPrefetch({
+        mediaType: 'tv', tmdbId, season: nextEpTarget.s, episode: nextEpTarget.e,
+        imdbId: locationState?.imdbId || searchParams.get('imdbId') || undefined,
+        providers,
+        preferredId: cur && !playbackFailedRef.current.has(cur) ? cur : undefined,
+        solo: !!cur, firstOnly: true,
+      });
+      if (entry) { nextPrepKeyRef.current = nextKey; console.warn(`[NextEpisodePrep] checking S${nextEpTarget.s}E${nextEpTarget.e} (${Math.round(dur - prog)}s left, server ${cur || 'any'})`); }
+    }, 2_000);
+    return () => clearInterval(t);
+  }, [id, nextEpTarget, providers]);
+  // Leaving the player drops a next-episode search nobody adopted.
+  useEffect(() => () => {
+    if (nextPrepKeyRef.current) { cancelAllPrefetchExcept(); nextPrepKeyRef.current = null; }
+  }, []);
 
   useEffect(() => {
     if (!continuityLinked || !movieTitle || !provider) return;

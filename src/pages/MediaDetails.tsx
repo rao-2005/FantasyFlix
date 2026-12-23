@@ -33,6 +33,7 @@ import { normalizeServer } from '../constants/providers';
 import { fxDelay, scrollBehavior } from '../store/effectsStore';
 import { adoptTmdbRecord } from '../utils/adoptTmdbRecord';
 import { isUnreleased, formatReleaseDate, releaseCountdown } from '../utils/releaseGate';
+import { usePrefetchSearch, markPrefetchHandoff, prefetchKey } from '../utils/streamPrefetch';
 
 function CastCard({ person }: { person: any }) {
   const [imgError, setImgError] = useState(false);
@@ -381,6 +382,31 @@ export function MediaDetails() {
     return histItem.progress > 0 ? { progress: histItem.progress, duration: histItem.duration, lastWatchedAt: histItem.lastWatchedAt } : null;
   }, [histItem, mediaType]);
 
+  // Server search that starts when the page opens, for exactly what Play would start (the movie, or
+  // the resume episode, else S1E1). The player adopts it; leaving the page any other way cancels it.
+  const providersList = useProviderStore(s => s.providers);
+  const prefetchParams = useMemo(() => {
+    if (!movie || typeof movie.id !== 'number') return null;
+    const airDate = mediaType === 'tv'
+      ? seasonDetail?.episodes?.find((e: any) => e.episode_number === episode)?.air_date
+      : movie.release_date;
+    if (isUnreleased(airDate || undefined)) return null;
+    const saved = getSavedProgress(season, episode);
+    const isMatch = histItem && (mediaType === 'movie' || !!saved);
+    const titleServer = isMatch && histItem!.selectedProviderId ? normalizeServer(histItem!.selectedProviderId) : undefined;
+    const known = (pid?: string) => !!pid && providersList.some(p => p.id === pid && p.id !== 'vidking');
+    const lastServer = useProviderStore.getState().selectedProviderId;
+    return {
+      mediaType, tmdbId: movie.id as number,
+      season: mediaType === 'tv' ? season : 1, episode: mediaType === 'tv' ? episode : 1,
+      imdbId: (movie as any).imdb_id || (movie as any).external_ids?.imdb_id || undefined,
+      providers: providersList,
+      preferredId: known(titleServer) ? titleServer : known(lastServer) ? lastServer : undefined,
+      solo: known(titleServer),
+    };
+  }, [movie, mediaType, season, episode, seasonDetail, histItem, providersList, getSavedProgress]);
+  const prefetch = usePrefetchSearch(prefetchParams);
+
   // Download state
   const [showDownloadModal, setShowDownloadModal] = useState(false);
   const [downloadTargets, setDownloadTargets] = useState<DownloadTarget[]>([]);
@@ -613,6 +639,7 @@ export function MediaDetails() {
     if (targetProgress > 0) params.set('progress', String(targetProgress));
 
     const query = params.toString() ? `?${params.toString()}` : '';
+    markPrefetchHandoff(prefetchKey(mediaType, movie.id, season, episode));   // the player adopts the running search
     navigate(`/play/${mediaType}/${movie.id}${query}`, { state: navState });
   };
 
@@ -1144,6 +1171,19 @@ export function MediaDetails() {
                 Download Season {season}
                 <span className="dl-beta-badge">Beta</span>
               </motion.button>
+            )}
+          </div>
+
+          {/* Quiet progress for the server search that runs while this page is open. It sits in the
+              action row's bottom margin, so nothing moves when it appears. */}
+          <div style={{ position: 'relative', height: 0 }} aria-live="polite">
+            {prefetch.running && prefetch.total > 0 && (
+              <div data-testid="prefetch-bar" style={{ position: 'absolute', top: -22, left: 2, display: 'flex', alignItems: 'center', gap: 8, fontSize: 11, color: 'rgba(255,255,255,0.45)', pointerEvents: 'none' }}>
+                <span style={{ width: 90, height: 2, borderRadius: 2, background: 'rgba(255,255,255,0.1)', overflow: 'hidden' }}>
+                  <span style={{ display: 'block', height: '100%', width: `${Math.max(6, Math.round(100 * prefetch.done / prefetch.total))}%`, background: 'var(--accent)', transition: 'width 0.3s ease' }} />
+                </span>
+                <span style={{ fontVariantNumeric: 'tabular-nums' }}>Finding a server · {prefetch.done}/{prefetch.total}</span>
+              </div>
             )}
           </div>
 
