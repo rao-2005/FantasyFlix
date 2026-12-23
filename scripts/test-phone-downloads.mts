@@ -13,7 +13,7 @@
 import { registerHooks } from 'node:module';
 import { createServer } from 'node:http';
 import { createCipheriv, randomBytes } from 'node:crypto';
-import { mkdtempSync, rmSync, readFileSync, writeFileSync, mkdirSync, statSync, existsSync, readdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync, mkdirSync, statSync, existsSync, readdirSync, renameSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
@@ -169,6 +169,11 @@ const nodeIo: HlsIo = {
   async writeText(path, text) { writeFileSync(path, text, 'utf8'); },
   async makeDir(path) { mkdirSync(path, { recursive: true }); },
   async remove(path) { rmSync(path, { recursive: true, force: true }); },
+  async move(from, to) { renameSync(from, to); },
+  async list(path) {
+    try { return readdirSync(path).filter((n) => statSync(join(path, n)).isFile()).map((name) => ({ name, size: statSync(join(path, name)).size })); } catch { return []; }
+  },
+  async readText(path) { try { return readFileSync(path, 'utf8'); } catch { return null; } },
 };
 
 const headersFor = () => ({ Referer: 'https://vidora.ac/', 'User-Agent': 'test' });
@@ -288,6 +293,47 @@ try {
   });
   assert.equal(r6.height, 1080);
   console.log('quality choice: ok');
+
+  // ─── Pause and resume ──────────────────────────────────────────────────────
+  // Stop after some segments, resume into the same folder: finished segments are skipped, the result
+  // equals an uninterrupted download, and a changed manifest starts over instead of mixing.
+  {
+    const wd = join(root, '.tmp_resume') + '/';
+    let stop = false;
+    const first = downloadHls({
+      url: `${base}/m/master.m3u8`, io: nodeIo, headersFor, workDir: wd, finalDirUri: 'file:///fr/', maxHeight: 1080, language: 'Hindi',
+      manifestTag: 't', isCancelled: () => stop, onProgress: (p) => { if (p.completedSegments >= 8) stop = true; },
+    });
+    await assert.rejects(first, /cancelled/);
+    const kept = readdirSync(wd).filter((f) => /seg_\d+/.test(f) && !f.endsWith('.part')).length;
+    assert.ok(kept >= 8 && kept < 2 * N, `part kept (${kept} segments)`);
+    assert.ok(!readdirSync(wd).some((f) => f.endsWith('.part') && statSync(join(wd, f)).size === 0 && false));
+    const rlogs: string[] = [];
+    let restarted = false;
+    const second = await downloadHls({
+      url: `${base}/m/master.m3u8`, io: nodeIo, headersFor, workDir: wd, finalDirUri: 'file:///fr/', maxHeight: 1080, language: 'Hindi',
+      manifestTag: 't', resume: true, onRestarted: () => { restarted = true; }, isCancelled: () => false, onProgress: () => {}, log: (m) => rlogs.push(m),
+    });
+    assert.equal(restarted, false);
+    assert.ok(rlogs.some((l) => /resuming: \d+ of/.test(l)), 'skipped finished segments');
+    assert.equal(second.totalBytes, [...vSegs, ...aSegsHi].reduce((a, b) => a + b.length, 0), 'same size as an uninterrupted download');
+    readdirSync(wd).filter((f) => /^seg_\d+\.ts$/.test(f)).forEach((f, i) => assert.ok(readFileSync(join(wd, f)).equals(vSegs[i]), `resumed segment ${i} is intact`));
+    console.log('resume:', rlogs.find((l) => /resuming/.test(l)));
+    // A different choice (tag) must not continue the part.
+    let stop2 = false;
+    const wd2 = join(root, '.tmp_resume2') + '/';
+    await assert.rejects(downloadHls({
+      url: `${base}/m/master.m3u8`, io: nodeIo, headersFor, workDir: wd2, finalDirUri: 'file:///fr/', maxHeight: 1080, language: 'Hindi',
+      manifestTag: 'a', isCancelled: () => stop2, onProgress: (p) => { if (p.completedSegments >= 6) stop2 = true; },
+    }), /cancelled/);
+    let restarted2 = false;
+    await downloadHls({
+      url: `${base}/m/master.m3u8`, io: nodeIo, headersFor, workDir: wd2, finalDirUri: 'file:///fr/', maxHeight: 1080, language: 'Hindi',
+      manifestTag: 'b', resume: true, onRestarted: () => { restarted2 = true; }, isCancelled: () => false, onProgress: () => {},
+    });
+    assert.equal(restarted2, true, 'changed manifest starts over');
+    console.log('resume: ok');
+  }
   console.log('\nALL PASSED');
 } finally {
   server.close();

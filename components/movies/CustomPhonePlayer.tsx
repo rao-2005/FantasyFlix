@@ -36,6 +36,7 @@ import Animated, {
 import { SubtitleCue, SubtitleTrack, parseSubtitles, fetchSubtitleContent, resolvePlayerBaseUrl } from '../../api/streamExtraction';
 import { HLS_JS_SOURCE } from '../../constants/hlsScript';
 import { canonAudioLang } from '../../utils/hlsDownload';
+import { audioTrackLabel } from '../../utils/audioTrackLabel';
 import {
   describeSubtitle, findSubtitle, getTitleSettings, levelForHeight, useTitleSettingsStore, type TitleSettings,
 } from '../../store/titleSettingsStore';
@@ -223,6 +224,13 @@ const PLAYER_HTML = `
       };
 
       function playNative(u, st, ap) {
+        // hakunaymatata (VidStuck, VidNest, VidLink mp4s) answers 429 to any Referer, and the media
+        // element sends the page's. A runtime no-referrer meta applies to the requests made after it.
+        var rm = document.getElementById('fx-referrer');
+        if (/hakunaymatata/.test(u)) {
+          if (!rm) { rm = document.createElement('meta'); rm.id = 'fx-referrer'; rm.name = 'referrer'; document.head.appendChild(rm); }
+          rm.content = 'no-referrer';
+        } else if (rm) { rm.remove(); }
         video.src = u;
         video.playsInline = true;
         video.setAttribute('playsinline', '');
@@ -712,7 +720,7 @@ export function CustomPhonePlayer({
     if (remembered) return remembered;
     if (selectedLanguage) return selectedLanguage;
     if (languages && languages.length > 0) {
-      return (languages.find(l => l.language?.toLowerCase() === 'english')?.language) || languages[0].language;
+      return (languages.find(l => canonAudioLang(l.language) === 'english')?.language) || languages[0].language;
     }
     return '';
   });
@@ -728,7 +736,7 @@ export function CustomPhonePlayer({
         if (curr && availableLanguages.some((l: AvailableLanguageItem) => l.label.toLowerCase() === curr.toLowerCase())) {
           return curr;
         }
-        const eng = availableLanguages.find((l: AvailableLanguageItem) => l.label.toLowerCase() === 'english');
+        const eng = availableLanguages.find((l: AvailableLanguageItem) => canonAudioLang(l.label) === 'english');
         return eng ? eng.label : availableLanguages[0].label;
       });
     }
@@ -1260,7 +1268,8 @@ export function CustomPhonePlayer({
           break;
         case 'AUDIO_TRACKS_UPDATED':
           if (Array.isArray(data.audioTracks) && data.audioTracks.length > 0) {
-            setHlsAudioTracks(data.audioTracks);
+            // Labelled as on desktop ("Russian (SET Russia)"), so several dubs of a language stay apart.
+            setHlsAudioTracks(data.audioTracks.map((t: any) => ({ ...t, name: audioTrackLabel(t.name, t.lang) || t.name })));
           }
           break;
         case 'TIME_UPDATE':

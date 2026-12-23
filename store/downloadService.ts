@@ -1,8 +1,9 @@
 /**
  * Download Service: the phone port of `electron/ipc/downloadManager.ts` on the `desktop` branch.
  *
- * 1. The StreamSniffer (hidden WebView) finds candidate .m3u8/.mp4 URLs on the provider's embed
- *    page. Extractions run one at a time, so starting a second download no longer kills the first.
+ * 1. A hidden WebView job (HiddenWebJobs, hosted at the app root so it outlives the download
+ *    sheet) finds candidate .m3u8/.mp4 URLs on the provider's embed page, the same way the picker
+ *    found the stream of the first episode. Jobs are pooled and can be cancelled.
  * 2. Candidates are tried in order (HLS longest-first, then MP4), skipping decoys and trailers.
  * 3. HLS goes through `utils/hlsDownload.ts`: segments in parallel, AES-128, byte ranges, retries,
  *    429 Retry-After, a lost connection ridden out instead of failing, separate audio renditions
@@ -17,9 +18,10 @@
  * Progress (percent, bytes, speed, "waiting for connection", "finishing") goes to downloadStore.
  */
 import * as FileSystem from 'expo-file-system/legacy';
-import { File } from 'expo-file-system';
-import { useStreamExtractorStore, SniffedStream } from './streamExtractorStore';
-import { useDownloadStore, buildDownloadKey, DownloadItem } from './downloadStore';
+import { Directory, File } from 'expo-file-system';
+import type { SniffedStream } from './streamExtractorStore';
+import { useDownloadStore, buildDownloadKey, DownloadItem, DownloadRequest, SavedStream } from './downloadStore';
+import { AppState } from 'react-native';
 import { buildEmbedUrl } from '../constants/providers';
 import { useProviderStore } from './providerStore';
 import { useHistoryStore, historyMatches } from './historyStore';
@@ -27,7 +29,6 @@ import { CHROME_UA, rulesForUrl } from '../utils/streamHeaders';
 import {
   ExtractedStreamData,
   SubtitleTrack,
-  extractFilmuStream,
   extractVidLinkStream,
   extractVidRockStream,
   extractVidukiStream,
@@ -40,8 +41,9 @@ import {
 } from '../api/streamExtraction';
 import { RACEABLE_SERVERS } from '../api/serverRace';
 import { isImdbId } from '../api/imdb';
-import { runPageScript, sniffEmbed } from '../components/movies/HiddenWebJobs';
+import { runPageScript, sniffEmbedJob } from '../components/movies/HiddenWebJobs';
 import { extractVidoraStream } from '../api/vidoraExtraction';
+import { extractVidzeeForPlayer } from '../api/vidzeeExtraction';
 import {
   canonAudioLang,
   downloadHls,
@@ -87,7 +89,7 @@ function originOf(url: string): string {
 
 /** Reject provider placeholder / preview / ad files (mirrors the sniffer). */
 function isDecoyUrl(url: string): boolean {
-  return /demo[-_.]?video|placeholder|dummy|\/ads?\/|[-_](sample|preview|intro|trailer|teaser|promo|advert)[-_.]|blank\.mp4|sample\.mp4|test\.mp4|videoplayback\?quality=small|\/streaming\/preview/i.test(url);
+  return /demo[-_.]?video|placeholder|dummy|\/ads?\/|[-_](sample|preview|intro|trailer|teaser|promo|advert)[-_.]|blank\.mp4|sample\.mp4|test\.mp4|videoplayback\?quality=small|\/streaming\/preview|\/init-[^/]*\.mp4/i.test(url);
 }
 
 /** True when `uri` is inside the downloads folder; nothing outside it is ever deleted. */
@@ -142,9 +144,19 @@ function looksLikeNetworkFailure(message: string): boolean {
 interface Job {
   key: string;
   cancelled: boolean;
+  /** Stopped by the user to continue later: nothing is deleted and the row stays as "Paused". */
+  pausing: boolean;
+  /** Leave the temporary files in place when the job ends (a pause, or a resume that could not go on). */
+  keep: boolean;
+  /** A pause of this transfer cannot be continued (server without Range): the next run starts over. */
+  unresumable: boolean;
   /** Native transfers in flight, so cancel can stop them at once. */
   inflight: Set<FileSystem.DownloadResumable>;
+  /** Other work to stop on cancel (a page sniff), so it does not hold up the next episode. */
+  stops: Set<() => void>;
 }
+
+const newJob = (key: string): Job => ({ key, cancelled: false, pausing: false, keep: false, unresumable: false, inflight: new Set(), stops: new Set() });
 
 /**
  * Running downloads. On the global object so a hot reload in development, which re-evaluates this
@@ -158,16 +170,185 @@ const jobs: Map<string, Job> = ((globalThis as any).__fxDownloadJobs ??= new Map
  */
 const RUNTIME_STARTED_AT: number = ((globalThis as any).__fxRuntimeStartedAt ??= Date.now());
 
-/** Cancel a running download. Its row disappears and its temporary files are removed. */
+/** Stop whatever the job has in flight (a page sniff, native transfers) at once. */
+function stopJob(job: Job) {
+  job.cancelled = true;
+  job.stops.forEach((stop) => stop());
+  void Promise.all(Array.from(job.inflight).map((r) => r.cancelAsync().catch(() => {})));
+}
+
+const safeKeyOf = (key: string) => key.replace(/[^a-zA-Z0-9_-]/g, '_');
+const workDirOf = (key: string) => `${DOWNLOADS_DIR}.tmp_${safeKeyOf(key)}/`;
+/** Names carry the TMDB id so two titles that share a name (remakes) never share files. */
+const fileBaseOf = (mediaType: 'movie' | 'tv', title: string, titleId: number | string, season?: number, episode?: number) =>
+  `${mediaType === 'tv' ? `${sanitize(title)}_S${season}E${episode}` : sanitize(title)}_${titleId}`;
+const partPathOf = (item: Pick<DownloadItem, 'key' | 'media_type' | 'title' | 'tmdbId' | 'season' | 'episode'>) =>
+  `${DOWNLOADS_DIR}${fileBaseOf(item.media_type, item.title, item.tmdbId, item.season, item.episode)}.part.mp4`;
+
+/** Delete the partial files of a download that is not running. */
+async function removePartial(item: DownloadItem) {
+  await removeQuietly(workDirOf(item.key));
+  const part = partPathOf(item);
+  await removeQuietly(part);
+  await removeQuietly(`${part}.chunk`);
+}
+
+/** Cancel a download, running, queued or paused. Its row disappears and every partial file goes. */
 export async function cancelDownload(key: string): Promise<void> {
   const job = jobs.get(key);
+  const row = useDownloadStore.getState().downloads.find((d) => d.key === key);
   if (job) {
-    job.cancelled = true;
-    await Promise.all(Array.from(job.inflight).map((r) => r.cancelAsync().catch(() => {})));
+    // A pause still unwinding becomes a cancel: its own cleanup then removes the files.
+    job.pausing = false;
+    job.keep = false;
+    stopJob(job);
   }
   // Removes the row (downloadStore drops cancelled entries). startDownload's cleanup deletes
   // the temporary files once its in-flight work has unwound.
   useDownloadStore.getState().updateDownload(key, { status: 'cancelled' });
+  if (!job && row && row.status !== 'completed') await removePartial(row);
+}
+
+/**
+ * Pause a queued or running download. The transfer stops at once and everything already fetched
+ * is kept; the row stays as "Paused" until the user resumes it (also after the app restarts).
+ * The row changes synchronously, so pausing several rows is one step: the queue cannot start the
+ * next row in between.
+ */
+export function pauseDownload(key: string): void {
+  const row = useDownloadStore.getState().downloads.find((d) => d.key === key);
+  if (!row || row.status !== 'downloading' || !row.request) return;
+  // The last step (moving files into place) is short and not interruptible.
+  if (row.stage === 'finalizing') return;
+  const job = jobs.get(key);
+  if (job) {
+    if (job.pausing || job.cancelled) return;
+    job.pausing = true;
+    job.keep = true;
+    stopJob(job);
+  }
+  useDownloadStore.getState().updateDownload(key, { status: 'paused', stage: undefined, speed: 0, waitingForNetwork: false });
+}
+
+/** Put a paused download back in the queue; it continues from what was kept, in its old place. */
+export function resumeDownload(key: string, pump = true): void {
+  const row = useDownloadStore.getState().downloads.find((d) => d.key === key);
+  if (!row || row.status !== 'paused' || !row.request) return;
+  useDownloadStore.getState().updateDownload(key, {
+    status: 'downloading',
+    stage: 'waiting',
+    speed: 0,
+    error: undefined,
+    note: undefined,
+    request: { ...row.request, resuming: true },
+  });
+  if (pump) pumpQueue();
+}
+
+export function pauseAllDownloads(): void {
+  for (const d of useDownloadStore.getState().downloads) if (d.status === 'downloading') pauseDownload(d.key);
+}
+
+export function resumeAllDownloads(): void {
+  const paused = useDownloadStore.getState().downloads
+    .filter((d) => d.status === 'paused' && d.request)
+    .sort((a, b) => (a.request!.order - b.request!.order));
+  for (const d of paused) resumeDownload(d.key, false);
+  pumpQueue();
+}
+
+// ─── The queue ────────────────────────────────────────────────────────────────
+
+/** Queue positions: a batch keeps its episode order, and a resumed row keeps its old place. */
+let orderCounter = 0;
+const nextOrder = () => Date.now() * 1000 + (orderCounter++ % 1000);
+
+/** The row whose job the queue started, so only one queued download runs at a time. */
+let queueRunning: string | null = null;
+
+const stripCookies = (h?: Record<string, string>) => {
+  if (!h) return h;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(h)) if (!/^(cookie|set-cookie)$/i.test(k)) out[k] = v;
+  return out;
+};
+
+const savedStream = (c: DownloadCandidate): SavedStream => ({
+  url: c.url,
+  kind: c.kind === 'mp4' ? 'mp4' : 'hls',
+  headers: stripCookies(c.headers as Record<string, string> | undefined),
+  embedUrl: c.embedUrl,
+  source: c.source,
+  language: c.language,
+  subtitles: c.subtitles?.map((t) => ({ url: t.url, label: t.label, lang: t.lang })),
+});
+
+const candidateOf = (c: SavedStream): DownloadCandidate => ({
+  url: c.url,
+  kind: c.kind,
+  headers: c.headers,
+  embedUrl: c.embedUrl,
+  source: c.source,
+  language: c.language,
+  subtitles: c.subtitles as SubtitleTrack[] | undefined,
+});
+
+function patchRequest(key: string, patch: Partial<DownloadRequest>) {
+  const row = useDownloadStore.getState().downloads.find((d) => d.key === key);
+  if (row?.request) useDownloadStore.getState().updateDownload(key, { request: { ...row.request, ...patch } });
+}
+
+/**
+ * Start the next queued row when nothing queued is running. The queue is the saved rows
+ * themselves (status "downloading", stage "waiting"), so it needs no loop in memory: it works the
+ * same after a pause, a resume, the app coming back from the background or a restart.
+ */
+export function pumpQueue(): void {
+  if (queueRunning && jobs.has(queueRunning)) return;
+  queueRunning = null;
+  const next = useDownloadStore.getState().downloads
+    .filter((d) => d.status === 'downloading' && d.stage === 'waiting' && d.request && !jobs.has(d.key))
+    .sort((a, b) => a.request!.order - b.request!.order)[0];
+  if (!next?.request) return;
+  const r = next.request;
+  const key = next.key;
+  queueRunning = key;
+  const params: StartParams = {
+    tmdbId: next.tmdbId,
+    mediaType: next.media_type,
+    title: next.title,
+    posterPath: next.poster_path,
+    season: next.season,
+    episode: next.episode,
+    imdbId: r.imdbId,
+    language: r.language,
+    providerId: r.providerId,
+    maxHeight: r.maxHeight,
+    subtitleLangs: r.subtitleLangs,
+    source: r.source ? {
+      providerId: r.source.providerId,
+      providerName: r.source.providerName,
+      candidates: r.source.candidates.map(candidateOf),
+      languages: r.source.languages,
+      subtitles: (r.source.subtitles ?? []) as SubtitleTrack[],
+    } : undefined,
+  };
+  startDownload(params, { resume: !!r.resuming }).catch((err: any) => {
+    // startDownload marks its own failures; one that threw before it got going (no provider, an
+    // id lookup) would leave the row on "Queued" for good.
+    const row = useDownloadStore.getState().downloads.find((d) => d.key === key);
+    if (row?.status === 'downloading' && !jobs.has(key)) {
+      useDownloadStore.getState().updateDownload(key, {
+        status: 'error', stage: undefined, progress: 0, speed: 0, error: String(err?.message ?? err),
+      });
+    }
+  });
+}
+
+// Coming back from the background: JS timers froze, so give the queue a nudge.
+if (!(globalThis as any).__fxQueueAppState) {
+  (globalThis as any).__fxQueueAppState = true;
+  AppState.addEventListener('change', (state) => { if (state === 'active') setTimeout(pumpQueue, 0); });
 }
 
 export function isDownloadActive(key: string): boolean {
@@ -259,6 +440,25 @@ function createIo(job: Job): HlsIo {
 
     async remove(path) {
       await removeQuietly(path);
+    },
+
+    async move(from, to) {
+      await FileSystem.moveAsync({ from, to });
+    },
+
+    async list(path) {
+      try {
+        const dir = new Directory(path);
+        if (!dir.exists) return [];
+        return dir.list().filter((e): e is File => e instanceof File).map((f) => ({ name: f.name, size: f.size || 0 }));
+      } catch { return []; }
+    },
+
+    async readText(path) {
+      try {
+        if (!(await exists(path))) return null;
+        return await FileSystem.readAsStringAsync(path);
+      } catch { return null; }
     },
   };
 }
@@ -372,32 +572,165 @@ async function downloadMp4(params: {
   return size;
 }
 
-// ─── Extraction (serialised) ──────────────────────────────────────────────────
+/** What a server says about a file it serves in ranges. */
+interface RangeInfo { total: number; etag?: string; lastModified?: string }
 
-let extractionChain: Promise<unknown> = Promise.resolve();
+/** Does this URL answer Range requests (206 with a Content-Range), and how big is the file? */
+async function probeRange(url: string, headers: Record<string, string>): Promise<RangeInfo | null> {
+  try {
+    const r = await fetch(url, { headers: { ...headers, Range: 'bytes=0-0' } });
+    if (r.status !== 206) return null;
+    const total = parseInt((r.headers.get('content-range') || '').split('/')[1] || '', 10);
+    if (!Number.isFinite(total) || total <= 0) return null;
+    return { total, etag: r.headers.get('etag') || undefined, lastModified: r.headers.get('last-modified') || undefined };
+  } catch { return null; }
+}
+
+const headerOf = (h: Record<string, string> | undefined, name: string): string | undefined => {
+  if (!h) return undefined;
+  const k = Object.keys(h).find((x) => x.toLowerCase() === name);
+  return k ? h[k] : undefined;
+};
+
+/** Size of a file on disk, 0 when it is not there. */
+function sizeOnDisk(path: string): number {
+  try { const f = new File(path); return f.exists ? f.size || 0 : 0; } catch { return 0; }
+}
+
+const MP4_CHUNK = 8 * 1024 * 1024;
 
 /**
- * The sniffer has one hidden WebView and rejects an extraction when a new one starts, so two
- * downloads started back to back used to kill each other. Queue them instead.
+ * A direct MP4 in pieces of 8 MB, each a Range request appended to the part file. Whatever is on
+ * disk is always a clean prefix of the file, so a pause (or a kill) loses at most the piece in
+ * flight and a resume asks for exactly the next byte. A piece is only appended on a 206 whose
+ * Content-Range starts where the file ends and names the same total; anything else (the server
+ * ignoring Range, a different file) discards the part and starts over rather than mixing.
  */
-function extractQueued(embedUrl: string, job: Job): Promise<SniffedStream[]> {
-  const run = extractionChain.then(async () => {
-    if (job.cancelled) throw new Error('cancelled');
-    useDownloadStore.getState().updateDownload(job.key, { stage: 'finding' });
-    const extractStream = useStreamExtractorStore.getState().extractStream;
-    try {
-      return await extractStream(embedUrl);
-    } catch (err: any) {
-      // Slow, ad-heavy provider pages sometimes need a second load.
-      if (!job.cancelled && /timed out/i.test(err?.message || '')) {
-        console.warn('[DownloadService] Extraction timed out, retrying once...');
-        return await extractStream(embedUrl);
-      }
-      throw err;
+async function downloadMp4Ranged(p: {
+  job: Job;
+  url: string;
+  headers: Record<string, string>;
+  partPath: string;
+  chunkPath: string;
+  range: RangeInfo;
+  kept?: { total: number; etag?: string; lastModified?: string };
+  resume: boolean;
+  onProgress: (written: number, total: number) => void;
+  onRestarted: () => void;
+  onFile: (info: RangeInfo) => void;
+}): Promise<number> {
+  const { job, url, headers, partPath, chunkPath, range, kept, onProgress } = p;
+  const total = range.total;
+  let have = p.resume ? sizeOnDisk(partPath) : 0;
+  if (!p.resume) await removeQuietly(partPath);
+  let ifRange: string | undefined;
+  if (have > 0) {
+    const sameFile = !!kept && kept.total === total
+      && (!kept.etag || !range.etag || kept.etag === range.etag)
+      && (!kept.lastModified || !range.lastModified || kept.lastModified === range.lastModified);
+    if (!sameFile || have > total) {
+      await removeQuietly(partPath);
+      have = 0;
+      p.onRestarted();
+    } else {
+      // A strong ETag, else Last-Modified: the server then answers 200 (not 206) if the file changed.
+      ifRange = kept.etag && !kept.etag.startsWith('W/') ? kept.etag : kept.lastModified;
     }
-  });
-  extractionChain = run.catch(() => {});
-  return run;
+  }
+  p.onFile(range);
+  log(`MP4 ranged: ${have} of ${total} bytes already on disk`);
+
+  while (have < total) {
+    if (job.cancelled) throw new Error('cancelled');
+    const end = Math.min(have + MP4_CHUNK, total) - 1;
+    await removeQuietly(chunkPath);
+    const reqHeaders: Record<string, string> = { ...headers, Range: `bytes=${have}-${end}` };
+    if (ifRange && have > 0) reqHeaders['If-Range'] = ifRange;
+    ifRange = undefined;                                         // only the first piece after a resume
+    const base = have;
+    const task = FileSystem.createDownloadResumable(url, chunkPath, { headers: reqHeaders }, (d) => {
+      onProgress(base + d.totalBytesWritten, total);
+    });
+    job.inflight.add(task);
+    let res: FileSystem.FileSystemDownloadResult | undefined;
+    try {
+      res = await task.downloadAsync();
+    } catch (e: any) {
+      if (job.cancelled) throw new Error('cancelled');
+      throw e;
+    } finally {
+      job.inflight.delete(task);
+    }
+    if (job.cancelled) { await removeQuietly(chunkPath); throw new Error('cancelled'); }
+    if (!res) throw new Error('Transfer ended without a response');
+
+    if (res.status === 416 && have >= total) break;
+    if (res.status === 200 || res.status === 416) {
+      // The server ignored the range, or the file is not the one kept: never append. Start over.
+      await removeQuietly(chunkPath);
+      if (base === 0) throw new Error('This server stopped honouring range requests');
+      await removeQuietly(partPath);
+      have = 0;
+      p.onRestarted();
+      continue;
+    }
+    if (res.status !== 206) {
+      await removeQuietly(chunkPath);
+      throw new Error(`Download failed (${res.status}). The stream link may have expired; try again.`);
+    }
+    const cr = /bytes\s+(\d+)-(\d+)\/(\d+|\*)/i.exec(headerOf(res.headers, 'content-range') || '');
+    if (!cr || Number(cr[1]) !== base || (cr[3] !== '*' && Number(cr[3]) !== total)) {
+      await removeQuietly(chunkPath);
+      if (base === 0) throw new Error('The server answered the wrong range');
+      await removeQuietly(partPath);
+      have = 0;
+      p.onRestarted();
+      continue;
+    }
+
+    const bytes = await new File(chunkPath).bytes();
+    const f = new File(partPath);
+    if (!f.exists) f.create({ intermediates: true });
+    const h = f.open();
+    try { h.offset = base; h.writeBytes(bytes); } finally { try { h.close(); } catch { /* closed */ } }
+    await removeQuietly(chunkPath);
+    have = base + bytes.length;
+    if (sizeOnDisk(partPath) !== have) throw new Error('The saved part does not have the expected size');
+    onProgress(have, total);
+  }
+  return sizeOnDisk(partPath);
+}
+
+// ─── Page sniffing ────────────────────────────────────────────────────────────
+
+/** How long one load of a provider page gets to show its stream. Cold pages are slow. */
+const SNIFF_DOWNLOAD_MS = 30_000;
+
+/** Masters first: a captured variant playlist has no audio or quality choice, and alone it can be silent. */
+function sniffRank(u: string): number {
+  if (/\/(audio|subtitles?|subs)_[^/]*\.m3u8|\/(audio|subs|subtitles?)\/[^/]+\/index\.m3u8/i.test(u)) return 3;
+  if (/master|\/playlist\//i.test(u)) return 0;
+  return /index-s\d+p|video_\d+p|\/v\d+\/|audio_\d/i.test(u) ? 2 : 1;
+}
+
+/**
+ * Candidate streams on a provider's embed page. The page is loaded in a hidden WebView job, the
+ * way the picker did for the first episode; one more load if the first showed nothing, since a
+ * cold page often needs it. Stops at once when the download is cancelled.
+ */
+async function sniffPage(embedUrl: string, job: Job): Promise<SniffedStream[]> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (job.cancelled) throw new Error('cancelled');
+    const run = sniffEmbedJob(embedUrl, SNIFF_DOWNLOAD_MS, true);
+    job.stops.add(run.cancel);
+    let urls: string[];
+    try { urls = await run.promise; } finally { job.stops.delete(run.cancel); }
+    if (job.cancelled) throw new Error('cancelled');
+    const ranked = urls.filter((u) => !isDecoyUrl(u) && sniffRank(u) < 3).sort((a, b) => sniffRank(a) - sniffRank(b));
+    const usable = ranked.some((u) => sniffRank(u) === 0) ? ranked.filter((u) => sniffRank(u) < 2) : ranked;
+    if (usable.length > 0) return usable.map((url) => ({ url, kind: kindOf(url) }));
+  }
+  throw new Error('no stream on the page');
 }
 
 // ─── Direct extraction (the player's plain-HTTP extractors) ───────────────────
@@ -421,7 +754,7 @@ const DIRECT_EXTRACTORS: Record<string, DirectExtractor> = {
   vidora: (p) => extractVidoraStream(p),
   vidrock: (p) => extractVidRockStream(p),
   vidlink: (p) => extractVidLinkStream(p),
-  filmu: (p) => extractFilmuStream(p),
+  vidzee: (p) => extractVidzeeForPlayer(p),
 };
 /**
  * Viduki (multi-language) needs WebAssembly. Hermes builds without it run the same extractor in a
@@ -450,7 +783,7 @@ DIRECT_EXTRACTORS.viduki = async (p) => {
   };
 };
 /** Fallback order when the chosen server has no direct extractor or it found nothing. */
-const DIRECT_PROVIDER_ORDER = ['vidora', 'vidrock', 'vidlink', 'filmu', ...(HAS_WASM ? ['viduki'] : [])];
+const DIRECT_PROVIDER_ORDER = ['vidora', 'vidrock', 'vidlink', 'vidzee', ...(HAS_WASM ? ['viduki'] : [])];
 const DIRECT_TIMEOUT_MS = 25_000;
 
 const kindOf = (url: string): 'hls' | 'mp4' =>
@@ -515,7 +848,7 @@ export function preferredLanguageFor(tmdbId: number | string, mediaType: 'movie'
   }
 }
 
-export async function startDownload(params: {
+export interface StartParams {
   tmdbId: number | string;
   mediaType: 'movie' | 'tv';
   title: string;
@@ -533,7 +866,14 @@ export async function startDownload(params: {
   maxHeight?: number;
   /** Subtitle tracks to save with the video (labels such as "English"), where the server has them. */
   subtitleLangs?: string[];
-}): Promise<void> {
+}
+
+/**
+ * Run one download. `resume` continues what an earlier run of the same row kept (segments already
+ * on disk, bytes already written) instead of starting over; it is only set by the queue for a row
+ * the user resumed.
+ */
+export async function startDownload(params: StartParams, opts: { resume?: boolean } = {}): Promise<void> {
   const { mediaType, title, posterPath, season, episode } = params;
   // `titleId` is the identity (it may be an IMDb "tt…" id, for a title TMDB does not carry) and is
   // what the download key, the file name and the saved row use. `tmdbId` is what servers are
@@ -552,6 +892,9 @@ export async function startDownload(params: {
   if (jobs.has(key)) return;
   const existing = store.downloads.find((d) => d.key === key);
   if (existing?.status === 'completed' && existing.localUri) return;
+  // Paused rows are only continued by Resume (the queue passes `resume`).
+  if (existing?.status === 'paused' && !opts.resume) return;
+  const resume = !!opts.resume && !!existing?.request;
 
   const providers = useProviderStore.getState().providers;
   const selectedId = params.providerId || params.source?.providerId || useProviderStore.getState().selectedProviderId;
@@ -562,32 +905,59 @@ export async function startDownload(params: {
   const language = params.language || preferredLanguageFor(titleId, mediaType);
 
   // Files an earlier row for this key still points at (a failed or interrupted run, or an older
-  // copy): retired only once the new copy is safely in place.
-  const previousFiles = [existing?.folderUri, existing?.localUri, existing?.subtitleUri, ...(existing?.subtitles ?? []).map((t) => t.uri)].filter(isInsideDownloads);
+  // copy): retired only once the new copy is safely in place. Saved with the row, so a resume
+  // after a restart still knows them.
+  const previousFiles = existing?.request?.staleFiles
+    ?? [existing?.folderUri, existing?.localUri, existing?.subtitleUri, ...(existing?.subtitles ?? []).map((t) => t.uri)].filter(isInsideDownloads);
 
-  const job: Job = { key, cancelled: false, inflight: new Set() };
+  const job = newJob(key);
   jobs.set(key, job);
 
-  store.addDownload({
-    key,
-    tmdbId: titleId,
-    title,
-    poster_path: posterPath,
-    media_type: mediaType,
-    season,
-    episode,
-    downloadUrl: embedUrl,
-    status: 'downloading',
-    stage: 'waiting',
-    progress: 0,
+  const request: DownloadRequest = {
+    providerId: params.providerId ?? existing?.request?.providerId,
+    imdbId,
     language,
-  });
+    maxHeight: params.maxHeight,
+    subtitleLangs: params.subtitleLangs,
+    source: params.source ? {
+      providerId: params.source.providerId,
+      providerName: params.source.providerName,
+      candidates: params.source.candidates.map(savedStream),
+      languages: params.source.languages,
+      subtitles: params.source.subtitles?.map((t) => ({ url: t.url, label: t.label, lang: t.lang })),
+    } : existing?.request?.source,
+    chosen: existing?.request?.chosen,
+    staleFiles: previousFiles,
+    order: existing?.request?.order ?? nextOrder(),
+    mp4: existing?.request?.mp4,
+    videoReady: existing?.request?.videoReady,
+  };
 
-  // Names carry the TMDB id so two titles that share a name (remakes) never share files.
-  const fileBase = `${mediaType === 'tv' ? `${sanitize(title)}_S${season}E${episode}` : sanitize(title)}_${titleId}`;
-  const safeKey = key.replace(/[^a-zA-Z0-9_-]/g, '_');
-  const workDir = `${DOWNLOADS_DIR}.tmp_${safeKey}/`;
-  const partPath = `${DOWNLOADS_DIR}${fileBase}.part.mp4`;
+  if (resume) {
+    // Keep the row's progress and sizes: the bar must not fall back while the stream is found again.
+    store.updateDownload(key, { status: 'downloading', stage: 'waiting', speed: 0, error: undefined, request: { ...request, resuming: false } });
+  } else {
+    store.addDownload({
+      key,
+      tmdbId: titleId,
+      title,
+      poster_path: posterPath,
+      media_type: mediaType,
+      season,
+      episode,
+      downloadUrl: embedUrl,
+      status: 'downloading',
+      stage: 'waiting',
+      progress: 0,
+      language,
+      request,
+    });
+  }
+
+  const fileBase = fileBaseOf(mediaType, title, titleId, season, episode);
+  const workDir = workDirOf(key);
+  const partPath = partPathOf({ key, media_type: mediaType, title, tmdbId: titleId, season, episode });
+  const chunkPath = `${partPath}.chunk`;
 
   // Throttled progress → store.
   let lastPush = 0;
@@ -603,6 +973,24 @@ export async function startDownload(params: {
     const io = createIo(job);
     await ensureDownloadsDir();
     const errors: string[] = [];
+    // A fresh run starts from nothing; only a resume keeps what an earlier run left.
+    if (!resume) {
+      await removeQuietly(workDir);
+      await removeQuietly(partPath);
+      await removeQuietly(chunkPath);
+    }
+    const noteRow = (note: string) => push({ note }, true);
+
+    // The video is already in place and only the subtitle step was cut short: finish just that.
+    if (resume && existing?.request?.videoReady && existing.localUri && existing.request.chosen && (await exists(existing.localUri))) {
+      const candidate = candidateOf(existing.request.chosen);
+      const base = existing.folderUri ? `${existing.folderUri}subtitle` : existing.localUri.replace(/\.mp4$/i, '');
+      push({ stage: 'finalizing' }, true);
+      const subtitles = await saveSubtitles(candidate, params.subtitleLangs, base, { tmdbId, mediaType, season, episode, imdbId });
+      await retire(previousFiles, [existing.folderUri ?? existing.localUri, existing.localUri, ...subtitles.map((t) => t.uri)]);
+      finish(key, { subtitles, subtitleUri: undefined });
+      return;
+    }
 
     /** Try each candidate in turn; true once one produced a complete download. */
     const tryCandidates = async (candidates: Candidate[]): Promise<boolean> => {
@@ -611,8 +999,10 @@ export async function startDownload(params: {
         for (const mode of headerModesFor(candidate.url, candidate.embedUrl, candidate.headers)) {
           const headersFor = makeHeadersFor(candidate.embedUrl, candidate.headers, mode);
           try {
+            patchRequest(key, { chosen: savedStream(candidate) });
             if (candidate.kind === 'mp4') {
-              const probe = await probeMp4(candidate.url, headersFor(candidate.url));
+              const mp4Headers = headersFor(candidate.url);
+              const probe = await probeMp4(candidate.url, mp4Headers);
               if (probe.status === 401 || probe.status === 403) throw new Error(`MP4 refused (${probe.status})`);
               if (probe.size !== null && probe.size < MIN_MP4_BYTES) {
                 const mb = (probe.size / 1024 / 1024).toFixed(1);
@@ -621,27 +1011,46 @@ export async function startDownload(params: {
               }
               log(`MP4 (${mode}) ${candidate.url.substring(0, 90)}`);
               const smooth = createSpeedSmoother();
-              const size = await downloadMp4({
-                job,
-                url: candidate.url,
-                headers: headersFor(candidate.url),
-                partPath,
-                onProgress: (written, total) => push({
-                  progress: total > 0 ? Math.min(written / total, 0.99) : 0,
-                  downloadedBytes: written,
-                  totalBytes: total > 0 ? total : undefined,
-                  speed: smooth(written),
-                }),
+              const onMp4Progress = (written: number, total: number) => push({
+                progress: total > 0 ? Math.min(written / total, 0.99) : 0,
+                downloadedBytes: written,
+                totalBytes: total > 0 ? total : undefined,
+                speed: smooth(written),
               });
+              // In ranged pieces when the server answers Range (so a pause keeps what was fetched),
+              // otherwise as one transfer that cannot be continued.
+              const range = await probeRange(candidate.url, mp4Headers);
+              let size: number;
+              if (range) {
+                size = await downloadMp4Ranged({
+                  job, url: candidate.url, headers: mp4Headers, partPath, chunkPath, range,
+                  kept: resume ? existing?.request?.mp4 : undefined,
+                  resume,
+                  onProgress: onMp4Progress,
+                  onRestarted: () => noteRow('The file changed since it was paused, so it started over'),
+                  onFile: (info) => patchRequest(key, { mp4: info }),
+                });
+              } else {
+                job.unresumable = true;
+                size = await downloadMp4({ job, url: candidate.url, headers: mp4Headers, partPath, onProgress: onMp4Progress });
+              }
               if (size < MIN_FILE_BYTES) {
                 await removeQuietly(partPath);
                 errors.push(`MP4 produced only ${(size / 1024 / 1024).toFixed(2)} MB`);
                 break;
               }
+              // Same size as the server said, or the file is cut short.
+              const expected = range?.total ?? probe.size;
+              if (expected && size !== expected) {
+                await removeQuietly(partPath);
+                throw new Error(`Download incomplete (${size} of ${expected} bytes)`);
+              }
               push({ stage: 'finalizing', progress: 0.99, speed: 0 }, true);
               const finalPath = `${DOWNLOADS_DIR}${fileBase}.mp4`;
               await removeQuietly(finalPath);
               await FileSystem.moveAsync({ from: partPath, to: finalPath });
+              useDownloadStore.getState().updateDownload(key, { localUri: finalPath, folderUri: undefined, sizeBytes: size });
+              patchRequest(key, { videoReady: true });
               const subtitles = await saveSubtitles(candidate, params.subtitleLangs, `${DOWNLOADS_DIR}${fileBase}`, { tmdbId, mediaType, season, episode, imdbId });
               await retire(previousFiles, [finalPath, ...subtitles.map((t) => t.uri)]);
               finish(key, { localUri: finalPath, folderUri: undefined, sizeBytes: size, subtitles, subtitleUri: undefined });
@@ -662,6 +1071,9 @@ export async function startDownload(params: {
               language,
               minSegments: MIN_SEGMENT_COUNT,
               maxHeight: params.maxHeight,
+              resume,
+              manifestTag: `${candidate.source}|${language ?? ''}`,
+              onRestarted: () => noteRow('The stream changed since it was paused, so it started over'),
               isCancelled: () => job.cancelled,
               log,
               onProgress: (p) => {
@@ -685,8 +1097,11 @@ export async function startDownload(params: {
             push({ stage: 'finalizing', progress: 0.99, speed: 0, waitingForNetwork: false }, true);
             // Swap the finished folder in. The old copy (if any) goes only now.
             await removeQuietly(finalDir);
+            await removeQuietly(`${workDir}manifest.json`);
             await FileSystem.moveAsync({ from: workDir, to: finalDir });
             const localUri = `${finalDir}${result.playlistName}`;
+            useDownloadStore.getState().updateDownload(key, { localUri, folderUri: finalDir, sizeBytes: result.totalBytes });
+            patchRequest(key, { videoReady: true });
             const subtitles = await saveSubtitles(candidate, params.subtitleLangs, `${finalDir}subtitle`, { tmdbId, mediaType, season, episode, imdbId });
             await retire(previousFiles, [finalDir, localUri]);
             finish(key, {
@@ -704,10 +1119,14 @@ export async function startDownload(params: {
           } catch (err: any) {
             const msg = String(err?.message ?? err);
             if (job.cancelled || msg === 'cancelled') throw new Error('cancelled');
-            await removeQuietly(workDir);
-            await removeQuietly(partPath);
+            // A resume keeps what it has: the link may simply have expired.
+            if (!resume) {
+              await removeQuietly(workDir);
+              await removeQuietly(partPath);
+              await removeQuietly(chunkPath);
+            }
             errors.push(`${candidate.kind}: ${msg}`);
-            console.warn(`[DownloadService] ${candidate.kind} (${mode}) failed: ${msg}`);
+            console.warn(`[DownloadService] ${candidate.kind} (${mode}) failed: ${msg} (${candidate.url.slice(0, 100)})`);
             // Only a refusal is worth repeating with the other header set.
             if (!isRefusal(msg)) break;
           }
@@ -725,9 +1144,32 @@ export async function startDownload(params: {
     const pageSniffer = {
       label: `${provider.id} (page sniffer)`,
       rank: true,
-      get: async () => (await extractQueued(embedUrl, job)).map((s) => ({ ...s, embedUrl, source: 'sniffer' })),
+      get: async () => (await sniffPage(embedUrl, job)).map((s) => ({ ...s, embedUrl, source: 'sniffer' })),
     };
-    const sources: { label: string; get: () => Promise<Candidate[]>; rank: boolean }[] = [
+    // A resume uses the stream it was on, and if that no longer answers, searches again on the SAME
+    // server only: never another server, never another language, so what is kept still fits.
+    const saved = request.chosen;
+    const sameServer = saved && saved.source !== 'sniffer' ? saved.source : provider.id;
+    const pageUrl = saved?.source === 'sniffer' ? saved.embedUrl : embedUrl;
+    const sameLanguage = (list: Candidate[]) => {
+      const want = canonAudioLang(saved?.language);
+      return want ? list.filter((c) => !c.language || canonAudioLang(c.language) === want) : list;
+    };
+    const resumeSniffer = {
+      label: `${sameServer} (page sniffer)`,
+      rank: true,
+      get: async () => (await sniffPage(pageUrl, job)).map((x) => ({ ...x, embedUrl: pageUrl, source: 'sniffer' })),
+    };
+    const resumeSources: { label: string; get: () => Promise<Candidate[]>; rank: boolean }[] = [
+      ...(saved ? [{ label: 'saved stream', rank: false, get: async () => [candidateOf(saved)] }] : []),
+      ...(DIRECT_EXTRACTORS[sameServer] ? [{
+        label: sameServer,
+        rank: false,
+        get: async () => sameLanguage(orderByLanguage(await directCandidates(sameServer, { tmdbId, mediaType, season, episode, imdbId }, language), language)),
+      }] : []),
+      ...(saved?.source === 'sniffer' || !DIRECT_EXTRACTORS[sameServer] ? [resumeSniffer] : []),
+    ];
+    const sources: { label: string; get: () => Promise<Candidate[]>; rank: boolean }[] = resume ? resumeSources : [
       // Streams the picker already found. They can expire while the sheet sat open, so the
       // usual extraction chain still follows.
       ...(chosen && chosen.candidates.length > 0 ? [{
@@ -794,7 +1236,37 @@ export async function startDownload(params: {
     throw new Error(`Couldn't download this title (${detail || 'no stream found'}). Try again later or pick another server.`);
   } catch (err: any) {
     if (job.cancelled || err?.message === 'cancelled') {
+      if (job.pausing) {
+        // The row was already marked Paused when the user asked. A transfer that cannot be continued
+        // (no Range support) keeps nothing, and the row says so.
+        if (job.unresumable) {
+          job.keep = false;
+          useDownloadStore.getState().updateDownload(key, {
+            progress: 0, downloadedBytes: undefined, totalBytes: undefined,
+            note: 'This server cannot continue a partial download, so Resume starts it over',
+          });
+        }
+        // A direct MP4 keeps whole pieces only: show what is really on disk, so the bar does not
+        // promise bytes the resume will fetch again.
+        const total = useDownloadStore.getState().downloads.find((d) => d.key === key)?.request?.mp4?.total;
+        const kept = sizeOnDisk(partPath);
+        if (total && !job.unresumable) {
+          useDownloadStore.getState().updateDownload(key, { downloadedBytes: kept, totalBytes: total, progress: Math.min(kept / total, 0.99) });
+        }
+        return;
+      }
       useDownloadStore.getState().updateDownload(key, { status: 'cancelled' });
+      return;
+    }
+    // A resume that could not go on (the link expired and the server has nothing now): the part is
+    // kept and the row stays Paused with the reason, for the user to try again.
+    if (resume && !job.cancelled) {
+      console.warn('[DownloadService] Resume could not continue:', err?.message ?? err);
+      job.keep = true;
+      useDownloadStore.getState().updateDownload(key, {
+        status: 'paused', stage: undefined, speed: 0, waitingForNetwork: false,
+        note: `Could not continue yet (${String(err?.message ?? err).replace(/^Couldn't download this title \(/, '').replace(/\)\. Try again.*$/, '').slice(0, 140)}). What was saved is kept. Tap Resume to try again.`,
+      });
       return;
     }
     console.warn('[DownloadService] Download failed:', err?.message ?? err);
@@ -809,8 +1281,14 @@ export async function startDownload(params: {
     throw err;
   } finally {
     jobs.delete(key);
-    await removeQuietly(workDir);
-    await removeQuietly(partPath);
+    // Kept for a pause (or a resume that could not go on); otherwise nothing of this run stays.
+    if (!job.keep) {
+      await removeQuietly(workDir);
+      await removeQuietly(partPath);
+      await removeQuietly(chunkPath);
+    }
+    // The next queued download, or one resumed while this one was still stopping.
+    setTimeout(pumpQueue, 0);
   }
 }
 
@@ -823,6 +1301,8 @@ function finish(key: string, patch: Partial<DownloadItem>) {
     speed: 0,
     waitingForNetwork: false,
     error: undefined,
+    note: undefined,
+    request: undefined,
     downloadedBytes: undefined,
     totalBytes: undefined,
   });
@@ -923,8 +1403,8 @@ export async function offlineSource(item: DownloadItem): Promise<{ uri: string; 
 }
 
 /** Remove a download's files (cancelling it first if it is still running). Never touches anything outside Downloads/. */
-export async function deleteDownloadFiles(item: Pick<DownloadItem, 'key' | 'localUri' | 'folderUri' | 'subtitleUri' | 'subtitles'>): Promise<void> {
-  if (jobs.has(item.key)) await cancelDownload(item.key);
+export async function deleteDownloadFiles(item: Pick<DownloadItem, 'key' | 'localUri' | 'folderUri' | 'subtitleUri' | 'subtitles' | 'status'>): Promise<void> {
+  if (jobs.has(item.key) || item.status === 'downloading' || item.status === 'paused') await cancelDownload(item.key);
   for (const uri of [item.folderUri, item.localUri, item.subtitleUri, ...(item.subtitles ?? []).map((t) => t.uri)]) {
     if (!uri) continue;
     await removeQuietly(uri);
@@ -940,10 +1420,24 @@ export async function deleteDownloadFiles(item: Pick<DownloadItem, 'key' | 'loca
 export async function sweepInterruptedLeftovers(): Promise<void> {
   if (jobs.size > 0) return;
   try {
+    // The saved rows must be loaded first: a paused download's part must survive this sweep.
+    const persist = (useDownloadStore as any).persist;
+    if (persist && !persist.hasHydrated()) {
+      await new Promise<void>((resolve) => { const off = persist.onFinishHydration(() => { off?.(); resolve(); }); });
+    }
+    const keep = new Set<string>();
+    for (const d of useDownloadStore.getState().downloads) {
+      if (d.status !== 'paused' && d.status !== 'downloading') continue;
+      keep.add(`.tmp_${safeKeyOf(d.key)}`);
+      const part = partPathOf(d).slice(DOWNLOADS_DIR.length);
+      keep.add(part);
+      keep.add(`${part}.chunk`);
+    }
     if (!(await exists(DOWNLOADS_DIR))) return;
     for (const name of await FileSystem.readDirectoryAsync(DOWNLOADS_DIR)) {
-      if (name.startsWith('.tmp_') || /\.part\.mp4$/i.test(name)) {
+      if (name.startsWith('.tmp_') || /\.part\.mp4(\.chunk)?$/i.test(name)) {
         if (jobs.size > 0) return;                          // a download started meanwhile
+        if (keep.has(name)) continue;                       // belongs to a paused download
         const uri = `${DOWNLOADS_DIR}${name}`;
         // Only what an earlier run of the app left. Anything written since this JS runtime started
         // belongs to a download still going: in development a hot reload re-runs this sweep with a
@@ -1100,6 +1594,9 @@ export function checkDownloadSources(
   onUpdate: (states: Record<string, SourceCheckState>, found: DownloadSourceOption[]) => void,
 ): { done: Promise<DownloadSourceOption[]>; cancel: () => void } {
   let cancelled = false;
+  // Page sniffs still waiting or loading when the picker closes: stopped, so they do not hold the
+  // page pool against the download that starts next.
+  const stops = new Set<() => void>();
   const servers = downloadServers();
   const providers = useProviderStore.getState().providers;
   const language = preferredLanguageFor(media.tmdbId, media.mediaType);
@@ -1116,7 +1613,12 @@ export function checkDownloadSources(
       const provider = providers.find((p) => p.id === server.id);
       if (!provider) return null;
       const embedUrl = buildEmbedUrl(media.mediaType === 'tv' ? provider.tvUrl : provider.movieUrl, media);
-      const urls = (await sniffEmbed(embedUrl, SNIFF_CHECK_MS)).filter((u) => !isDecoyUrl(u));
+      const run = sniffEmbedJob(embedUrl, SNIFF_CHECK_MS);
+      stops.add(run.cancel);
+      let sniffed: string[];
+      try { sniffed = await run.promise; } finally { stops.delete(run.cancel); }
+      const ranked = sniffed.filter((u) => !isDecoyUrl(u) && sniffRank(u) < 3).sort((a, b) => sniffRank(a) - sniffRank(b));
+      const urls = ranked.some((u) => sniffRank(u) === 0) ? ranked.filter((u) => sniffRank(u) < 2) : ranked;
       if (urls.length === 0) return null;
       return {
         providerId: server.id,
@@ -1170,7 +1672,7 @@ export function checkDownloadSources(
   };
 
   const done = Promise.all(servers.map(checkOne)).then(() => rankSourceOptions(found));
-  return { done, cancel: () => { cancelled = true; } };
+  return { done, cancel: () => { cancelled = true; stops.forEach((stop) => stop()); } };
 }
 
 /**
@@ -1187,13 +1689,14 @@ export async function inspectDownloadCandidate(candidate: Candidate): Promise<Hl
     }
     throw new Error('stream refused');
   }
-  const io = createIo({ key: 'inspect', cancelled: false, inflight: new Set() });
+  const io = createIo(newJob('inspect'));
   let lastErr: any = null;
   for (const mode of headerModesFor(candidate.url, candidate.embedUrl, candidate.headers)) {
     try {
       return await inspectHlsStream(candidate.url, io, makeHeadersFor(candidate.embedUrl, candidate.headers, mode));
-    } catch (e) {
+    } catch (e: any) {
       lastErr = e;
+      log(`inspect ${candidate.url.slice(0, 160)} (${mode}): ${e?.message ?? e}`);
     }
   }
   throw lastErr ?? new Error('stream unreadable');
@@ -1237,11 +1740,16 @@ export async function downloadEpisodes(
   const todo = episodes.filter(({ season, episode }) => {
     const key = buildDownloadKey({ tmdbId: base.tmdbId, mediaType: 'tv', season, episode });
     const row = store.downloads.find((d) => d.key === key);
-    return !jobs.has(key) && !(row?.status === 'completed' && row.localUri);
+    // Finished, running, queued or paused episodes are left as they are: nothing is saved twice.
+    return !jobs.has(key) && !(row?.status === 'completed' && row.localUri) && row?.status !== 'downloading' && row?.status !== 'paused';
   });
-  for (const { season, episode } of todo) {
+  const firstOrder = nextOrder();
+  // Added last-first: a new row goes to the top of the list, so the episodes then read in order.
+  for (let i = todo.length - 1; i >= 0; i--) {
+    const { season, episode } = todo[i];
     const key = buildDownloadKey({ tmdbId: base.tmdbId, mediaType: 'tv', season, episode });
     const prev = store.downloads.find((d) => d.key === key);
+    const checked = choice.checked && choice.checked.season === season && choice.checked.episode === episode ? choice.checked.source : undefined;
     store.addDownload({
       // Keep an earlier copy's file references so the new run can retire them.
       ...(prev ?? {}),
@@ -1257,31 +1765,27 @@ export async function downloadEpisodes(
       stage: 'waiting',
       progress: 0,
       error: undefined,
+      note: undefined,
       language: choice.language,
-    });
-  }
-  for (let i = 0; i < todo.length; i++) {
-    const { season, episode } = todo[i];
-    const key = buildDownloadKey({ tmdbId: base.tmdbId, mediaType: 'tv', season, episode });
-    // Removed (cancelled) while an earlier episode ran.
-    if (!useDownloadStore.getState().downloads.some((d) => d.key === key)) continue;
-    try {
-      await startDownload({
-        tmdbId: base.tmdbId,
-        mediaType: 'tv',
-        title: base.title,
-        posterPath: base.posterPath,
-        season,
-        episode,
+      // What the queue needs to run this episode, saved with the row: after a pause, a restart or
+      // time in the background the queue is rebuilt from these rows, not from this function.
+      request: {
+        providerId: choice.providerId,
         imdbId: base.imdbId,
         language: choice.language,
-        providerId: choice.providerId,
-        source: choice.checked && choice.checked.season === season && choice.checked.episode === episode
-          ? choice.checked.source
-          : undefined,
         maxHeight: choice.maxHeight,
         subtitleLangs: choice.subtitleLangs,
-      });
-    } catch { /* already marked failed on its row; carry on with the next */ }
+        source: checked ? {
+          providerId: checked.providerId,
+          providerName: checked.providerName,
+          candidates: checked.candidates.map(savedStream),
+          languages: checked.languages,
+          subtitles: checked.subtitles.map((t) => ({ url: t.url, label: t.label, lang: t.lang })),
+        } : undefined,
+        staleFiles: [prev?.folderUri, prev?.localUri, prev?.subtitleUri, ...(prev?.subtitles ?? []).map((t) => t.uri)].filter(isInsideDownloads),
+        order: firstOrder + i,
+      },
+    });
   }
+  pumpQueue();
 }

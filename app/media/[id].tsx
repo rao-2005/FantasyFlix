@@ -1,4 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
+import { cancelDownload, pauseDownload, resumeDownload } from '../../store/downloadService';
 import * as Haptics from 'expo-haptics';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -364,7 +365,19 @@ export default function MediaDetailsScreen() {
     const key = buildDownloadKey({ tmdbId: movie.id, mediaType, season, episode });
     // If already downloading or completed, don't start again
     if (dlStatus === 'downloading') {
-      Alert.alert('Downloading', 'This is already being downloaded. Check progress on the icon.');
+      Alert.alert('Downloading', 'This is already being downloaded. Check progress on the icon.', [
+        { text: 'Close', style: 'cancel' },
+        { text: 'Pause', onPress: () => pauseDownload(key) },
+        { text: 'Stop', style: 'destructive', onPress: () => { cancelDownload(key); } },
+      ]);
+      return;
+    }
+    if (dlStatus === 'paused') {
+      Alert.alert('Download paused', 'It continues from where it stopped.', [
+        { text: 'Not now', style: 'cancel' },
+        { text: 'Resume', onPress: () => resumeDownload(key) },
+        { text: 'Stop', style: 'destructive', onPress: () => { cancelDownload(key); } },
+      ]);
       return;
     }
     if (dlStatus === 'completed' && currentDownload?.localUri) {
@@ -554,7 +567,7 @@ export default function MediaDetailsScreen() {
               style={StyleSheet.absoluteFill}
             />
             {/* Progress ring when downloading */}
-            {dlStatus === 'downloading' && (
+            {(dlStatus === 'downloading' || dlStatus === 'paused') && (
               <Svg width={40} height={40} style={{ position: 'absolute' }}>
                 <Circle
                   cx={20} cy={20} r={16}
@@ -575,7 +588,9 @@ export default function MediaDetailsScreen() {
                 />
               </Svg>
             )}
-            {dlStatus === 'downloading' ? (
+            {dlStatus === 'paused' ? (
+              <Ionicons name="pause" size={20} color="#FFF" accessibilityLabel={`Download paused at ${Math.floor(dlProgress * 100)} percent`} />
+            ) : dlStatus === 'downloading' ? (
               // Live percentage inside the ring; a queued or still-searching download has no
               // percentage yet, so it shows a small spinner instead of "0%".
               currentDownload?.stage === 'downloading' || currentDownload?.stage === 'finalizing' || dlProgress > 0 ? (

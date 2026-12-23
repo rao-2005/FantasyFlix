@@ -1,6 +1,7 @@
 import * as FileSystem from 'expo-file-system/legacy';
 import axios from 'axios';
 import { canonAudioLang } from '../utils/hlsDownload';
+import { probeStream } from './streamProbe';
 
 export interface SubtitleCue {
   start: number;
@@ -29,7 +30,6 @@ export interface ExtractedStreamData {
 }
 
 import { extractVidukiStreamDirect, getVidukiWasmExtractorHtml, getVidukiWasmExtractorScript, VIDUKI_BRIDGE_PAGE } from './vidukiExtraction';
-import { extractFilmuStreamDirect } from './filmuExtraction';
 export { getVidukiWasmExtractorHtml, getVidukiWasmExtractorScript, VIDUKI_BRIDGE_PAGE };
 
 const CHROME_MOBILE_UA =
@@ -277,7 +277,7 @@ export function resolveSubtitleLanguage(code?: string): string {
 }
 
 /**
- * Fetches multilingual subtitles from OpenSubtitles + provider default subtitles + TouStream subtitle API
+ * Fetches multilingual subtitles from OpenSubtitles + provider default subtitles
  */
 export async function fetchSubtitlesForTitle(params: {
   tmdbId?: number | string;
@@ -307,42 +307,6 @@ export async function fetchSubtitlesForTitle(params: {
           lang: s.code || s.lang || 'en',
           url,
         });
-      }
-    }
-  }
-
-  // 1b. If TouStream, fetch rich multilingual subtitles directly from TouStream API
-  if (params.providerId === 'toustream' || params.embedUrl?.includes('toustream.xyz')) {
-    if (params.tmdbId) {
-      try {
-        const subApi =
-          params.type === 'tv'
-            ? `https://streams.toustream.xyz/tou/subtitles?id=${params.tmdbId}&season=${params.season || 1}&episode=${params.episode || 1}`
-            : `https://streams.toustream.xyz/tou/subtitles?id=${params.tmdbId}`;
-
-        const subRes = await axios.get(subApi, {
-          headers: { 'User-Agent': CHROME_MOBILE_UA, Referer: 'https://toustream.xyz/' },
-          timeout: 4500,
-        });
-
-        if (Array.isArray(subRes.data)) {
-          for (const s of subRes.data) {
-            const url = s.file || s.url;
-            if (!url) continue;
-            const label = s.label || 'Subtitles';
-            const key = `${label}-${url}`;
-            if (!seen.has(key)) {
-              seen.add(key);
-              result.push({
-                label,
-                lang: label.toLowerCase().slice(0, 2),
-                url,
-              });
-            }
-          }
-        }
-      } catch (err: any) {
-        console.warn('[StreamExtraction] TouStream subtitles fetch error:', err.message);
       }
     }
   }
@@ -481,11 +445,6 @@ export async function fetchSubtitleContent(url: string): Promise<string> {
       'User-Agent': CHROME_MOBILE_UA,
       Accept: 'text/vtt, text/plain, */*',
     };
-
-    if (targetUrl.includes('toustream.xyz')) {
-      headers['Referer'] = 'https://toustream.xyz/';
-      headers['Origin'] = 'https://toustream.xyz';
-    }
 
     const res = await axios.get(targetUrl, {
       headers,
@@ -884,28 +843,10 @@ export async function extractVidRockStream(params: {
           return 0;
         });
 
-        // Fast concurrent probe to verify stream accessibility and ensure real HLS playlists
-        const workingUrls: string[] = [];
-        await Promise.all(
-          decryptedUrls.map(async (u) => {
-            try {
-              const checkRes = await axios.get(u, {
-                headers: {
-                  'User-Agent': CHROME_MOBILE_UA,
-                  Referer: 'https://vidrock.net/',
-                },
-                timeout: 3000,
-              });
-              if (
-                checkRes.status === 200 &&
-                typeof checkRes.data === 'string' &&
-                checkRes.data.includes('#EXTM3U')
-              ) {
-                workingUrls.push(u);
-              }
-            } catch {}
-          })
-        );
+        // Down to the first segment: a dead mirror still serves a valid playlist, of 70-byte images.
+        const alive = await Promise.all(decryptedUrls.map((u) =>
+          probeStream({ success: true, providerId: 'vidrock', streamUrls: [u] }, 4000)));
+        const workingUrls = decryptedUrls.filter((_, i) => alive[i].ok);
 
         // If strict probe filtered out all URLs, fallback to decryptedUrls so player still attempts them
         const finalUrls = workingUrls.length > 0 ? workingUrls : decryptedUrls;
@@ -1102,60 +1043,6 @@ export async function extractVidukiStream(params: {
   }
 }
 
-export async function extractFilmuStream(params: {
-  tmdbId: number | string;
-  type: 'movie' | 'tv';
-  season?: number;
-  episode?: number;
-  imdbId?: string;
-}): Promise<ExtractedStreamData> {
-  const { tmdbId, type, season = 1, episode = 1, imdbId } = params;
-
-  try {
-    const res = await extractFilmuStreamDirect({
-      tmdbId,
-      type,
-      season,
-      episode,
-      imdbId,
-    });
-
-    if (res.success && res.streamUrls && res.streamUrls.length > 0) {
-      const subs = await fetchSubtitlesForTitle({
-        tmdbId,
-        imdbId,
-        type,
-        season,
-        episode,
-        providerId: 'filmu',
-      });
-
-      return {
-        success: true,
-        providerId: 'filmu',
-        title: res.title,
-        streamUrls: res.streamUrls,
-        languages: res.languages,
-        selectedLanguage: res.selectedLanguage,
-        subtitles: subs,
-      };
-    }
-
-    return {
-      success: false,
-      providerId: 'filmu',
-      error: res.error || 'No streams returned by FilmU.',
-    };
-  } catch (err: any) {
-    console.warn('[FilmU] Extraction error:', err.message);
-    return {
-      success: false,
-      providerId: 'filmu',
-      error: err.message || 'Failed to connect to FilmU stream API.',
-    };
-  }
-}
-
 /**
  * Resolves the appropriate BaseUrl / Origin to provide to CustomPhonePlayer's WebView
  * so that XHR and HLS requests carry the required Origin/Referer headers without 403 blocks.
@@ -1174,16 +1061,30 @@ export function resolvePlayerBaseUrl(providerId?: string, streamUrl?: string, em
     streamUrl?.includes('vidrock.net') ||
     streamUrl?.includes('galacticvoyagers.xyz') ||
     streamUrl?.includes('vidjoy.org') ||
-    streamUrl?.includes('ngcorp.dad')
+    streamUrl?.includes('ngcorp.dad') ||
+    streamUrl?.includes('ngcloud.app')
   ) {
     return 'https://vidrock.net';
   }
+  // FilmU moved from embed.filmu.in to vidly.pro; every host of its stream wants that page.
   if (
     streamUrl?.includes('filmu') ||
-    streamUrl?.includes('embed.filmu') ||
+    streamUrl?.includes('vidly.pro') ||
+    streamUrl?.includes('rousav.tech') ||
     streamUrl?.includes('animecurx.tech')
   ) {
-    return 'https://embed.filmu.in';
+    return 'https://vidly.pro';
+  }
+  if (streamUrl?.includes('cineflix.click')) return 'https://cineflix.click';
+  // VidRift: playlists and segments (rotating hosts) answer 403/404 without its own page as Referer.
+  if (streamUrl?.includes('darkbright') || streamUrl?.includes('vidrift.net') || streamUrl?.includes('x7qv92.top')) {
+    return 'https://embed.vidrift.net';
+  }
+  // VidZee: per-language streams need this third-party page, its plain mirrors VidZee's own.
+  if (streamUrl?.includes('limtx454mso.com') || streamUrl?.includes('/stream2/')) return 'https://quske451vub.com';
+  // Atlantic is a Vidora front-end: its totallyacdn streams accept the Vidora or Atlantic page.
+  if (streamUrl?.includes('totallyacdn.') || streamUrl?.includes('transcode.cfd')) {
+    return 'https://vidora.ac';
   }
   // VidFast's CDN answers 403 unless the request comes from the VidFast page.
   if (streamUrl?.includes('goldenkite.top') || streamUrl?.includes('vidfast.')) {
@@ -1201,13 +1102,17 @@ export function resolvePlayerBaseUrl(providerId?: string, streamUrl?: string, em
   if (providerId === 'vaplayer') return 'https://nextgencloudfabric.com';
   if (providerId === 'vidfast') return 'https://vidfast.vc';
   if (providerId === 'viduki') return 'https://slast430did.com';
-  if (providerId === 'filmu') return 'https://embed.filmu.in';
+  if (providerId === 'filmu') return 'https://vidly.pro';
   if (providerId === 'vidrock') return 'https://vidrock.net';
   if (providerId === 'vidlink') return 'https://vidlink.pro';
   if (providerId === 'cinesrc') return 'https://cinesrc.st';
-  if (providerId === 'videasy') return 'https://player.videasy.to';
-  if (providerId === 'vidrush' || providerId === 'vidsync') return 'https://vidsync.xyz';
-  if (providerId === 'toustream') return embedUrl || 'https://toustream.xyz';
+  if (providerId === 'vidora' || providerId === 'atlantic') return 'https://vidora.ac';
+  if (providerId === 'vidrift') return 'https://embed.vidrift.net';
+  if (providerId === 'cineflix') return 'https://cineflix.click';
+  if (providerId === 'vidzee') return 'https://player.vidzee.wtf';
+  if (providerId === 'vidy') return 'https://vidfast.vc';
+  if (providerId === 'vidstuck') return 'https://vidstuck.cc';
+  if (providerId === 'vidnest') return 'https://vidnest.fun';
 
   if (streamUrl) {
     try {

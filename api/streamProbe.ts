@@ -22,7 +22,7 @@ export function isHlsStreamUrl(url: string): boolean {
     url.includes('/pl/') ||
     url.includes('/hls/') ||
     url.includes('/tou/bp/') ||
-    url.includes('totallyacdn.cc')
+    url.includes('totallyacdn.')
   );
 }
 
@@ -201,7 +201,8 @@ async function bytesReachable(
   );
   if (!res.ok && res.status !== 206) return { ok: false, status: res.status, bytes: 0 };
   const buf = await res.arrayBuffer();
-  return { ok: buf.byteLength > 0, status: res.status, bytes: buf.byteLength };
+  // Dead mirrors answer 200 with a 70-byte image; a real segment is far larger.
+  return { ok: buf.byteLength >= 512, status: res.status, bytes: buf.byteLength };
 }
 
 /** Probe one mirror: playlist reachable, and its first segment's first bytes reachable. */

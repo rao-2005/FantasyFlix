@@ -221,7 +221,7 @@ function PanelBody(p: PlayerPanelProps & { panel: PanelKind; twoColumn: boolean 
             <Text style={styles.note}>
               {p.offline
                 ? 'This is the audio saved with the download.'
-                : 'This source has one audio track. For other languages, pick a multi-language server (Viduki, FilmU, Vidora) from the server list below the player.'}
+                : 'This source has one audio track. For other languages, pick a server tagged (multi-language) (such as Viduki or VidZee) from the server list below the player.'}
             </Text>
           </>
         )}

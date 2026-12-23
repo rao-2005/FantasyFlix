@@ -30,7 +30,7 @@ function dropHeader(h: Record<string, string>, name: string) {
 /**
  * Headers a request to `rawUrl` must carry. Returns `base` unchanged when no rule applies.
  *
- * `pageReferer` is the embed page the stream was sniffed from, used by the hosts (TouStream) whose
+ * `pageReferer` is the embed page the stream was sniffed from, used by hosts whose
  * CDN wants the specific watch page rather than a fixed origin.
  */
 export function headersForUrl(
@@ -84,15 +84,12 @@ export function rulesForUrl(
       host.includes('polaroidfever') ||
       host.includes('crmseraph') ||
       host.includes('lucidmechanism') ||
+      host.includes('ngcloud.app') ||
+      host.includes('doomsday.mom') ||
       host.includes('streamembed.cc') ||
       host.includes('vidrock.net')
     ) {
       return withRef('https://vidrock.net/', 'https://vidrock.net');
-    }
-
-    // 2b. VidEasy CDNs and API
-    if (host.includes('videasy.to') || host.includes('speedracelight.com')) {
-      return withRef('https://player.videasy.to/', 'https://player.videasy.to');
     }
 
     // 2c. Viduki CDNs and multi-language API
@@ -103,9 +100,9 @@ export function rulesForUrl(
       return withRef('https://slast430did.com', 'https://viduki.net');
     }
 
-    // 2d. FilmU CDNs and API
-    if (host.includes('filmu.in') || host.includes('rousav.tech') || host.includes('animecurx.tech')) {
-      return withRef('https://embed.filmu.in/', 'https://embed.filmu.in');
+    // 2d. FilmU (now vidly.pro) and its CDN: every request needs vidly.pro as Referer, anything else gets 404.
+    if (host.includes('vidly.pro') || host.includes('filmu.in') || host.includes('rousav.tech') || host.includes('animecurx.tech')) {
+      return withRef('https://vidly.pro/', 'https://vidly.pro');
     }
 
     // 2d'. VidFast CDNs: 403 without the VidFast page as Referer, 200 with it (measured 2026-12-01).
@@ -113,11 +110,32 @@ export function rulesForUrl(
       return withRef('https://vidfast.vc/', 'https://vidfast.vc');
     }
 
+    // 2d''. VidRift: playlist hosts (darkbright) and rotating segment hosts both need its page.
+    if (
+      host.includes('darkbright') || host.includes('vidrift.net') || host.includes('x7qv92.top') ||
+      /\/hls\/[0-9a-f]{16}\/v[0-9a-f]+-[0-9a-f]+\//i.test(pathname)
+    ) {
+      return withRef('https://embed.vidrift.net/', 'https://embed.vidrift.net');
+    }
+
+    // 2d'''. VidZee: the per-language streams need this third-party page, its plain mirrors VidZee's own.
+    if (host.includes('limtx454mso.com') || pathname.startsWith('/stream2/')) {
+      return withRef('https://quske451vub.com/', 'https://quske451vub.com');
+    }
+    if (host.includes('vidzee.wtf') || host.includes('ngcloud.app') || host.includes('doomsday.mom')) {
+      return withRef('https://player.vidzee.wtf/', 'https://player.vidzee.wtf');
+    }
+
+    // 2d''. CineFlix relays its sources through its own host and wants its page as Referer.
+    if (host.includes('cineflix.click')) {
+      return withRef('https://cineflix.click/', 'https://cineflix.click');
+    }
+
     // 2e. Vidora CDNs and API
     if (
       host.includes('vidora.ac') ||
       host.includes('hls.lol') ||
-      host.includes('totallyacdn.cc') ||
+      host.includes('totallyacdn.') ||
       host.includes('obj3.top') ||
       host.includes('obj1.top') ||
       host.includes('transcode.cfd') ||
@@ -143,17 +161,7 @@ export function rulesForUrl(
       return withRef('https://cinesrc.st/', 'https://cinesrc.st');
     }
 
-    // 5. TouStream stream proxy and endpoints — its CDN wants the watch page it was sniffed from,
-    //    so a bare origin is not enough; `/tou/` or `/watch/` must be in the path.
-    if (host.includes('toustream.xyz')) {
-      let referer = pageReferer || 'https://toustream.xyz/tou/movies/550';
-      if (!referer.includes('/tou/') && !referer.includes('/watch/')) {
-        referer = 'https://toustream.xyz/tou/movies/550';
-      }
-      return withRef(referer, 'https://toustream.xyz');
-    }
-
-    // 6. Any other streaming host: use the page it was sniffed from, when we actually know it.
+    // 5. Any other streaming host: use the page it was sniffed from, when we actually know it.
     //
     // Desktop can default this to nextgencloudfabric because its sniffer records the real page per
     // host first. Here `pageReferer` is often unknown, and inventing one is NOT harmless: a

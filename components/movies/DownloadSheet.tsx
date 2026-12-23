@@ -4,7 +4,8 @@
  * Opening it asks every server for the title at once (checkDownloadSources). Servers report in as
  * they answer; the best one is chosen for you as soon as one has the title, and you can switch to
  * any other. The chosen stream is read for its qualities, audio tracks and runtime, so you pick
- * from what it really offers. For a series you can take this episode or the whole season.
+ * from what it really offers. For a series you can take this episode or pick any episodes of the
+ * season (with select all / deselect all); episodes already downloaded or queued are skipped.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
@@ -14,7 +15,6 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import * as FileSystem from 'expo-file-system/legacy';
 import { AnimatedBottomSheet } from '../ui/AnimatedBottomSheet';
-import { HiddenWebJobsHost } from './HiddenWebJobs';
 import { useTheme } from '../../constants/ThemeContext';
 import { fetchSeasonDetails } from '../../api/tmdb';
 import { isImdbId } from '../../api/imdb';
@@ -157,6 +157,7 @@ export function DownloadSheet({ visible, onClose, target }: Props) {
   const [scope, setScope] = useState<Scope>('episode');
   const [showAllSubs, setShowAllSubs] = useState(false);
   const [seasonEpisodes, setSeasonEpisodes] = useState<number[]>([]);
+  const [pickedEpisodes, setPickedEpisodes] = useState<number[]>([]);
 
   const isTv = target?.mediaType === 'tv';
 
@@ -207,6 +208,17 @@ export function DownloadSheet({ visible, onClose, target }: Props) {
     return fromPlaylist.length > 1 ? fromPlaylist : [];
   }, [selected, info]);
 
+  // The track the download will use: the one picked or remembered when this server has it, else
+  // English when there is an English track, else the server's own default.
+  const effectiveLanguage = useMemo(() => {
+    if (audioChoices.length === 0) return language;
+    const want = canonAudioLang(language);
+    return audioChoices.find((l) => language && l.toLowerCase() === language.toLowerCase())
+      ?? (want ? audioChoices.find((l) => canonAudioLang(l) === want) : undefined)
+      ?? audioChoices.find((l) => canonAudioLang(l) === 'english')
+      ?? undefined;
+  }, [audioChoices, language]);
+
   const subtitleChoices = useMemo(() => {
     const seen = new Set<string>();
     const out: { lang: string; label: string; code: string }[] = [];
@@ -229,16 +241,16 @@ export function DownloadSheet({ visible, onClose, target }: Props) {
     subtitleTouchedRef.current = false;
     if (!selected) return;
     const want = canonAudioLang(preferredLang);
-    setLanguage(selected.languages.find((l) => canonAudioLang(l) === want) ?? selected.languages[0] ?? preferredLang);
+    setLanguage(selected.languages.find((l) => canonAudioLang(l) === want) ?? selected.languages.find((l) => canonAudioLang(l) === 'english') ?? selected.languages[0] ?? preferredLang);
   }, [selected?.providerId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The stream the download starts with: the chosen language's own stream on multi-language
   // servers, else the first. Read it for qualities, audio tracks and runtime.
   const firstCandidate = useMemo(() => {
     if (!selected) return null;
-    const want = canonAudioLang(language);
+    const want = canonAudioLang(effectiveLanguage);
     return selected.candidates.find((x) => want && canonAudioLang(x.language) === want) ?? selected.candidates[0] ?? null;
-  }, [selected, language]);
+  }, [selected, effectiveLanguage]);
   useEffect(() => {
     setInfo(null);
     if (!firstCandidate) { setInfoState('idle'); return; }
@@ -289,20 +301,41 @@ export function DownloadSheet({ visible, onClose, target }: Props) {
     return () => { live = false; };
   }, [visible, target]);
 
-  const pendingSeason = useMemo(() => {
-    if (!target) return [];
-    return seasonEpisodes.filter((ep) => {
-      const key = buildDownloadKey({ tmdbId: target.tmdbId, mediaType: 'tv', season: target.season, episode: ep });
-      const row = downloads.find((d) => d.key === key);
-      return !(row?.status === 'completed' && row.localUri) && row?.status !== 'downloading';
-    });
-  }, [seasonEpisodes, downloads, target]);
+  // Each episode of the season: already downloaded, being downloaded or queued (neither can be
+  // picked again), or free to pick. A failed one is free, so picking it again is the retry.
+  const episodeState = useCallback((ep: number): 'done' | 'active' | 'free' => {
+    if (!target) return 'free';
+    const key = buildDownloadKey({ tmdbId: target.tmdbId, mediaType: 'tv', season: target.season, episode: ep });
+    const row = downloads.find((d) => d.key === key);
+    if (row?.status === 'completed' && row.localUri) return 'done';
+    return row?.status === 'downloading' || row?.status === 'paused' ? 'active' : 'free';
+  }, [downloads, target]);
+
+  // Starts as just the episode the sheet was opened on; the viewer adds to it.
+  useEffect(() => {
+    if (target?.episode && seasonEpisodes.includes(target.episode)) setPickedEpisodes([target.episode]);
+    else setPickedEpisodes([]);
+  }, [seasonEpisodes]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // What the button will download: the picked episodes that are still free.
+  const pendingSeason = useMemo(
+    () => seasonEpisodes.filter((ep) => pickedEpisodes.includes(ep) && episodeState(ep) === 'free'),
+    [seasonEpisodes, pickedEpisodes, episodeState],
+  );
+  const freeEpisodes = useMemo(() => seasonEpisodes.filter((ep) => episodeState(ep) === 'free'), [seasonEpisodes, episodeState]);
+  const toggleEpisode = (ep: number) => {
+    Haptics.selectionAsync().catch(() => {});
+    setPickedEpisodes((prev) => prev.includes(ep) ? prev.filter((e) => e !== ep) : [...prev, ep]);
+  };
+  const pickAllEpisodes = () => { Haptics.selectionAsync().catch(() => {}); setPickedEpisodes(freeEpisodes); };
+  const pickNoEpisodes = () => { Haptics.selectionAsync().catch(() => {}); setPickedEpisodes([]); };
 
   // ── Start ──────────────────────────────────────────────────────────────────
   const start = useCallback(() => {
     if (!target || !selected) return;
+    if (isTv && scope === 'season' && pendingSeason.length === 0) return;
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-    const common = { language, maxHeight, subtitleLangs, providerId: selected.providerId };
+    const common = { language: effectiveLanguage, maxHeight, subtitleLangs, providerId: selected.providerId };
     if (isTv && scope === 'season' && target.season) {
       downloadEpisodes(
         { tmdbId: target.tmdbId, title: target.title, posterPath: target.posterPath, imdbId: target.imdbId },
@@ -323,7 +356,7 @@ export function DownloadSheet({ visible, onClose, target }: Props) {
       }).catch(() => { /* the failure is shown on the download's row */ });
     }
     onClose();
-  }, [target, selected, language, maxHeight, subtitleLangs, isTv, scope, pendingSeason, onClose]);
+  }, [target, selected, effectiveLanguage, maxHeight, subtitleLangs, isTv, scope, pendingSeason, onClose]);
 
   if (!target) return null;
 
@@ -338,22 +371,22 @@ export function DownloadSheet({ visible, onClose, target }: Props) {
       .filter(Boolean).join(' · ');
 
   const seasonCount = pendingSeason.length;
+  const nothingPicked = scope === 'season' && seasonCount === 0;
 
   // Approximate size of what the button will download. A season is this episode's size times the
   // episode count: episodes run about the same length, and it is labelled as an estimate.
   const episodeBytes = info
     ? (maxHeight !== undefined ? info.sizes[maxHeight] : info.sizes[info.heights[0] ?? 0] ?? info.sizes[0])
     : undefined;
-  const totalBytes = episodeBytes ? episodeBytes * (scope === 'season' ? Math.max(1, seasonCount) : 1) : undefined;
+  const totalBytes = episodeBytes && !nothingPicked ? episodeBytes * (scope === 'season' ? seasonCount : 1) : undefined;
   const tooBig = !!totalBytes && freeBytes !== null && totalBytes > freeBytes;
   const buttonLabel = !selected
     ? (nothingFound ? 'No server has this title' : 'Checking servers…')
+    : nothingPicked ? 'Pick at least one episode'
     : scope === 'season' ? `Download ${seasonCount} episode${seasonCount === 1 ? '' : 's'}` : 'Download';
 
   return (
     <AnimatedBottomSheet visible={visible} onClose={onClose} heightRatio={0.78}>
-      {/* Hidden pages for servers that can only be checked through their embed page. */}
-      {visible && <HiddenWebJobsHost />}
       <View style={styles.header}>
         <Text style={[styles.title, { color: c.textPrimary, fontFamily: f.hero }]} numberOfLines={1}>Download</Text>
         <Text style={[styles.subtitle, { color: c.textSecondary, fontFamily: f.body }]} numberOfLines={1}>
@@ -435,7 +468,7 @@ export function DownloadSheet({ visible, onClose, target }: Props) {
                   <Chip
                     key={l}
                     label={langName(l)}
-                    active={canonAudioLang(language) === canonAudioLang(l)}
+                    active={effectiveLanguage === l}
                     onPress={() => setLanguage(l)}
                   />
                 ))}
@@ -456,11 +489,72 @@ export function DownloadSheet({ visible, onClose, target }: Props) {
             )}
 
             {/* Season */}
-            {isTv && seasonCount > 1 && (
+            {isTv && seasonEpisodes.length > 1 && (
               <Section title="EPISODES">
                 <Chip label={`This episode (E${target.episode})`} active={scope === 'episode'} onPress={() => setScope('episode')} />
-                <Chip label={`Season ${target.season} · ${seasonCount} episodes`} active={scope === 'season'} onPress={() => setScope('season')} />
+                <Chip label={`Choose episodes · Season ${target.season}`} active={scope === 'season'} onPress={() => setScope('season')} />
               </Section>
+            )}
+            {isTv && scope === 'season' && seasonEpisodes.length > 1 && (
+              <View style={styles.section}>
+                <View style={styles.sectionHead}>
+                  <Text style={[styles.sectionMeta, { color: c.textSecondary, fontFamily: f.bodyMedium }]}>
+                    {seasonCount} of {freeEpisodes.length} selected
+                  </Text>
+                  <View style={styles.pickActions}>
+                    <Pressable
+                      onPress={pickAllEpisodes}
+                      disabled={seasonCount === freeEpisodes.length}
+                      accessibilityRole="button"
+                      style={({ pressed }) => [styles.pickAction, { opacity: seasonCount === freeEpisodes.length ? 0.4 : pressed ? 0.6 : 1 }]}
+                    >
+                      <Text style={[styles.pickActionText, { color: c.accent, fontFamily: f.bodyBold }]}>Select all</Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={pickNoEpisodes}
+                      disabled={seasonCount === 0}
+                      accessibilityRole="button"
+                      style={({ pressed }) => [styles.pickAction, { opacity: seasonCount === 0 ? 0.4 : pressed ? 0.6 : 1 }]}
+                    >
+                      <Text style={[styles.pickActionText, { color: c.accent, fontFamily: f.bodyBold }]}>Deselect all</Text>
+                    </Pressable>
+                  </View>
+                </View>
+                <View style={styles.epGrid}>
+                  {seasonEpisodes.map((ep) => {
+                    const st = episodeState(ep);
+                    const on = pickedEpisodes.includes(ep) && st === 'free';
+                    return (
+                      <Pressable
+                        key={ep}
+                        onPress={() => toggleEpisode(ep)}
+                        disabled={st !== 'free'}
+                        accessibilityRole="checkbox"
+                        accessibilityLabel={`Episode ${ep}${st === 'done' ? ', already downloaded' : st === 'active' ? ', already queued' : ''}`}
+                        accessibilityState={{ checked: on, disabled: st !== 'free' }}
+                        style={({ pressed }) => [
+                          styles.epTile,
+                          {
+                            borderColor: on ? c.accent : c.border,
+                            backgroundColor: on ? withAlpha(c.accent, 0.16) : 'transparent',
+                            opacity: st !== 'free' ? 0.45 : pressed ? 0.7 : 1,
+                          },
+                        ]}
+                      >
+                        <Text style={[styles.epNum, { color: on ? c.textPrimary : c.textSecondary, fontFamily: on ? f.bodyBold : f.bodyMedium }]}>{ep}</Text>
+                        {st !== 'free' && (
+                          <Ionicons name={st === 'done' ? 'checkmark-circle' : 'time-outline'} size={12} color={st === 'done' ? c.success : c.textMuted} style={styles.epBadge} />
+                        )}
+                      </Pressable>
+                    );
+                  })}
+                </View>
+                {seasonEpisodes.some((ep) => episodeState(ep) !== 'free') && (
+                  <Text style={[styles.note, { color: c.textMuted, fontFamily: f.body }]}>
+                    Dimmed episodes are already downloaded or queued, so they are skipped.
+                  </Text>
+                )}
+              </View>
             )}
           </>
         )}
@@ -472,25 +566,27 @@ export function DownloadSheet({ visible, onClose, target }: Props) {
             {infoState === 'loading'
               ? 'Working out the size…'
               : totalBytes
-                ? `About ${formatSize(totalBytes)}${scope === 'season' ? ` for ${seasonCount} episodes` : ''}`
+                ? `About ${formatSize(totalBytes)}${scope === 'season' ? ` for ${seasonCount} episode${seasonCount === 1 ? '' : 's'}` : ''}`
                   + (tooBig ? ` · only ${formatSize(freeBytes!)} free on this phone` : freeBytes !== null ? ` · ${formatSize(freeBytes)} free` : '')
                 : 'Size unknown for this stream'}
           </Text>
         ) : null}
         <Pressable
           onPress={start}
-          disabled={!selected}
+          disabled={!selected || nothingPicked}
+          accessibilityRole="button"
+          accessibilityState={{ disabled: !selected || nothingPicked }}
           style={({ pressed }) => [
             styles.button,
-            { backgroundColor: selected ? c.accent : c.border, opacity: pressed ? 0.85 : 1 },
+            { backgroundColor: selected && !nothingPicked ? c.accent : c.border, opacity: pressed ? 0.85 : 1 },
           ]}
         >
           {!selected && !nothingFound
             ? <ActivityIndicator size="small" color="#FFF" style={{ marginRight: 8 }} />
-            : <View style={{ marginRight: 8 }}><DownloadGlyph size={20} color="#FFF" /></View>}
+            : <View style={{ marginRight: 8, opacity: nothingPicked ? 0.5 : 1 }}><DownloadGlyph size={20} color="#FFF" /></View>}
           <Text style={[styles.buttonText, { fontFamily: f.bodyBold }]}>{buttonLabel}</Text>
         </Pressable>
-        {scope === 'season' && selected ? (
+        {scope === 'season' && selected && !nothingPicked ? (
           <Text style={[styles.footNote, { color: c.textMuted, fontFamily: f.body }]}>
             Episodes download one after another; each finds its own stream on {selected.providerName} first.
           </Text>
@@ -506,9 +602,9 @@ const styles = StyleSheet.create({
   subtitle: { fontSize: 14, marginTop: 2 },
   body: { paddingHorizontal: 24, paddingBottom: 16 },
   section: { marginTop: 14 },
-  sectionHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  sectionHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 },
   sectionTitle: { fontSize: 11, letterSpacing: 1.2, marginBottom: 8 },
-  sectionMeta: { fontSize: 12, marginBottom: 8 },
+  sectionMeta: { fontSize: 13 },
   progressTrack: { height: 3, borderRadius: 2, overflow: 'hidden', marginBottom: 12 },
   progressFill: { height: 3, borderRadius: 2 },
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
@@ -516,11 +612,18 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: 14,
-    minHeight: 38,
+    minHeight: 44,
     borderRadius: 99,
     borderWidth: 1.5,
   },
   chipIcon: { marginRight: 6 },
+  pickActions: { flexDirection: 'row', gap: 4 },
+  pickAction: { minHeight: 44, paddingHorizontal: 10, justifyContent: 'center' },
+  pickActionText: { fontSize: 14 },
+  epGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  epTile: { width: 52, height: 48, borderRadius: 14, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center' },
+  epNum: { fontSize: 15 },
+  epBadge: { position: 'absolute', top: 3, right: 4 },
   chipText: { fontSize: 14 },
   note: { fontSize: 13, marginTop: 10, lineHeight: 18 },
   empty: { alignItems: 'center', gap: 12, marginTop: 16 },

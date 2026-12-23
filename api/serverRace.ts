@@ -31,15 +31,15 @@ export type ServerStatus = 'queued' | 'trying' | 'ok' | 'failed';
  *
  * An explicit allowlist, not `providers.filter(p => p.enabled)` minus exclusions: these are the
  * providers with a direct REST extraction path. A provider added to `providers.json` later cannot
- * silently join the race, and the sniffer-only servers (cinesrc, vidplus, toustream, videasy,
- * vidrush) cannot leak in by construction.
+ * silently join the race, and the sniffer-only servers (cinesrc and the like) cannot leak in by construction.
  */
 export const RACEABLE_SERVERS = [
   // Every server races, as on desktop. Plain-HTTP extractors run directly; viduki (WASM bridge) and
   // the sniff-only servers run in hidden WebViews (components/movies/HiddenWebJobs.tsx), which cap
   // how many pages load at once. VidFast's streams only play in its own embed, so the player
   // switches to that embed when VidFast is chosen.
-  'vidfast', 'viduki', 'filmu', 'vidora', 'cinesrc', 'vidplus', 'vidrock', 'toustream', 'videasy', 'vidlink', 'vidrush',
+  'vidfast', 'viduki', 'filmu', 'vidora', 'cinesrc', 'vidrock', 'vidlink',
+  'vidstuck', 'vidy', 'vidrift', 'vidnest', 'atlantic', 'vidzee', 'cineflix',
 ] as const;
 
 /** Max servers extracted at once. All five direct-API servers are plain fetches. */

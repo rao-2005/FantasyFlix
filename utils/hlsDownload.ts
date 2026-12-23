@@ -22,10 +22,12 @@
  */
 
 import { aes128CbcDecrypt, ivForSequence, parseHexIv } from './aes128';
+import { audioTrackLabel } from './audioTrackLabel';
 
 // ─── I/O seam ─────────────────────────────────────────────────────────────────
 
 /** A transport failure (no HTTP answer at all). The io layer tags these with `network: true`. */
+
 export interface NetworkError extends Error { network: true }
 
 export function networkError(message: string): NetworkError {
@@ -75,6 +77,12 @@ export interface HlsIo {
   writeText(path: string, text: string): Promise<void>;
   makeDir(path: string): Promise<void>;
   remove(path: string): Promise<void>;
+  /** Rename a file (a segment is written under a temporary name and renamed once complete). */
+  move(from: string, to: string): Promise<void>;
+  /** Files directly inside `path` with their sizes; empty when the folder does not exist. */
+  list(path: string): Promise<{ name: string; size: number }[]>;
+  /** A text file's content, or null when it is not there. */
+  readText(path: string): Promise<string | null>;
   /** Optional connectivity hint; when missing, a failed request is simply retried with backoff. */
   isOnline?: () => Promise<boolean> | boolean;
 }
@@ -113,6 +121,15 @@ export interface HlsDownloadOptions {
   isCancelled: () => boolean;
   onProgress: (p: HlsProgress) => void;
   log?: (msg: string) => void;
+  /**
+   * Continue a kept part: finished segments in `workDir` are skipped when its manifest matches what
+   * the stream lists now. When it does not, the part is deleted and the download starts over
+   * (`onRestarted` fires), never mixing the two. A failure keeps the part.
+   */
+  resume?: boolean;
+  /** Part of the manifest (server and chosen language), so a part is only continued by the same choice. */
+  manifestTag?: string;
+  onRestarted?: () => void;
 }
 
 export interface HlsDownloadResult {
@@ -354,11 +371,20 @@ interface AudioRendition {
 function pickBestAudioRendition(renditions: AudioRendition[], preferredLanguage?: string): AudioRendition | null {
   if (renditions.length === 0) return null;
   const want = canonAudioLang(preferredLanguage);
+  const stereoFirst = (list: AudioRendition[]) => list.find((r) => r.channels <= 2) || list[0];
+  if (preferredLanguage) {
+    // The exact track picked ("Russian (SET Russia)") wins over another dub of the same language.
+    const exact = renditions.filter((r) => audioTrackLabel(r.name, r.lang).toLowerCase() === preferredLanguage.toLowerCase());
+    if (exact.length > 0) return stereoFirst(exact);
+  }
   if (want) {
     const matches = renditions.filter((r) => canonAudioLang(r.name) === want || canonAudioLang(r.lang) === want);
     // Prefer stereo where several channel layouts exist: it plays everywhere.
-    if (matches.length > 0) return matches.find((r) => r.channels <= 2) || matches[0];
+    if (matches.length > 0) return stereoFirst(matches);
   }
+  // Nothing asked for (or not offered): English when there is an English track, else the default.
+  const english = renditions.filter((r) => canonAudioLang(r.name) === 'english' || canonAudioLang(r.lang) === 'english');
+  if (english.length > 0) return english.find((r) => r.isDefault && r.channels <= 2) || stereoFirst(english);
   return renditions.find((r) => r.isDefault && r.channels <= 2) || renditions.find((r) => r.isDefault) || renditions[0];
 }
 
@@ -533,8 +559,11 @@ async function getKey(uri: string, ctx: Ctx): Promise<Uint8Array> {
  * Download one segment to `path` (decrypted, exactly its byte range). Up to 5 attempts for server
  * errors, honouring Retry-After on 429; 4xx other than 408/429 will not improve and fail at once.
  */
-async function fetchSegmentToFile(seg: Segment, path: string, ctx: Ctx): Promise<number> {
+async function fetchSegmentToFile(seg: Segment, finalPath: string, ctx: Ctx): Promise<number> {
   const MAX_ATTEMPTS = 5;
+  // Written under a temporary name and renamed when complete: a half-written segment is never
+  // taken for a finished one when a download is resumed.
+  const path = `${finalPath}.part`;
   let lastErr: any = null;
 
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
@@ -565,9 +594,11 @@ async function fetchSegmentToFile(seg: Segment, path: string, ctx: Ctx): Promise
         size = plain.length;
       }
       if (size <= 0) throw httpError(500, 'Segment was empty');
+      await ctx.io.move(path, finalPath);
       return size;
     } catch (err: any) {
       lastErr = err;
+      await ctx.io.remove(path).catch(() => {});
       if (ctx.isCancelled()) throw new Error(CANCELLED);
       if (!isHttpError(err)) throw err;                          // local failure, bad key, etc.
       const status = err.httpStatus;
@@ -644,8 +675,14 @@ async function downloadTracks(
   let failure: any = null;
   const tctx: Ctx = { ...ctx, isCancelled: () => ctx.isCancelled() || failure !== null };
 
+  // Finished files of an earlier run of this folder (only a resume keeps any): skipped, but counted.
+  const onDisk = new Map<string, number>();
+  for (const f of await opts.io.list(workDir)) if (f.size > 0 && !f.name.endsWith('.part')) onDisk.set(f.name, f.size);
+
   for (const t of tracks) {
-    if (t.parsed.initSegment) await fetchSegmentToFile(t.parsed.initSegment, `${workDir}${t.prefix}init.mp4`, tctx);
+    if (!t.parsed.initSegment) continue;
+    const initName = `${t.prefix}init.mp4`;
+    if (!onDisk.has(initName)) await fetchSegmentToFile(t.parsed.initSegment, `${workDir}${initName}`, tctx);
   }
 
   type Task = { track: number; index: number };
@@ -667,6 +704,22 @@ async function downloadTracks(
 
   const done = tracks.map(() => 0);
   const bytes = tracks.map(() => 0);
+  let skipped = 0;
+  const pads = tracks.map((t) => Math.max(5, String(t.parsed.segments.length).length));
+  const nameOf = (track: number, index: number) => {
+    const t = tracks[track];
+    return `${t.prefix}seg_${String(index + 1).padStart(pads[track], '0')}.${segmentExt(t.parsed, t.parsed.segments[index].url)}`;
+  };
+  const finished = new Set<number>();
+  tasks.forEach((task, i) => {
+    const size = onDisk.get(nameOf(task.track, task.index));
+    if (!size) return;
+    finished.add(i);
+    done[task.track]++;
+    bytes[task.track] += size;
+    skipped++;
+  });
+  if (skipped > 0) ctx.log(`[HlsDownload] resuming: ${skipped} of ${totalSegments} segments already on disk`);
   const emit = () => {
     let est = 0;
     let downloaded = 0;
@@ -684,7 +737,6 @@ async function downloadTracks(
     });
   };
 
-  const pads = tracks.map((t) => Math.max(5, String(t.parsed.segments.length).length));
   let nextTask = 0;
   const worker = async () => {
     for (;;) {
@@ -692,10 +744,11 @@ async function downloadTracks(
       throwIfCancelled(ctx);
       const idx = nextTask++;
       if (idx >= tasks.length) return;
+      if (finished.has(idx)) continue;
       const { track, index } = tasks[idx];
       const t = tracks[track];
       const seg = t.parsed.segments[index];
-      const name = `${t.prefix}seg_${String(index + 1).padStart(pads[track], '0')}.${segmentExt(t.parsed, seg.url)}`;
+      const name = nameOf(track, index);
       try {
         const size = await fetchSegmentToFile(seg, `${workDir}${name}`, tctx);
         done[track]++;
@@ -715,6 +768,41 @@ async function downloadTracks(
   const rejected = results.find((r) => r.status === 'rejected') as PromiseRejectedResult | undefined;
   if (rejected) throw rejected.reason;
   return bytes.reduce((a, b) => a + b, 0);
+}
+
+// ─── Resume manifest ──────────────────────────────────────────────────────────
+
+const MANIFEST = 'manifest.json';
+
+interface Manifest {
+  v: 1;
+  tag: string;
+  height: number;
+  audio: string;
+  tracks: { prefix: string; count: number; init: boolean; durations: number[] }[];
+}
+
+function manifestOf(tag: string, height: number, audio: string, tracks: TrackPlan[]): Manifest {
+  return {
+    v: 1,
+    tag,
+    height,
+    audio,
+    tracks: tracks.map((t) => ({
+      prefix: t.prefix,
+      count: t.parsed.segments.length,
+      init: !!t.parsed.initSegment,
+      durations: t.parsed.segments.map((s) => Math.round(s.duration * 100) / 100),
+    })),
+  };
+}
+
+async function readManifest(io: HlsIo, workDir: string): Promise<Manifest | null> {
+  try {
+    const text = await io.readText(`${workDir}${MANIFEST}`);
+    const m = text ? JSON.parse(text) : null;
+    return m && m.v === 1 ? (m as Manifest) : null;
+  } catch { return null; }
 }
 
 /**
@@ -763,6 +851,16 @@ export async function downloadHls(opts: HlsDownloadOptions): Promise<HlsDownload
     attempts.push({ label: 'single', videoUrl: opts.url, videoBody: body });
   }
 
+  // A resume continues the kept part's own quality and audio track and nothing else: another
+  // variant would not match it (the part would be wiped), so it is never tried as a fallback.
+  const kept = opts.resume ? await readManifest(io, opts.workDir) : null;
+  const audioLabelOf = (a?: AudioRendition) => (a ? audioTrackLabel(a.name, a.lang) || a.name : '');
+  if (kept) {
+    const same = attempts.filter((a) => (a.variant?.height || 0) === kept.height && audioLabelOf(a.audio) === kept.audio);
+    if (same.length > 0) attempts.splice(0, attempts.length, same[0]);
+  }
+  let keptStillValid = !!kept;
+
   const errors: string[] = [];
   for (const attempt of attempts) {
     throwIfCancelled(ctx);
@@ -791,8 +889,20 @@ export async function downloadHls(opts: HlsDownloadOptions): Promise<HlsDownload
       }
 
       log(`[HlsDownload] ${attempt.label}: ${tracks.map((t) => t.parsed.segments.length).join(' + ')} segments, concurrency=${concurrency}`);
-      // Start each variant from an empty folder so a failed one leaves nothing behind.
-      await io.remove(opts.workDir).catch(() => {});
+      // Start each variant from an empty folder so a failed one leaves nothing behind, unless this
+      // is a resume and the part on disk is exactly this stream (same quality, audio, segments).
+      const manifest = manifestOf(opts.manifestTag ?? '', attempt.variant?.height || 0, audioLabelOf(attempt.audio), tracks);
+      const reusable = keptStillValid && !!kept && JSON.stringify(kept) === JSON.stringify(manifest);
+      if (!reusable) {
+        if (opts.resume && (await io.list(opts.workDir)).length > 0) {
+          log('[HlsDownload] the stream changed since the part was saved: starting over');
+          opts.onRestarted?.();
+        }
+        keptStillValid = false;
+        await io.remove(opts.workDir).catch(() => {});
+      }
+      await io.makeDir(opts.workDir);
+      if (!reusable) await io.writeText(`${opts.workDir}${MANIFEST}`, JSON.stringify(manifest));
       const poolSize = tracks.length > 1 ? Math.min(concurrency + 2, 16) : concurrency;
       const totalBytes = await downloadTracks(tracks, opts, ctx, poolSize, report);
 
@@ -824,6 +934,8 @@ export async function downloadHls(opts: HlsDownloadOptions): Promise<HlsDownload
       if (isCancelled() || err?.message === CANCELLED) throw new Error(CANCELLED);
       errors.push(`${attempt.label}: ${err?.message ?? err}`);
       log(`[HlsDownload] ${attempt.label} failed: ${err?.message ?? err}`);
+      // A resume keeps what it has: the caller decides (a fresh link, or try again later).
+      if (opts.resume) throw err;
       await io.remove(opts.workDir).catch(() => {});
       // Losing the network for good fails every variant the same way: stop here.
       if (err?.message === 'Network connection lost') throw err;
@@ -899,10 +1011,11 @@ export async function inspectHlsStream(
   const seen = new Set<string>();
   for (const group of master.audioByGroup.values()) {
     for (const r of group) {
-      const id = canonAudioLang(r.name) || canonAudioLang(r.lang) || r.name;
-      if (seen.has(id)) continue;
-      seen.add(id);
-      audio.push({ name: r.name, lang: r.lang });
+      // One entry per dub: two Russian dubs keep their own labels instead of collapsing into one.
+      const label = audioTrackLabel(r.name, r.lang) || r.name;
+      if (seen.has(label.toLowerCase())) continue;
+      seen.add(label.toLowerCase());
+      audio.push({ name: label, lang: r.lang });
     }
   }
   let seconds: number | null = null;

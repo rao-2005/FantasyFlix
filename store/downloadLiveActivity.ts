@@ -141,6 +141,13 @@ let androidHideTimer: ReturnType<typeof setTimeout> | null = null;
 function handleAndroid(downloads: DownloadItem[]) {
   const running = downloads.filter((d) => d.status === 'downloading');
   if (running.length === 0) {
+    // Paused with nothing else running: the notification (and with it the foreground service) goes
+    // at once, so it never claims a download is going. A finished or failed one lingers briefly.
+    if (downloads.some((d) => d.status === 'paused')) {
+      if (androidHideTimer) { clearTimeout(androidHideTimer); androidHideTimer = null; }
+      LiveActivity.hideAndroidDownload();
+      return;
+    }
     if (!androidHideTimer) {
       androidHideTimer = setTimeout(() => {
         androidHideTimer = null;

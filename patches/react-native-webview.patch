@@ -1,0 +1,79 @@
+diff --git a/android/src/main/java/com/reactnativecommunity/webview/RNCWebView.java b/android/src/main/java/com/reactnativecommunity/webview/RNCWebView.java
+index 5932fc189d192cfd1209509170c816ddcaed0a10..eadf91aac0a0a935433cf572b5cca2a4d989c5e6 100644
+--- a/android/src/main/java/com/reactnativecommunity/webview/RNCWebView.java
++++ b/android/src/main/java/com/reactnativecommunity/webview/RNCWebView.java
+@@ -18,6 +18,7 @@ import android.webkit.WebViewClient;
+ import androidx.annotation.NonNull;
+ import androidx.annotation.Nullable;
+ import androidx.webkit.JavaScriptReplyProxy;
++import androidx.webkit.ScriptHandler;
+ import androidx.webkit.WebMessageCompat;
+ import androidx.webkit.WebViewCompat;
+ import androidx.webkit.WebViewFeature;
+@@ -53,6 +54,8 @@ public class RNCWebView extends WebView implements LifecycleEventListener {
+     String injectedJS;
+     protected @Nullable
+     String injectedJSBeforeContentLoaded;
++    /** Handler of the document-start script that carries injectedJSBeforeContentLoaded into every frame. */
++    private ScriptHandler documentStartScript;
+     protected static final String JAVASCRIPT_INTERFACE = "ReactNativeWebView";
+     protected @Nullable
+     RNCWebViewBridge fallbackBridge;
+@@ -312,7 +315,37 @@ public class RNCWebView extends WebView implements LifecycleEventListener {
+         }
+     }
+ 
++    /**
++     * With injectedJavaScriptBeforeContentLoadedForMainFrameOnly={false} the script must also run in
++     * iframes, before their own scripts. onPageStarted only reaches the main frame, so where the
++     * WebView supports it the script is registered as a document-start script for all origins and
++     * frames instead. Elsewhere the old main-frame-only behaviour stays.
++     */
++    public void updateDocumentStartScript() {
++        if (documentStartScript != null) {
++            documentStartScript.remove();
++            documentStartScript = null;
++        }
++        if (injectedJavaScriptBeforeContentLoadedForMainFrameOnly ||
++                TextUtils.isEmpty(injectedJSBeforeContentLoaded) ||
++                !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
++            return;
++        }
++        try {
++            documentStartScript = WebViewCompat.addDocumentStartJavaScript(
++                this,
++                "(function() {\n" + injectedJSBeforeContentLoaded + ";\n})();",
++                Set.of("*"));
++        } catch (Exception e) {
++            documentStartScript = null;
++        }
++    }
++
+     public void callInjectedJavaScriptBeforeContentLoaded() {
++        if (documentStartScript != null) {
++            injectJavascriptObject();
++            return;
++        }
+         if (getSettings().getJavaScriptEnabled() &&
+                 injectedJSBeforeContentLoaded != null &&
+                 !TextUtils.isEmpty(injectedJSBeforeContentLoaded)) {
+diff --git a/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewManagerImpl.kt b/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewManagerImpl.kt
+index 438ab6a659930de2fe0171dcea204d7c43b9f1cb..7351951111ad1d415f0ec1039280c092c68f6b92 100644
+--- a/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewManagerImpl.kt
++++ b/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewManagerImpl.kt
+@@ -496,6 +496,7 @@ class RNCWebViewManagerImpl(private val newArch: Boolean = false) {
+     fun setInjectedJavaScriptBeforeContentLoaded(viewWrapper: RNCWebViewWrapper, value: String?) {
+         val view = viewWrapper.webView
+         view.injectedJSBeforeContentLoaded = value
++        view.updateDocumentStartScript()
+     }
+ 
+     fun setInjectedJavaScriptForMainFrameOnly(viewWrapper: RNCWebViewWrapper, value: Boolean) {
+@@ -506,6 +507,7 @@ class RNCWebViewManagerImpl(private val newArch: Boolean = false) {
+     fun setInjectedJavaScriptBeforeContentLoadedForMainFrameOnly(viewWrapper: RNCWebViewWrapper, value: Boolean) {
+         val view = viewWrapper.webView
+         view.injectedJavaScriptBeforeContentLoadedForMainFrameOnly = value
++        view.updateDocumentStartScript()
+     }
+ 
+     fun setInjectedJavaScriptObject(viewWrapper: RNCWebViewWrapper, value: String?) {

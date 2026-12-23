@@ -25,7 +25,7 @@ import { getImageUrl } from '../api/tmdb';
 import { useTheme } from '../constants/ThemeContext';
 import type { ThemeTokens } from '../themes';
 import { DownloadItem, formatBytes, formatDuration, useDownloadStore } from '../store/downloadStore';
-import { cancelDownload, deleteDownloadFiles, resolvePlayableUri } from '../store/downloadService';
+import { cancelDownload, deleteDownloadFiles, pauseAllDownloads, pauseDownload, resolvePlayableUri, resumeAllDownloads, resumeDownload } from '../store/downloadService';
 import BetaTag from '../components/ui/BetaTag';
 
 type SectionKey = 'active' | 'ready' | 'failed';
@@ -73,11 +73,12 @@ export default function DownloadsScreen() {
   // then what needs another try. Newest first inside each group.
   const sections = useMemo<Section[]>(() => {
     const byNewest = (a: DownloadItem, b: DownloadItem) => b.addedAt - a.addedAt;
-    const active = downloads.filter(d => d.status === 'downloading').sort(byNewest);
+    const unfinished = (d: DownloadItem) => d.status === 'downloading' || d.status === 'paused';
+    const active = downloads.filter(unfinished).sort(byNewest);
     const failed = downloads.filter(d => d.status === 'error').sort(byNewest);
-    const ready = downloads.filter(d => d.status !== 'downloading' && d.status !== 'error').sort(byNewest);
+    const ready = downloads.filter(d => !unfinished(d) && d.status !== 'error').sort(byNewest);
     return ([
-      { key: 'active', title: 'Downloading', data: active },
+      { key: 'active', title: 'In progress', data: active },
       { key: 'ready', title: 'Ready to watch', data: ready },
       { key: 'failed', title: 'Could not finish', data: failed },
     ] as Section[]).filter(s => s.data.length > 0);
@@ -85,14 +86,19 @@ export default function DownloadsScreen() {
 
   const summary = useMemo(() => {
     const active = downloads.filter(d => d.status === 'downloading').length;
+    const paused = downloads.filter(d => d.status === 'paused').length;
     const ready = downloads.filter(d => d.status === 'completed' && d.localUri);
     const used = ready.reduce((sum, d) => sum + sizeOf(d), 0);
     const parts: string[] = [];
     if (active) parts.push(`${active} downloading`);
+    if (paused) parts.push(`${paused} paused`);
     if (ready.length) parts.push(`${ready.length} ready to watch`);
     if (used > 0) parts.push(`${formatBytes(used)} on this phone`);
     return parts.join(', ');
   }, [downloads, sizeOf]);
+
+  const runningCount = downloads.filter(d => d.status === 'downloading').length;
+  const pausedCount = downloads.filter(d => d.status === 'paused').length;
 
   const openTitle = useCallback((item: DownloadItem, retry = false) => {
     router.push({
@@ -123,6 +129,13 @@ export default function DownloadsScreen() {
     } else if (item.status === 'downloading') {
       Alert.alert('Still downloading', 'You can watch this once it finishes.', [
         { text: 'Keep downloading', style: 'cancel' },
+        { text: 'Pause', onPress: () => pauseDownload(item.key) },
+        { text: 'Stop download', style: 'destructive', onPress: () => { cancelDownload(item.key); } },
+      ]);
+    } else if (item.status === 'paused') {
+      Alert.alert('Paused', 'It continues from where it stopped.', [
+        { text: 'Not now', style: 'cancel' },
+        { text: 'Resume', onPress: () => resumeDownload(item.key) },
         { text: 'Stop download', style: 'destructive', onPress: () => { cancelDownload(item.key); } },
       ]);
     } else if (item.status === 'error') {
@@ -135,12 +148,12 @@ export default function DownloadsScreen() {
 
   const handleDelete = useCallback((item: DownloadItem) => {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
-    const running = item.status === 'downloading';
+    const running = item.status === 'downloading' || item.status === 'paused';
     Alert.alert(
       running ? 'Stop download' : 'Remove download',
       running ? 'Stop this download and delete what has been saved so far?' : 'Delete this file from your phone?',
       [
-        { text: running ? 'Keep downloading' : 'Cancel', style: 'cancel' },
+        { text: running ? 'Keep it' : 'Cancel', style: 'cancel' },
         { text: running ? 'Stop' : 'Remove', style: 'destructive', onPress: async () => {
           // Cancels a running download, then deletes the HLS folder or the single file.
           // Only paths inside the app's Downloads folder are ever deleted.
@@ -184,6 +197,13 @@ export default function DownloadsScreen() {
     />
   ), [theme, sizeOf, reduceMotion, openedAt, orderOf, handleOpen, handleDelete]);
 
+  // Pause all / Resume all appear once two or more downloads are unfinished.
+  const bulk = runningCount + pausedCount >= 2
+    ? (runningCount > 0
+        ? { label: 'Pause all', icon: 'pause' as const, run: pauseAllDownloads }
+        : { label: 'Resume all', icon: 'play' as const, run: resumeAllDownloads })
+    : null;
+
   const fonts = theme.typography.fontFamily;
 
   return (
@@ -197,11 +217,24 @@ export default function DownloadsScreen() {
         >
           <Ionicons name={Platform.OS === 'ios' ? 'chevron-back' : 'arrow-back'} size={24} color={theme.colors.textPrimary} />
         </TouchableOpacity>
-        {downloads.length > 0 && (
-          <TouchableOpacity onPress={handleClearAll} hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }} accessibilityRole="button">
-            <Text style={[styles.clearText, { color: theme.colors.textSecondary, fontFamily: fonts.bodyMedium }]}>Remove all</Text>
-          </TouchableOpacity>
-        )}
+        <View style={styles.topActions}>
+          {bulk && (
+            <TouchableOpacity
+              onPress={() => { Haptics.selectionAsync().catch(() => {}); bulk.run(); }}
+              style={styles.topAction}
+              accessibilityRole="button"
+              accessibilityLabel={bulk.label}
+            >
+              <Ionicons name={bulk.icon} size={14} color={theme.colors.accent} />
+              <Text style={[styles.clearText, { color: theme.colors.accent, fontFamily: fonts.bodyMedium }]}>{bulk.label}</Text>
+            </TouchableOpacity>
+          )}
+          {downloads.length > 0 && (
+            <TouchableOpacity onPress={handleClearAll} style={styles.topAction} accessibilityRole="button">
+              <Text style={[styles.clearText, { color: theme.colors.textSecondary, fontFamily: fonts.bodyMedium }]}>Remove all</Text>
+            </TouchableOpacity>
+          )}
+        </View>
       </View>
 
       <View style={styles.heading}>
@@ -264,6 +297,8 @@ const DownloadRow = React.memo(function DownloadRow({ item, theme, sizeBytes, en
   const c = theme.colors;
   const fonts = theme.typography.fontFamily;
   const running = item.status === 'downloading';
+  const paused = item.status === 'paused';
+  const unfinished = running || paused;
   const failed = item.status === 'error';
   const playable = item.status === 'completed' && !!item.localUri;
   const progress = Math.max(0, Math.min(1, item.progress || 0));
@@ -287,10 +322,10 @@ const DownloadRow = React.memo(function DownloadRow({ item, theme, sizeBytes, en
   const bar = useSharedValue(progress);
   const barProxy = useRef({ v: progress }).current;
   useEffect(() => {
-    if (!running) return;
+    if (!unfinished) return;
     if (reduceMotion) { gsap.killTweensOf(barProxy); bar.value = progress; barProxy.v = progress; return; }
     tweenShared(bar, barProxy, progress, { duration: 0.9, ease: 'power1.out' });
-  }, [progress, running, reduceMotion, bar, barProxy]);
+  }, [progress, unfinished, reduceMotion, bar, barProxy]);
   useEffect(() => () => { gsap.killTweensOf(barProxy); }, [barProxy]);
   const barStyle = useAnimatedStyle(() => ({ width: `${bar.value * 100}%` }));
 
@@ -301,6 +336,7 @@ const DownloadRow = React.memo(function DownloadRow({ item, theme, sizeBytes, en
   let status: string;
   let statusColor = c.textSecondary;
   if (running) status = runningLabel(item);
+  else if (paused) status = pausedLabel(item);
   else if (failed) {
     status = item.error === 'Interrupted when the app closed'
       ? 'Stopped when the app closed. Tap to try again.'
@@ -317,7 +353,7 @@ const DownloadRow = React.memo(function DownloadRow({ item, theme, sizeBytes, en
 
   const percent = Math.floor(progress * 100);
   const preparing = running && (item.stage === 'waiting' || item.stage === 'finding') && progress === 0;
-  const a11y = [item.title, episode, running ? `${percent} percent` : '', status].filter(Boolean).join(', ');
+  const a11y = [item.title, episode, unfinished ? `${percent} percent` : '', status].filter(Boolean).join(', ');
 
   return (
     <Animated.View style={enterStyle}>
@@ -350,8 +386,8 @@ const DownloadRow = React.memo(function DownloadRow({ item, theme, sizeBytes, en
         </View>
 
         <View style={styles.trailing}>
-          {running ? (
-            <Text style={[styles.percent, { color: c.accent, fontFamily: fonts.hero }]}>
+          {unfinished ? (
+            <Text style={[styles.percent, { color: paused ? c.textSecondary : c.accent, fontFamily: fonts.hero }]}>
               {preparing ? '' : `${percent}%`}
             </Text>
           ) : playable ? (
@@ -359,28 +395,50 @@ const DownloadRow = React.memo(function DownloadRow({ item, theme, sizeBytes, en
               <Ionicons name="play" size={16} color="#FFF" style={{ marginLeft: 2 }} />
             </View>
           ) : null}
+          {unfinished && (
+            <TouchableOpacity
+              onPress={() => { Haptics.selectionAsync().catch(() => {}); if (paused) resumeDownload(item.key); else pauseDownload(item.key); }}
+              disabled={item.stage === 'finalizing'}
+              style={[styles.iconBtn, item.stage === 'finalizing' && { opacity: 0.35 }]}
+              accessibilityRole="button"
+              accessibilityLabel={paused ? `Resume ${item.title}` : `Pause ${item.title}`}
+            >
+              <Ionicons name={paused ? 'play' : 'pause'} size={20} color={c.textPrimary} />
+            </TouchableOpacity>
+          )}
           <TouchableOpacity
             onPress={() => onDelete(item)}
-            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+            style={styles.iconBtn}
             accessibilityRole="button"
-            accessibilityLabel={running ? `Stop downloading ${item.title}` : `Remove ${item.title}`}
+            accessibilityLabel={unfinished ? `Cancel downloading ${item.title}` : `Remove ${item.title}`}
           >
-            <Feather name={running ? 'x' : 'trash-2'} size={17} color={c.textMuted} />
+            <Feather name={unfinished ? 'x' : 'trash-2'} size={18} color={c.textMuted} />
           </TouchableOpacity>
         </View>
       </Pressable>
 
-      {running && (
+      {unfinished && (
         <View style={[styles.track, { backgroundColor: c.border }]}>
-          <Animated.View style={[styles.fill, { backgroundColor: c.accent }, barStyle]} />
+          <Animated.View style={[styles.fill, { backgroundColor: paused ? c.textMuted : c.accent }, barStyle]} />
         </View>
       )}
     </Animated.View>
   );
 });
 
+/** "Paused, 87 of 422 MB", plus why when it could not go on. */
+function pausedLabel(item: DownloadItem): string {
+  const done = item.downloadedBytes;
+  const total = item.totalBytes;
+  const size = done ? (total && total >= done ? `${bytesOf(done, total)} of ${formatBytes(total)}` : formatBytes(done)) : '';
+  const head = ['Paused', size].filter(Boolean).join(', ');
+  // The restart note already says "Paused": do not repeat it.
+  return item.note ? (/^Paused/.test(item.note) ? [item.note, size].filter(Boolean).join(', ') : `${head}. ${item.note}`) : head;
+}
+
 /** "25 min left, 87 of 422 MB, 226 KB/s", or what the download is waiting on. */
 function runningLabel(item: DownloadItem): string {
+  if (item.note && item.stage !== 'downloading') return item.note;
   if (item.waitingForNetwork) return 'Waiting for a connection';
   if (item.stage === 'waiting') return 'Queued';
   if (item.stage === 'finding') return 'Finding a stream';
@@ -421,6 +479,9 @@ const styles = StyleSheet.create({
     height: 44,
   },
   clearText: { fontSize: 14 },
+  topActions: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  topAction: { flexDirection: 'row', alignItems: 'center', gap: 5, minHeight: 44, paddingHorizontal: 10, justifyContent: 'center' },
+  iconBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   heading: { paddingHorizontal: 20, paddingTop: 12, paddingBottom: 8 },
   titleRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   title: { fontSize: 34, lineHeight: 40 },
@@ -441,8 +502,8 @@ const styles = StyleSheet.create({
   rowTitle: { fontSize: 16, lineHeight: 21 },
   episode: { fontSize: 14, lineHeight: 19 },
   status: { fontSize: 13, lineHeight: 18, fontVariant: ['tabular-nums'] },
-  trailing: { flexDirection: 'row', alignItems: 'center', gap: 16 },
-  percent: { fontSize: 26, lineHeight: 30, minWidth: 58, textAlign: 'right', fontVariant: ['tabular-nums'] },
+  trailing: { flexDirection: 'row', alignItems: 'center', gap: 2 },
+  percent: { fontSize: 22, lineHeight: 28, minWidth: 50, textAlign: 'right', fontVariant: ['tabular-nums'] },
   play: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
   track: { height: 2, borderRadius: 1, overflow: 'hidden', marginLeft: 66, marginBottom: 6 },
   fill: { height: '100%' },

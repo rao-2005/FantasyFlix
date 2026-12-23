@@ -16,8 +16,8 @@ export default function MainTabLayout() {
     const liquidGlass = parseInt(String(Platform.Version), 10) >= 26;
     return (
       <NativeTabs
-        // Remount when the mode flips: the native bar keeps the appearance it was built with.
-        key={isDark ? 'dark' : 'light'}
+        // No key per mode: remounting rebuilt every tab, so Home reloaded with new rows on each
+        // toggle. The bar follows the window's trait (see ThemeProvider) and the props below.
         // Top-level props for the bar itself (stable across navigation)
         backgroundColor={liquidGlass ? undefined : (isDark ? 'rgba(15, 15, 15, 0.4)' : 'rgba(255, 255, 255, 0.4)')}
         blurEffect={liquidGlass ? undefined : (isDark ? 'systemMaterialDark' : 'systemMaterialLight')}

@@ -61,13 +61,13 @@ export const AnimatedBottomSheet: React.FC<AnimatedBottomSheetProps> = ({
     });
   };
 
-  // Pan gesture runs on the UI thread — reads dismissThresholdSV directly (no stale closure)
+  // Drag-to-close, on the handle and title only: over the whole sheet it took every scroll of the
+  // list inside (seasons, episodes, servers) and moved the sheet instead.
+  // Runs on the UI thread — reads dismissThresholdSV directly (no stale closure)
   const panGesture = Gesture.Pan()
     .onChange((event) => {
-      const nextY = event.translationY < 0
-        ? event.translationY * 0.2  // rubber-band overdrag
-        : event.translationY;
-      translateY.value = nextY;
+      // Never above its resting place: that lifted the sheet off the bottom of the screen.
+      translateY.value = Math.max(0, event.translationY);
     })
     .onEnd((event) => {
       if (event.translationY > dismissThresholdSV.value || event.velocityY > 800) {
@@ -108,46 +108,48 @@ export const AnimatedBottomSheet: React.FC<AnimatedBottomSheetProps> = ({
         </Animated.View>
 
         {/* Bottom Sheet */}
-        <GestureDetector gesture={panGesture}>
-          <Animated.View
-            style={[
-              styles.sheet,
-              {
-                height: SHEET_HEIGHT,
-                backgroundColor: theme.colors.surface,
-                borderTopLeftRadius: theme.borderRadius.sheet,
-                borderTopRightRadius: theme.borderRadius.sheet,
-                borderTopWidth: 1,
-                borderLeftWidth: 0.5,
-                borderRightWidth: 0.5,
-                borderColor: theme.colors.rimLight,
-              },
-              sheetStyle,
-            ]}
-          >
-            {/* Grab handle */}
-            <View style={styles.handleContainer}>
-              <View style={[styles.handle, { backgroundColor: theme.colors.border }]} />
-            </View>
-
-            {/* Title */}
-            {title && (
-              <View style={styles.header}>
-                <Text
-                  style={[
-                    styles.titleText,
-                    { color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.hero },
-                  ]}
-                >
-                  {title}
-                </Text>
+        <Animated.View
+          style={[
+            styles.sheet,
+            {
+              height: SHEET_HEIGHT,
+              backgroundColor: theme.colors.surface,
+              borderTopLeftRadius: theme.borderRadius.sheet,
+              borderTopRightRadius: theme.borderRadius.sheet,
+              borderTopWidth: 1,
+              borderLeftWidth: 0.5,
+              borderRightWidth: 0.5,
+              borderColor: theme.colors.rimLight,
+            },
+            sheetStyle,
+          ]}
+        >
+          <GestureDetector gesture={panGesture}>
+            <View collapsable={false}>
+              {/* Grab handle */}
+              <View style={styles.handleContainer}>
+                <View style={[styles.handle, { backgroundColor: theme.colors.border }]} />
               </View>
-            )}
 
-            {/* Content */}
-            <View style={styles.content}>{children}</View>
-          </Animated.View>
-        </GestureDetector>
+              {/* Title */}
+              {title && (
+                <View style={styles.header}>
+                  <Text
+                    style={[
+                      styles.titleText,
+                      { color: theme.colors.textPrimary, fontFamily: theme.typography.fontFamily.hero },
+                    ]}
+                  >
+                    {title}
+                  </Text>
+                </View>
+              )}
+            </View>
+          </GestureDetector>
+
+          {/* Content */}
+          <View style={styles.content}>{children}</View>
+        </Animated.View>
       </GestureHandlerRootView>
     </Modal>
   );

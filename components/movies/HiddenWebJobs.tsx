@@ -17,6 +17,7 @@ const WIN = Dimensions.get('window');
 import WebView from 'react-native-webview';
 import { create } from 'zustand';
 import { MUTE_MEDIA_JS } from '../../constants/snifferScripts';
+import { acceptCineflixLink, CINEFLIX_PAGE, CINEFLIX_TIMEOUT_MS } from '../../api/cineflixCheck';
 
 type Settle = (data: any) => void;
 
@@ -32,6 +33,10 @@ interface Job {
   /** Called on timeout; its return value finishes the job. */
   onTimeout: () => any;
   timeoutMs: number;
+  /** Load `uri` inside an iframe of a blank page (FilmU's player only runs framed). */
+  framed?: boolean;
+  /** Survives cancelAllWebJobs(): a download in the background must outlive the player screen. */
+  keep?: boolean;
   resolve: Settle;
 }
 
@@ -64,7 +69,7 @@ function finish(job: Job, value: any) {
  * rest wait their turn (their timeout starts when they start, not when they were queued).
  */
 const MAX_PAGES = 3;
-const waiting: Array<{ run: () => void; drop: () => void }> = [];
+const waiting: Array<{ run: () => void; drop: () => void; keep?: boolean }> = [];
 let running = 0;
 function startNext() {
   while (running < MAX_PAGES && waiting.length) { running++; waiting.shift()!.run(); }
@@ -84,6 +89,7 @@ export function runWebJob<T>(opts: Omit<Job, 'id' | 'resolve'>): { promise: Prom
       },
       // Never started: resolve without touching the running count.
       drop: () => resolve(opts.onTimeout()),
+      keep: opts.keep,
     });
     startNext();
   });
@@ -96,11 +102,19 @@ export function runWebJob<T>(opts: Omit<Job, 'id' | 'resolve'>): { promise: Prom
   };
 }
 
-/** Cancel every job (the player went away). Running and queued jobs resolve with their timeout value. */
-export function cancelAllWebJobs() {
-  for (const w of waiting.splice(0)) w.drop();
-  for (const job of [...useJobs.getState().jobs]) finish(job, job.onTimeout());
+/**
+ * Cancel every job (the player went away). Running and queued jobs resolve with their timeout value.
+ * Jobs marked `keep` (downloads) stay unless `all` is set.
+ */
+export function cancelAllWebJobs(all = false) {
+  for (let i = waiting.length - 1; i >= 0; i--) {
+    if (all || !waiting[i].keep) waiting.splice(i, 1)[0].drop();
+  }
+  for (const job of [...useJobs.getState().jobs]) if (all || !job.keep) finish(job, job.onTimeout());
 }
+
+/** Rendition playlists of a master (alone they are silent or subtitle-only), never a mirror. */
+const CHILD_PLAYLIST = /\/(audio|subtitles?|subs)_[^/]*\.m3u8|\/(audio|subs|subtitles?)\/[^/]+\/index\.m3u8/i;
 
 const SNIFF_JS = `
 (function() {
@@ -109,17 +123,64 @@ const SNIFF_JS = `
   function post(u) {
     try { window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'FX_STREAM', url: u })); } catch (e) {}
   }
+  // CineFlix works through several sources one after the other and starts with vixsrc (limited and
+  // often refused). Links from that source are held back for the first 12 s (the page then tries the
+  // next source), after which the page is reloaded once and every source is allowed.
+  var CF = location.host === 'cineflix.click';
+  var cfT0 = 0;
+  if (CF) {
+    try { cfT0 = +sessionStorage.getItem('fxCfT0') || 0; if (!cfT0) { cfT0 = Date.now(); sessionStorage.setItem('fxCfT0', String(cfT0)); } } catch (e) { cfT0 = Date.now(); }
+    if (window.top === window) setTimeout(function() {
+      try { if (!sessionStorage.getItem('fxCfR')) { sessionStorage.setItem('fxCfR', '1'); location.reload(); } } catch (e) {}
+    }, Math.max(0, 12000 - (Date.now() - cfT0)));
+  }
+  function cfHeld(u) {
+    if (!CF || typeof u !== 'string' || Date.now() - cfT0 > 12000) return false;
+    var m = /\\/sp\\/hls\\/([^/.?]+)/.exec(u);
+    if (!m) return false;
+    try { return /\\/\\/vixsrc\\./.test(JSON.parse(atob(m[1].replace(/-/g, '+').replace(/_/g, '/'))).u || ''); } catch (e) { return false; }
+  }
+  var CF_BLOCKED = 'https://cineflix.click/sp/blocked';
   function check(u) {
+    if (cfHeld(u)) return;
     if (!u || typeof u !== 'string' || u.indexOf('http') !== 0) return;
-    if (/\\/audio\\/|audio\\.m3u8|_audio|-audio|\\/audios\\/|track\\/audio|\\.aac|\\.m4a|demo|preview|trailer/i.test(u)) return;
+    if (/\\/(audio|subtitles?|subs)_[^/]*\\.m3u8|\\/(audio|subs|subtitles?)\\/[^/]+\\/index\\.m3u8/i.test(u)) return;
+    if (u.indexOf('hakunaymatata') < 0 && /\\/audio\\/|audio\\.m3u8|_audio|-audio|\\/audios\\/|track\\/audio|\\.aac|\\.m4a|demo|preview|trailer/i.test(u)) return;
     if (/\\.m3u8/i.test(u) || (/\\.mp4/i.test(u) && !/init\\.mp4|\\/segment/i.test(u))) post(u);
   }
+  // hls.js fetches its playlists from a worker, which the fetch/XHR hooks below never see, but the
+  // page still hands the URL to loadSource(). Wrap it as soon as the library defines itself.
+  try {
+    var HlsRef = window.Hls;
+    Object.defineProperty(window, 'Hls', {
+      configurable: true,
+      get: function() { return HlsRef; },
+      set: function(v) {
+        HlsRef = v;
+        try {
+          var ls = v.prototype.loadSource;
+          v.prototype.loadSource = function(u) {
+            try { var abs = new URL(u, location.href).href; if (cfHeld(abs)) return ls.call(this, CF_BLOCKED); check(abs); } catch (e) {}
+            return ls.apply(this, arguments);
+          };
+        } catch (e) {}
+      }
+    });
+  } catch (e) {}
   var f = window.fetch;
-  if (f) window.fetch = function(i) { try { check(typeof i === 'string' ? i : (i && i.url)); } catch (e) {} return f.apply(this, arguments); };
+  if (f) window.fetch = function(i) { try { var fu = typeof i === 'string' ? i : (i && i.url); if (cfHeld(fu)) return Promise.reject(new TypeError('blocked')); check(fu); } catch (e) {} return f.apply(this, arguments); };
   var o = XMLHttpRequest.prototype.open;
-  XMLHttpRequest.prototype.open = function(m, u) { try { check(u); } catch (e) {} return o.apply(this, arguments); };
+  XMLHttpRequest.prototype.open = function(m, u) { try { if (cfHeld(u)) return o.call(this, m, CF_BLOCKED); check(u); } catch (e) {} return o.apply(this, arguments); };
   window.alert = function() {}; window.confirm = function() { return true; }; window.open = function() { return null; };
+  var seenRes = {};
   setInterval(function() {
+    try {
+      // Media element and player requests never pass through fetch/XHR hooks, but they are
+      // listed in the page's resource timing.
+      performance.getEntriesByType('resource').forEach(function(e) {
+        if (!seenRes[e.name]) { seenRes[e.name] = 1; check(e.name); }
+      });
+    } catch (e) {}
     try {
       document.querySelectorAll('video').forEach(function(v) {
         check(v.currentSrc || v.src);
@@ -142,22 +203,48 @@ true;
  * deadline. Never rejects; an empty list means nothing was found.
  */
 export function sniffEmbed(uri: string, timeoutMs = 12000): Promise<string[]> {
+  return sniffEmbedJob(uri, timeoutMs).promise;
+}
+
+/** As sniffEmbed, but can be cancelled (resolving at once with what was captured) and can be kept alive for a download. */
+export function sniffEmbedJob(uri: string, timeoutMs = 12000, keep = false): { promise: Promise<string[]>; cancel: () => void } {
   const found: string[] = [];
+  // CineFlix tries its sources one after the other, so it gets longer than the rest, and a link is
+  // taken only once it has passed the checks in api/cineflixCheck.ts.
+  const cineflix = CINEFLIX_PAGE.test(uri);
+  if (cineflix) timeoutMs = CINEFLIX_TIMEOUT_MS;
+  const checking = new Set<string>();
+  // FilmU's player (vidly.pro) redirects to /embed-only when opened directly; like any site that
+  // embeds it, give it a page with an iframe.
+  const framed = /^https:\/\/vidly\.pro\//i.test(uri);
   let quiet: ReturnType<typeof setTimeout> | null = null;
   const job = runWebJob<string[]>({
     uri,
     earlyScript: SNIFF_JS,
     timeoutMs,
+    keep,
+    framed,
     onTimeout: () => found.slice(),
     onMessage: (data) => {
       if (data?.type !== 'FX_STREAM' || !data.url || found.includes(data.url)) return undefined;
-      found.push(data.url);
-      if (quiet) clearTimeout(quiet);
-      quiet = setTimeout(() => job.finishNow(found.slice()), 900);
+      const take = (u: string) => {
+        if (found.includes(u)) return;
+        found.push(u);
+        if (quiet) clearTimeout(quiet);
+        quiet = setTimeout(() => job.finishNow(found.slice()), 900);
+      };
+      if (!cineflix) { take(data.url); return undefined; }
+      // Only master playlists of the relay are candidates; each is checked once.
+      if (!/\/sp\/hls\//.test(data.url) || checking.has(data.url)) return undefined;
+      checking.add(data.url);
+      acceptCineflixLink(data.url).then((ok) => { if (ok) take(data.url); });
       return undefined;
     },
   });
-  return job.promise.finally(() => { if (quiet) clearTimeout(quiet); });
+  return {
+    promise: job.promise.finally(() => { if (quiet) clearTimeout(quiet); }),
+    cancel: () => job.finishNow(found.slice()),
+  };
 }
 
 /**
@@ -187,7 +274,7 @@ export function HiddenWebJobsHost() {
     useHosts.setState((s) => ({ ids: [...s.ids, hostId] }));
     return () => {
       useHosts.setState((s) => ({ ids: s.ids.filter((id) => id !== hostId) }));
-      if (useHosts.getState().ids.length === 0) cancelAllWebJobs();
+      if (useHosts.getState().ids.length === 0) cancelAllWebJobs(true);
     };
   }, [hostId]);
   if (!primary || jobs.length === 0) return null;
@@ -203,7 +290,9 @@ export function HiddenWebJobsHost() {
           style={{ position: 'absolute', top: 0, left: 0, width: WIN.width, height: WIN.height, opacity: 0, zIndex: -9999 }}
         >
           <WebView
-            source={{ uri: job.uri }}
+            source={job.framed
+              ? { html: `<body style="margin:0"><iframe src="${job.uri.replace(/"/g, '%22')}" allow="autoplay; fullscreen; encrypted-media" style="border:0;width:100vw;height:100vh"></iframe></body>`, baseUrl: 'https://embed.invalid/' }
+              : { uri: job.uri }}
             userAgent={MOBILE_UA}
             javaScriptEnabled
             domStorageEnabled
@@ -218,14 +307,13 @@ export function HiddenWebJobsHost() {
             injectedJavaScriptForMainFrameOnly={false}
             onShouldStartLoadWithRequest={(req) => {
               const u = req.url;
-              if (u && u.startsWith('http') && /\.m3u8/i.test(u)) job.onMessage({ type: 'FX_STREAM', url: u });
+              // Some players (VidRift) jump to the next episode by themselves, which would make the
+              // sniffer capture the wrong episode's stream.
+              if (u && /autonext=1/i.test(u) && u !== job.uri) return false;
+              if (u && u.startsWith('http') && /\.m3u8/i.test(u) && !CHILD_PLAYLIST.test(u)) job.onMessage({ type: 'FX_STREAM', url: u });
               return true;
             }}
-            onLoadEnd={() => { try { fetch('http://localhost:8899/?DBG=loadEnd&u=' + encodeURIComponent(job.uri)); } catch {} }}
-            onError={(ev) => { try { fetch('http://localhost:8899/?DBG=error&u=' + encodeURIComponent(job.uri) + '&d=' + encodeURIComponent(JSON.stringify(ev.nativeEvent).slice(0, 200))); } catch {} }}
-            onHttpError={(ev) => { try { fetch('http://localhost:8899/?DBG=http&u=' + encodeURIComponent(job.uri) + '&c=' + ev.nativeEvent.statusCode); } catch {} }}
             onMessage={(e) => {
-              try { fetch('http://localhost:8899/?DBG=msg&m=' + encodeURIComponent(String(e.nativeEvent.data).slice(0, 300))); } catch {}
               let data: any;
               try { data = JSON.parse(e.nativeEvent.data); } catch { return; }
               const out = job.onMessage(data);

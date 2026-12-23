@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect } from 'react';
-import { Appearance } from 'react-native';
+import { Appearance, Platform } from 'react-native';
 import { useThemeStore, getThemeTokens, ThemeTokens } from '../themes';
 
 const ThemeContext = createContext<ThemeTokens>(getThemeTokens('purple'));
@@ -16,11 +16,19 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
    * keyboard, share sheets, text selection — reads the window's trait, not our tokens. Without
    * this the app could be in light mode while the tab bar stayed dark (and the other way round),
    * because the trait still said whatever the phone's own setting said.
+   *
+   * Not on Android: there it changes the activity's night mode, and phones that answer that with an
+   * activity restart threw the user out of the app and reloaded Home on every toggle. Nothing we
+   * draw on Android depends on it.
    */
   useEffect(() => {
-    Appearance.setColorScheme(isDark ? 'dark' : 'light');
-    return () => Appearance.setColorScheme(null);   // back to the phone's own setting
+    if (Platform.OS !== 'android') Appearance.setColorScheme(isDark ? 'dark' : 'light');
   }, [isDark]);
+
+  // Back to the phone's own setting when the app goes, not between two toggles.
+  useEffect(() => () => {
+    if (Platform.OS !== 'android') Appearance.setColorScheme(null);
+  }, []);
 
   return (
     <ThemeContext.Provider value={theme}>

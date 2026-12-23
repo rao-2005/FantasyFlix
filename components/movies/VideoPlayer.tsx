@@ -47,7 +47,6 @@ import {
   extractVidLinkStream,
   extractVidukiStream,
   getVidukiWasmExtractorScript, VIDUKI_BRIDGE_PAGE,
-  extractFilmuStream,
   fetchSubtitlesForTitle,
   ExtractedStreamData,
   SubtitleTrack,
@@ -56,6 +55,7 @@ import { runServerRace, RACEABLE_SERVERS, type ServerStatus } from '../../api/se
 import { HiddenWebJobsHost, sniffEmbed, runPageScript, cancelAllWebJobs } from './HiddenWebJobs';
 import { MUTE_MEDIA_JS } from '../../constants/snifferScripts';
 import { extractVidoraStream } from '../../api/vidoraExtraction';
+import { extractVidzeeForPlayer } from '../../api/vidzeeExtraction';
 import { fetchSegments, type Segments } from '../../api/segmentsApi';
 
 // The inline player is only shown in portrait, so size it from the screen's SHORT side. Reading
@@ -245,11 +245,7 @@ const SNIFFER_INJECTED_JS = `
                    url.indexOf('.css') === -1 && url.indexOf('demo') === -1;
       var isMp4 = url.indexOf('.mp4') !== -1 && url.indexOf('init.mp4') === -1 &&
                   url.indexOf('/segment') === -1 && url.indexOf('/hls/') === -1 && url.indexOf('demo') === -1;
-      var isTouStream = (url.indexOf('streams.toustream.xyz') !== -1 || url.indexOf('/tou/bp/') !== -1) &&
-                        url.indexOf('.jpg') === -1 && url.indexOf('.png') === -1 &&
-                        url.indexOf('.webp') === -1 && url.indexOf('/subtitles') === -1 && url.indexOf('/intro') === -1;
-
-      if (isM3u8 || isMp4 || isTouStream) {
+      if (isM3u8 || isMp4) {
         post({ type: 'STREAM_FOUND', url: url });
       }
       if ((url.indexOf('.vtt') !== -1 || url.indexOf('.srt') !== -1) && url.indexOf('wyzie') === -1) {
@@ -322,7 +318,7 @@ interface DirectExtractParams {
 /**
  * The servers with a direct REST extraction path, by id. These are plain `fetch` calls with no
  * WebView, which is what makes the parallel race in `api/serverRace.ts` possible: they can all run
- * at once. Everything else (cinesrc, vidplus, toustream, videasy, vidrush) needs the sniffer
+ * at once. Everything else (cinesrc, vidfast, filmu, vidstuck...) needs the sniffer
  * WebView, of which there is one, and so stays on the sequential path.
  *
  * Viduki is absent on purpose: it needs WebAssembly, and on a Hermes build without it the
@@ -331,10 +327,10 @@ interface DirectExtractParams {
  */
 const DIRECT_EXTRACTORS: Record<string, (p: DirectExtractParams) => Promise<ExtractedStreamData>> = {
   vaplayer: extractVaPlayerStream,
-  filmu: extractFilmuStream,
   vidrock: extractVidRockStream,
   vidlink: extractVidLinkStream,
   vidora: extractVidoraStream,
+  vidzee: extractVidzeeForPlayer,
 };
 if (typeof WebAssembly !== 'undefined') {
   DIRECT_EXTRACTORS.viduki = extractVidukiStream;
@@ -944,17 +940,31 @@ export function VideoPlayer({
   const providersReady = providers.length > 0;
 
   // Extractors that need a real browser page. Results use the same shape as the HTTP extractors.
+  const providerList_vidora = () => providersRef.current.find(p => p.id === 'vidora');
   const extractInWebView = {
     /** Sniff-only servers: load the embed in a hidden, muted page and capture its stream. */
-    sniff: async (provider?: ProviderConfig): Promise<ExtractedStreamData> => {
+    sniff: async (provider?: ProviderConfig, timeoutMs = 14000): Promise<ExtractedStreamData> => {
       if (!provider) return { success: false, providerId: 'unknown', error: 'Server is not configured' } as ExtractedStreamData;
       const template = mediaType === 'tv' ? (provider.tvUrl || provider.movieUrl) : provider.movieUrl;
       const url = buildEmbedUrl(template, { tmdbId, imdbId, season, episode });
-      const urls = await sniffEmbed(url, 14000);
+      // Masters first: a captured variant playlist (index-s1080p-…) has no quality or audio choice.
+      const rank = (u: string) => (/\/init-|init\.mp4|\/(audio|subtitles?|subs)_[^/]*\.m3u8|\/(audio|subs|subtitles?)\/[^/]+\/index\.m3u8/i.test(u) ? 3 : /master|\/playlist\//i.test(u) ? 0 : /index-s\d+p|video_\d+p|\/v\d+\/|audio_\d/i.test(u) ? 2 : 1);
+      const ranked = (await sniffEmbed(url, timeoutMs)).filter(u => rank(u) < 3).sort((a, b) => rank(a) - rank(b));
+      // With a master in hand, its video-only variants add nothing (alone they are silent).
+      const urls = ranked.some(u => rank(u) === 0) ? ranked.filter(u => rank(u) < 2) : ranked;
       if (urls.length === 0) return { success: false, providerId: provider.id, error: `No stream found on ${provider.name}` } as ExtractedStreamData;
       console.info(`[ParallelSearch] ${provider.name} sniffed ${urls.length} stream(s): ${urls[0]}`);
       const subtitles = await fetchSubtitlesForTitle({ tmdbId, imdbId, type: mediaType, season, episode, defaultSubs: [], providerId: provider.id, embedUrl: url });
       return { success: true, providerId: provider.id, streamUrls: urls, subtitles, embedUrl: url } as ExtractedStreamData;
+    },
+    /**
+     * Vidora: its hls.lol backends answer 403 to anything that is not its own page (checked
+     * 2026-12-23), so when they give nothing the embed page is sniffed like any other site.
+     */
+    vidora: async (): Promise<ExtractedStreamData> => {
+      const direct = await extractVidoraStream({ tmdbId, type: mediaType, season, episode, imdbId }).catch(() => null);
+      if (direct?.success && direct.streamUrls?.length) return direct;
+      return extractInWebView.sniff(providerList_vidora(), 22000);
     },
     viduki: async (): Promise<ExtractedStreamData> => {
       const result = await runPageScript<any>(
@@ -1022,6 +1032,7 @@ export function VideoPlayer({
       extract: (server) => {
         // Browser-only servers race through the hidden WebView pool (see HiddenWebJobs).
         if (server.id === 'viduki' && !DIRECT_EXTRACTORS.viduki) return extractInWebView.viduki();
+        if (server.id === 'vidora') return extractInWebView.vidora();
         if (DIRECT_EXTRACTORS[server.id]) return DIRECT_EXTRACTORS[server.id]({ tmdbId, type: mediaType, season, episode, imdbId });
         return extractInWebView.sniff(providerList.find(p => p.id === server.id));
       },
@@ -1066,7 +1077,7 @@ export function VideoPlayer({
   }, [notReleased]);
 
 
-  // Hidden background sniffer state for iframe-based providers (TouStream, CineSrc, VidSync, etc.)
+  // Hidden background sniffer state for iframe-based providers (CineSrc, FilmU, etc.)
   const [isSniffing, setIsSniffing] = useState(false);
   const [sniffingUrl, setSniffingUrl] = useState<string | null>(null);
   const snifferTimeoutRef = useRef<any>(null);
@@ -1413,55 +1424,21 @@ export function VideoPlayer({
       return () => { isCancelled = true; };
     }
 
-    // Strategy 1.6: FilmU Direct API
-    if (providerId === 'filmu') {
-      extractFilmuStream({
-        tmdbId,
-        type: mediaType,
-        season,
-        episode,
-        imdbId,
-      })
-        .then(res => {
-          if (isCancelled) return;
-          if (res.success && res.streamUrls && res.streamUrls.length > 0) {
-            setIsExtracting(false);
-            setExtractedStreamData(res);
-          } else {
-            if (!embedUrl) {
-              setIsExtracting(false);
-              setExtractError(res.error || 'Could not extract direct stream from FilmU');
-              return;
-            }
-            startSniffer(embedUrl);
-          }
-        })
-        .catch(err => {
-          if (isCancelled) return;
-          if (embedUrl) {
-            startSniffer(embedUrl);
-          } else {
-            setIsExtracting(false);
-            setExtractError(err.message || 'Stream extraction failed');
-          }
-        });
-      return () => { isCancelled = true; };
-    }
-
-    // VidFast: sniffed in a hidden page (as on desktop) and played in the custom player.
-    if (providerId === 'vidfast') {
+    // VidFast and FilmU (whose player runs only inside a frame, which the hidden page provides):
+    // sniffed in a hidden page, as on desktop, and played in the custom player.
+    if (providerId === 'vidfast' || providerId === 'filmu') {
       extractInWebView.sniff(selectedProvider).then(res => {
         if (isCancelled) return;
         setIsExtracting(false);
         if (res.success && res.streamUrls?.length) setExtractedStreamData(res);
-        else setExtractError(res.error || 'Could not extract a stream from VidFast');
+        else setExtractError(res.error || `Could not extract a stream from ${selectedProvider?.name || 'this server'}`);
       });
       return () => { isCancelled = true; };
     }
 
     // Strategy 1.7: Vidora Direct API (four parallel backends, multi-language)
     if (providerId === 'vidora') {
-      extractVidoraStream({ tmdbId, type: mediaType, season, episode, imdbId })
+      extractInWebView.vidora()
         .then(res => {
           if (isCancelled) return;
           if (res.success && res.streamUrls && res.streamUrls.length > 0) {
@@ -2101,7 +2078,7 @@ export function VideoPlayer({
                 // Filter out non-http URLs (about:srcdoc, blob:, data:, javascript:)
                 // to prevent them being passed to Linking.openURL which causes console warnings
                 if (!u || !u.startsWith('http')) return true;
-                if (u.includes('.m3u8') || u.includes('/playlist/') || u.includes('/tou/bp/') ||
+                if (u.includes('.m3u8') || u.includes('/playlist/') ||
                     (u.includes('.mp4') && !u.includes('init.mp4') && !u.includes('/segment'))) {
                   const isAudio = u.includes('/audio/') || u.includes('audio.m3u8') ||
                                   u.includes('_audio') || u.includes('-audio') ||
