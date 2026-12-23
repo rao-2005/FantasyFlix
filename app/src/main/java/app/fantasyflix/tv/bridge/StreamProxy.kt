@@ -3,6 +3,8 @@ package app.fantasyflix.tv.bridge
 import android.net.Uri
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.ByteArrayInputStream
@@ -23,7 +25,6 @@ import java.util.concurrent.TimeUnit
  * [register], mirroring Electron's `activeStreamHosts` / `hostReferers`.
  */
 object StreamProxy {
-
     const val CHROME_UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
             "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
@@ -33,13 +34,13 @@ object StreamProxy {
 
     /** Vidora's API and CDN hosts (all want the vidora.ac Referer/Origin). */
     private fun isVidoraHost(host: String) =
-        host.contains("vidora.ac") || host.contains("hls.lol") || host.contains("totallyacdn.cc") ||
+        host.contains("vidora.ac") || host.contains("hls.lol") || host.contains("totallyacdn.") ||
             host.contains("obj3.top") || host.contains("obj1.top") || host.contains("transcode.cfd") ||
             host.contains("vmpx.online")
 
     /** Vidora CDNs that serve TS segments labelled as HTML/JS to dodge scrapers. */
     private fun isVidoraSegmentHost(host: String) =
-        host.contains("totallyacdn.cc") || host.contains("transcode.cfd") ||
+        host.contains("totallyacdn.") || host.contains("transcode.cfd") ||
             host.contains("obj3.top") || host.contains("obj1.top")
 
     private val client: OkHttpClient = OkHttpClient.Builder()
@@ -53,15 +54,14 @@ object StreamProxy {
     private val activeStreamHosts: MutableSet<String> = Collections.synchronizedSet(
         hashSetOf(
             "vaplayer.ru", "streamdata.vaplayer.ru", "nextgencloudfabric.com",
-            "vidrock.net", "streamembed.cc", "cinesrc.st", "vidsync.xyz",
+            "vidrock.net", "streamembed.cc", "cinesrc.st",
             "vidlink.pro", "bcdn.hakunaymatata.com", "cacdn.hakunaymatata.com",
             "cdn.ngcorp.dad", "cdn1.ngcorp.dad", "celestialdreamer.lol",
             "polaroidfever.live", "crmseraph.site", "lucidmechanism.site",
             "p16-sg.tiktokcdn.com", "tiktokcdn.com", "p16-ttam-va.ibyteimg.com",
-            "ibyteimg.com", "toustream.xyz", "streams.toustream.xyz",
-            "videasy.to", "player.videasy.to", "api.speedracelight.com",
+            "ibyteimg.com",
             "viduki.net", "multilang-api.viduki.net", "luxki440das.com",
-            "slast430did.com", "embed.filmu.in", "filmu.in", "img.rousav.tech",
+            "slast430did.com", "vidly.pro", "embed.filmu.in", "filmu.in", "img.rousav.tech", "api.rousav.tech",
             "img.animecurx.tech", "box.filmu.in", "wormhole.filmu.in", "api.movy.lol",
             // Vidora (multi-language) API + CDNs
             "vidora.ac", "cdn.hls.lol", "stream.hls.lol", "shegu.hls.lol", "pal.hls.lol",
@@ -79,12 +79,14 @@ object StreamProxy {
             "multilang-api.viduki.net" to "https://viduki.net/",
             "luxki440das.com" to "https://slast430did.com",
             "slast430did.com" to "https://slast430did.com",
-            "embed.filmu.in" to "https://embed.filmu.in/",
-            "filmu.in" to "https://embed.filmu.in/",
-            "img.rousav.tech" to "https://embed.filmu.in/",
-            "img.animecurx.tech" to "https://embed.filmu.in/",
-            "box.filmu.in" to "https://embed.filmu.in/",
-            "wormhole.filmu.in" to "https://embed.filmu.in/",
+            "vidly.pro" to "https://vidly.pro/",
+            "api.rousav.tech" to "https://vidly.pro/",
+            "embed.filmu.in" to "https://vidly.pro/",
+            "filmu.in" to "https://vidly.pro/",
+            "img.rousav.tech" to "https://vidly.pro/",
+            "img.animecurx.tech" to "https://vidly.pro/",
+            "box.filmu.in" to "https://vidly.pro/",
+            "wormhole.filmu.in" to "https://vidly.pro/",
             "vidrock.net" to "https://vidrock.net/",
             "streamembed.cc" to "https://vidrock.net/",
             "cdn.ngcorp.dad" to "https://vidrock.net/",
@@ -98,15 +100,9 @@ object StreamProxy {
             "p16-ttam-va.ibyteimg.com" to "https://vidrock.net/",
             "ibyteimg.com" to "https://vidrock.net/",
             "cinesrc.st" to "https://cinesrc.st/",
-            "vidsync.xyz" to "https://vidsync.xyz/",
             "vidlink.pro" to "https://vidlink.pro/",
             "bcdn.hakunaymatata.com" to "https://vidlink.pro/",
             "cacdn.hakunaymatata.com" to "https://vidlink.pro/",
-            "toustream.xyz" to "https://toustream.xyz/tou/movies/550",
-            "streams.toustream.xyz" to "https://toustream.xyz/tou/movies/550",
-            "videasy.to" to "https://player.videasy.to/",
-            "player.videasy.to" to "https://player.videasy.to/",
-            "api.speedracelight.com" to "https://player.videasy.to/",
             "vidora.ac" to VIDORA_REFERER,
             "cdn.hls.lol" to VIDORA_REFERER,
             "stream.hls.lol" to VIDORA_REFERER,
@@ -121,8 +117,14 @@ object StreamProxy {
         )
     )
 
-    @Volatile
-    var lastTouStreamReferer: String = "https://toustream.xyz/tou/movies/550"
+    /**
+     * CDN hosts named by a playlist we served that no rule below covers. The desktop window runs with
+     * webSecurity off, so hls.js may read a segment from ANY host; here the WebView enforces CORS, and
+     * a server whose segments sit on a new CDN passed the native probe and then failed on every
+     * segment in the player. These hosts are proxied only to open CORS: like on desktop, they get no
+     * Referer/Origin.
+     */
+    private val playlistHosts: MutableSet<String> = Collections.synchronizedSet(HashSet())
 
     fun register(host: String?, referer: String?) {
         if (host.isNullOrBlank()) return
@@ -152,13 +154,10 @@ object StreamProxy {
         if (host.contains("tiktokcdn.com") || host.contains("ibyteimg.com") ||
             host.contains("ngcorp.dad") || host.contains("celestialdreamer") ||
             host.contains("polaroidfever") || host.contains("crmseraph") ||
-            host.contains("lucidmechanism") || host.contains("streamembed.cc") ||
+            host.contains("lucidmechanism") || host.contains("ngcloud.app") ||
+            host.contains("doomsday.mom") || host.contains("streamembed.cc") ||
             host.contains("vidrock.net")
         ) return Policy("https://vidrock.net/", "https://vidrock.net")
-
-        // 2b. VidEasy
-        if (host.contains("videasy.to") || host.contains("speedracelight.com"))
-            return Policy("https://player.videasy.to/", "https://player.videasy.to")
 
         // 2c. Viduki
         if (host.contains("multilang-api.viduki.net"))
@@ -166,9 +165,10 @@ object StreamProxy {
         if (host.contains("viduki.net") || host.contains("luxki440das") || host.contains("slast430did"))
             return Policy("https://slast430did.com", "https://viduki.net")
 
-        // 2d. FilmU
-        if (host.contains("filmu.in") || host.contains("rousav.tech") || host.contains("animecurx.tech"))
-            return Policy("https://embed.filmu.in/", "https://embed.filmu.in")
+        // 2d. FilmU (vidly.pro): its API and every CDN host answer 404 to any other Referer
+        if (host.contains("vidly.pro") || host.contains("filmu.in") || host.contains("rousav.tech") ||
+            host.contains("animecurx.tech")
+        ) return Policy("https://vidly.pro/", "https://vidly.pro")
 
         // 2d'. VidFast: its CDNs 403 without the VidFast page as Referer. Without this rule its
         // segments matched no host policy, went out bare, and a share of them 403'd — playback
@@ -184,16 +184,7 @@ object StreamProxy {
         if (host.contains("cinesrc.st") || host.contains("bright67.online"))
             return Policy("https://cinesrc.st/", "https://cinesrc.st")
 
-        // 5. TouStream
-        if (host.contains("toustream.xyz")) {
-            var ref = lastTouStreamReferer.ifEmpty { hostReferers[host] ?: "https://toustream.xyz/tou/movies/550" }
-            if (!ref.contains("/tou/") && !ref.contains("/watch/")) {
-                ref = lastTouStreamReferer.ifEmpty { "https://toustream.xyz/tou/movies/550" }
-            }
-            return Policy(ref, "https://toustream.xyz")
-        }
-
-        // 6. Other registered streaming hosts / HLS-looking paths
+        // 5. Other registered streaming hosts / HLS-looking paths
         if (activeStreamHosts.contains(host) || path.contains("/playlist/") ||
             path.contains("/hls/") || path.endsWith(".m3u8")
         ) {
@@ -203,6 +194,9 @@ object StreamProxy {
             }.getOrDefault("https://nextgencloudfabric.com")
             return Policy(if (ref.endsWith("/")) ref else "$ref/", origin)
         }
+
+        // 7. CDN named inside a served playlist
+        if (playlistHosts.contains(host)) return Policy(null, null, stripReferer = true)
         return null
     }
 
@@ -234,6 +228,38 @@ object StreamProxy {
         "Access-Control-Allow-Headers" to "*",
         "Access-Control-Expose-Headers" to "Content-Range, Accept-Ranges, Content-Length"
     )
+
+    private val uriAttr = Regex("URI=\"([^\"]+)\"")
+
+    /**
+     * Learn the hosts a playlist points at (see [playlistHosts]). When the playlist was reached through
+     * a redirect its relative URIs are made absolute: the WebView only knows the URL it asked for, so
+     * hls.js would resolve them against the wrong host.
+     */
+    private fun preparePlaylist(text: String, finalUrl: HttpUrl, redirected: Boolean): String {
+        // VidRift's segment hosts change names and answer 403 without the page's Referer.
+        val parentReferer = hostReferers[finalUrl.host]?.takeIf { it.contains("vidrift.net") }
+        fun visit(ref: String): String {
+            val abs = finalUrl.resolve(ref) ?: return ref          // data:, skd: ... stay as they are
+            if (parentReferer != null) register(abs.host, parentReferer)
+            else if (policyFor(Uri.parse(abs.toString())) == null) playlistHosts.add(abs.host)
+            return if (redirected) abs.toString() else ref
+        }
+        return text.lineSequence().joinToString("\n") { raw ->
+            val line = raw.trim()
+            when {
+                line.isEmpty() -> line
+                line.startsWith("#") ->
+                    if (line.contains("URI=\"")) uriAttr.replace(line) { "URI=\"${visit(it.groupValues[1])}\"" } else line
+                else -> visit(line)
+            }
+        }
+    }
+
+    /** Same learning for the native probe, so it sends what the player will send. */
+    fun learnPlaylist(text: String, url: String) {
+        url.toHttpUrlOrNull()?.let { preparePlaylist(text, it, false) }
+    }
 
     /** Perform the request natively with the correct headers; open CORS on the reply. */
     fun intercept(request: WebResourceRequest): WebResourceResponse? {
@@ -279,7 +305,20 @@ object StreamProxy {
             val disguisedVidoraSeg = isVidoraSegmentHost(host) &&
                 Regex("^(text/html|text/javascript|application/javascript)", RegexOption.IGNORE_CASE)
                     .containsMatchIn(ct)
-            if (disguisedVidoraSeg || host.contains("tiktokcdn.com") || host.contains("ibyteimg.com") ||
+            // A playlist is read whole (they are small); everything else is streamed through.
+            var stream = body?.byteStream() ?: ByteArrayInputStream(ByteArray(0))
+            var isPlaylist = false
+            if (body != null && resp.isSuccessful && request.method.equals("GET", ignoreCase = true)) {
+                val head = body.source().peek().let { p -> p.request(16); p.readUtf8(minOf(p.buffer.size, 16L)) }
+                if (head.trimStart('\uFEFF', ' ', '\r', '\n', '\t').startsWith("#EXTM3U")) {
+                    isPlaylist = true
+                    val finalUrl = resp.request.url
+                    val out = preparePlaylist(body.string(), finalUrl, finalUrl != uri.toString().toHttpUrlOrNull())
+                    stream = out.byteInputStream()
+                }
+            }
+            if (isPlaylist) mime = "application/vnd.apple.mpegurl"
+            else if (disguisedVidoraSeg || host.contains("tiktokcdn.com") || host.contains("ibyteimg.com") ||
                 (path.contains("/content/") && path.endsWith(".html")) ||
                 (path.contains("/hls/") && (path.endsWith(".jpg") || path.endsWith(".png") || path.endsWith(".jpeg"))) ||
                 path.contains("/obj/tos-")
@@ -291,6 +330,7 @@ object StreamProxy {
                 if (ln.startsWith("access-control-") || ln == "x-frame-options" ||
                     ln == "content-security-policy" || ln == "content-disposition" ||
                     ln == "content-encoding" || ln == "transfer-encoding" ||
+                    (isPlaylist && (ln == "content-length" || ln == "content-range")) ||
                     ln == "content-type" || ln == "x-content-type-options" || ln == "set-cookie"
                 ) continue
                 headers[name] = resp.header(name) ?: continue
@@ -299,12 +339,22 @@ object StreamProxy {
             headers.putAll(corsHeaders)
 
             var code = resp.code
+            // The WebView treats the stream it is given as the whole file even for a Range request (see
+            // SkipAheadStream), so every seek or refill of a direct MP4 from byte N > 0 failed and the
+            // picture froze after the first few seconds (VidStuck, VidLink MP4s).
+            if (code == 206 && !isPlaylist) {
+                val m = Regex("bytes (\\d+)-(\\d+)/(\\d+)").find(resp.header("Content-Range") ?: "")
+                val start = m?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+                val total = m?.groupValues?.get(3)?.toLongOrNull() ?: -1L
+                if (start > 0 && total > 0) {
+                    stream = SkipAheadStream(stream, start, total)
+                }
+            }
             if (code in 300..399) code = 200
             if (code < 100 || code > 599) code = 502
-            WebResourceResponse(
-                mime, charset, code,
-                resp.message.ifEmpty { "OK" }, headers, body?.byteStream()
-                    ?: ByteArrayInputStream(ByteArray(0))
+                WebResourceResponse(
+                mime, if (isPlaylist) "utf-8" else charset, code,
+                resp.message.ifEmpty { "OK" }, headers, stream
             )
         } catch (e: Exception) {
             android.util.Log.w("StreamProxy", "proxy failed ${uri}: ${e.message}")
@@ -326,4 +376,27 @@ object StreamProxy {
             else -> "application/octet-stream"
         }
     }
+}
+
+/**
+ * The WebView treats the stream it is given as the whole file: it asks [available] how big that is (a
+ * seek past it is refused, which failed every MP4 seek), then skip()s to the requested offset. This
+ * one reports the file's size and absorbs the first [skipFirst] bytes without reading, so a ranged
+ * answer from byte N can be handed over as the whole file.
+ */
+private class SkipAheadStream(
+    private val inner: java.io.InputStream, private var skipFirst: Long, total: Long
+) : java.io.InputStream() {
+    private var remaining = total
+    override fun skip(n: Long): Long {
+        if (n <= 0) return 0
+        val k = if (skipFirst > 0) minOf(n, skipFirst).also { skipFirst -= it } else inner.skip(n)
+        remaining -= k
+        return k
+    }
+    override fun read(): Int = inner.read().also { if (it >= 0) remaining-- }
+    override fun read(b: ByteArray, off: Int, len: Int): Int =
+        inner.read(b, off, len).also { if (it > 0) remaining -= it }
+    override fun available(): Int = minOf(remaining.coerceAtLeast(0L), Int.MAX_VALUE.toLong()).toInt()
+    override fun close() = inner.close()
 }

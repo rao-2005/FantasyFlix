@@ -12,6 +12,8 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewFeature
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
@@ -22,7 +24,7 @@ import java.net.URI
  * session.webRequest.onBeforeRequest).
  *
  * Loads a provider embed page in an invisible WebView, watches every request in
- * `shouldInterceptRequest` for HLS/MP4/TouStream/VidEasy stream URLs and
+ * `shouldInterceptRequest` for HLS/MP4 stream URLs and
  * subtitles, and auto-clicks play buttons. Resolves with the captured URLs
  * (1.2s after the first hit so mirror manifests can arrive) or null on timeout.
  * Must be constructed/started on the UI thread.
@@ -37,6 +39,8 @@ class StreamSniffer(
     val runId: String? = null,
     val tag: String? = null,                 // JS callback id; lets one sniff be cancelled individually
     private val onClosed: (() -> Unit)? = null,
+    /** CineFlix only: decides (off the UI thread) whether a relay link is a stream worth playing. */
+    private val acceptCandidate: ((String) -> Boolean)? = null,
     private val onResult: (JSONObject?) -> Unit
 ) {
     private val main = Handler(Looper.getMainLooper())
@@ -45,6 +49,10 @@ class StreamSniffer(
     @Volatile private var finished = false
     private var webView: WebView? = null
     private var clickRunnable: Runnable? = null
+    private var committed = false
+    private val isCineflix = embedUrl.startsWith("https://cineflix.click/")
+    private var cineflixLastResort = false
+    private val cineflixSeen: MutableSet<String> = java.util.Collections.synchronizedSet(HashSet())
 
     private val embedOrigin: String by lazy {
         runCatching { URI(embedUrl).let { "${it.scheme}://${it.authority}" } }.getOrDefault("")
@@ -65,6 +73,12 @@ class StreamSniffer(
             mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
             // Keep the default WebView UA (Electron sniffer didn't override it either,
             // avoiding Turnstile UA mismatches).
+            blockNetworkImage = true       // nobody sees this page: leave CPU and bandwidth to its player
+        }
+        // Older TV WebViews add "X-Requested-With: <app package>" to every request, which tells a
+        // provider it is not a browser. Electron sends no such header.
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+            runCatching { WebSettingsCompat.setRequestedWithHeaderOriginAllowList(wv.settings, emptySet()) }
         }
         wv.alpha = 0.01f
         wv.translationX = -6000f           // off-screen, but still "visible" so scripts run
@@ -79,7 +93,14 @@ class StreamSniffer(
             ): WebResourceResponse? {
                 val u = request.url.toString()
                 if (AdBlocker.shouldBlock(request.url.host)) return AdBlocker.BLOCKED_RESPONSE
-                if (isTracker(u)) return AdBlocker.BLOCKED_RESPONSE
+                if (isTracker(u) || isNextEpisode(u)) return AdBlocker.BLOCKED_RESPONSE
+                if (isCineflix && u.startsWith(CINEFLIX_RELAY)) {
+                    // CineFlix tries its sources in turn and starts with vixsrc (720p at most, often
+                    // refused): hold that one back until the others had their turn, as desktop does.
+                    if (!cineflixLastResort && cineflixSource(u).contains("//vixsrc.")) return AdBlocker.BLOCKED_RESPONSE
+                    offerCineflix(u)
+                    return null
+                }
                 inspect(u)
                 return null
             }
@@ -93,11 +114,19 @@ class StreamSniffer(
                 return true
             }
 
+            // The page is up: from here it gets the same 12s to produce a stream as on desktop.
+            override fun onPageCommitVisible(view: WebView, url: String) {
+                if (committed) return
+                committed = true
+                if (!isCineflix) main.postDelayed({ giveUp() }, RUN_MS)   // CineFlix has its own, longer limit
+            }
+
             override fun onPageFinished(view: WebView, url: String) {
                 view.evaluateJavascript(SPOOF_JS, null)
             }
 
-            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = false
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) =
+                isNextEpisode(request.url.toString())
 
             // Fail fast when the provider page itself is clearly gone, instead of waiting 12s.
             // Only unambiguous cases: 404/410 and connection/DNS failures on the MAIN frame.
@@ -126,8 +155,13 @@ class StreamSniffer(
         }
 
         // Provider main-frame loads should look like a normal page.
-        if (embedUrl.contains("toustream.xyz")) StreamProxy.lastTouStreamReferer = embedUrl
-        wv.loadUrl(embedUrl)
+        // FilmU's player (vidly.pro) plays only inside a frame, as on any site that embeds it; opened on
+        // its own it redirects to /embed-only. Same page the desktop sniffer builds.
+        if (embedUrl.startsWith("https://vidly.pro/")) {
+            val frame = "<body style=\"margin:0\"><iframe src=\"${embedUrl.replace("\"", "%22")}\" " +
+                "allow=\"autoplay; fullscreen; encrypted-media\" style=\"border:0;width:100vw;height:100vh\"></iframe>"
+            wv.loadDataWithBaseURL("https://embed.invalid/", frame, "text/html", "utf-8", null)
+        } else wv.loadUrl(embedUrl)
 
         // Auto-click play + read exposed stream URLs every 500ms.
         val r = object : Runnable {
@@ -140,13 +174,45 @@ class StreamSniffer(
         clickRunnable = r
         main.postDelayed(r, 500)
 
-        // Hard timeout: 12s.
-        main.postDelayed({
-            if (!finished) finish(streams.isNotEmpty())
-        }, 12_000)
+        // Ceiling from the start, page load included. A flat 12s was measured on a fast computer; a TV
+        // box can spend most of that just loading the page, and every server then read "No stream".
+        main.postDelayed({ giveUp() }, if (isCineflix) CINEFLIX_MAX_MS else MAX_MS)
+        if (isCineflix) main.postDelayed({
+            if (!finished) { cineflixLastResort = true; webView?.reload() }   // now vixsrc links are allowed too
+        }, 12_000L)
+    }
+
+    /** The address a CineFlix relay link stands for (base64url JSON in the link, field "u"). */
+    private fun cineflixSource(url: String): String = runCatching {
+        val part = url.substringBefore('?').substringAfterLast('/').substringBefore('.')
+        val json = String(android.util.Base64.decode(part, android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING), Charsets.UTF_8)
+        JSONObject(json).optString("u")
+    }.getOrDefault("")
+
+    private fun offerCineflix(u: String) {
+        val check = acceptCandidate ?: return
+        if (!cineflixSeen.add(u)) return                       // request thread; set only touched here
+        Thread {
+            val ok = runCatching { check(u) }.getOrDefault(false)
+            if (ok) main.post {
+                if (finished) return@post
+                synchronized(streams) { streams.add(u) }
+                finish(true)
+            }
+        }.start()
+    }
+
+    private fun giveUp() {
+        if (!finished) finish(synchronized(streams) { streams.isNotEmpty() })
     }
 
     // ── Request inspection (port of the onBeforeRequest `filter`) ─────────────
+    /** VidRift's page moves on to the next episode by itself; its stream must not be taken for this one's. */
+    private fun isNextEpisode(u: String) = u.contains("autonext=1") && u != embedUrl
+
+    /** Audio-only and subtitle playlists of a master: not something to play on their own. */
+    private val trackPlaylist = Regex("/(audio|subtitles)_[^/]*\\.m3u8|/(audio|subs)/[^/]+/index\\.m3u8")
+
     private fun isTracker(u: String) =
         u.contains("google-analytics.com") || u.contains("googlesyndication.com") ||
             u.contains("doubleclick.net") || u.contains("clarity.ms") || u.contains("popads")
@@ -159,25 +225,21 @@ class StreamSniffer(
         val isM3U8 = (u.contains(".m3u8") || u.contains("/playlist/")) &&
             !u.endsWith(".ts") && !u.endsWith(".m4s") && !u.endsWith(".html") &&
             !u.endsWith(".js") && !u.endsWith(".css") && !u.endsWith(".jpg") &&
-            !u.endsWith(".png") && !u.endsWith(".jpeg") && !u.contains("demo")
+            !u.endsWith(".png") && !u.endsWith(".jpeg") && !u.contains("demo") &&
+            !trackPlaylist.containsMatchIn(u)
 
-        val isDirectMp4 = u.contains(".mp4") && !u.contains("init.mp4") && !u.contains("demo") &&
+        val isDirectMp4 = u.contains(".mp4") && !u.contains("init.mp4") && !u.contains("/init-") && !u.contains("demo") &&
             !u.contains("/hls/") && !u.contains("/segment") && !u.endsWith(".ts")
 
-        val isTou = (u.contains("streams.toustream.xyz") || u.contains("/tou/bp/")) &&
-            !u.contains(".jpg") && !u.contains(".png") && !u.contains(".webp") &&
-            !u.contains("/subtitles") && !u.contains("/intro")
-
-        val isVidEasy = (u.contains("videasy.to") || u.contains("speedracelight.com")) &&
-            (u.contains(".m3u8") || u.contains(".mp4") || u.contains("/stream/"))
-
-        if (!(isM3U8 || isDirectMp4 || isTou || isVidEasy)) return
+        if (!(isM3U8 || isDirectMp4)) return
         val isNew = synchronized(streams) { if (streams.contains(u)) false else { streams.add(u); true } }
         if (!isNew) return
 
         registerHosts(u)
-        // Wait 1.2s for additional mirror/quality manifests, then resolve.
-        main.postDelayed({ if (!finished) finish(true) }, 1200)
+        // Wait for additional mirror/quality manifests, then resolve. A master playlist already lists
+        // its variants, so what follows it is mostly its own children: wait half as long (as desktop).
+        val settleMs = if (u.contains("master.m3u8", ignoreCase = true)) 600L else 1200L
+        main.postDelayed({ if (!finished) finish(true) }, settleMs)
     }
 
     private fun registerHosts(u: String) {
@@ -189,15 +251,6 @@ class StreamSniffer(
             if (streamHost.contains("ngcorp.dad") || streamHost.contains("celestialdreamer")) {
                 for (h in listOf("p16-sg.tiktokcdn.com", "tiktokcdn.com", "p16-ttam-va.ibyteimg.com", "ibyteimg.com"))
                     StreamProxy.register(h, "https://vidrock.net/")
-            }
-            if (streamHost.contains("toustream.xyz")) {
-                StreamProxy.lastTouStreamReferer = embedUrl
-                StreamProxy.register("streams.toustream.xyz", embedUrl)
-                StreamProxy.register("toustream.xyz", embedUrl)
-            }
-            if (streamHost.contains("videasy.to") || embedUrl.contains("videasy.to")) {
-                for (h in listOf("player.videasy.to", "videasy.to", "api.speedracelight.com"))
-                    StreamProxy.register(h, "https://player.videasy.to/")
             }
         }
     }
@@ -224,7 +277,7 @@ class StreamSniffer(
     private fun teardown(): Boolean {
         if (finished) return false
         finished = true
-        main.removeCallbacksAndMessages(null)          // click loop, 12s timeout, 1.2s settle timers
+        main.removeCallbacksAndMessages(null)          // click loop, timeouts, settle timers
         clickRunnable = null
         webView?.let { wv ->
             runCatching {
@@ -263,6 +316,16 @@ class StreamSniffer(
     }
 
     companion object {
+        /** Time a loaded page gets to request a stream. */
+        private const val RUN_MS = 12_000L
+
+        /** Longest a sniff may run in total. tv-extract.js SNIFF_CALL_TIMEOUT_MS must stay above this + the queue wait. */
+        private const val MAX_MS = 20_000L
+
+        /** CineFlix works through its sources one after the other, so it gets longer (desktop: 27 s). */
+        private const val CINEFLIX_MAX_MS = 27_000L
+        private const val CINEFLIX_RELAY = "https://cineflix.click/sp/hls/"
+
         private const val SPOOF_JS = """
             (function(){try{
               Object.defineProperty(document,'hidden',{get:function(){return false},configurable:true});

@@ -27,10 +27,9 @@
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
   var TMDB_API_KEY = '3bd196029e8addf396cb35cbe1692c7c';
   var VIDROCK_KEY_HEX = '7f3e9c2a8b5d1f4e6a9c3b7d2e5f8a1c4b6d9e2f5a8c1b4d7e9f2a5c8b1d4e7f';
-  /** Longest a sniff may take to answer: the native queue wait (25s) plus its own 12s run, rounded
-   *  up. Deliberately shorter than the renderer's own search deadline, so a lost sniff shows up as
-   *  that server failing rather than as the whole search timing out. */
-  var SNIFF_CALL_TIMEOUT_MS = 40000;
+  /** Longest a sniff may take to answer: the native queue wait (25s) plus its own run (20s at most).
+   *  Only a safety net for a lost callback; the native side always answers earlier than this. */
+  var SNIFF_CALL_TIMEOUT_MS = 47000;
 
   var log = {
     info: function () { try { console.log.apply(console, ['[TVExtract]'].concat([].slice.call(arguments))); } catch (e) {} },
@@ -59,10 +58,11 @@
   }
 
   // Persistent across runs (cheap to keep, expensive to rebuild).
-  var wasm = null; // {exp, fns}
+  var viduki = { exp: null, session: null };   // Viduki WASM functions + handshake
   var vidoraShared = { wasm: null, session: null, sessionPromise: null };   // Vidora PoW WASM + signed session
   var imdbCache = Object.create(null);     // 'type:tmdbId' -> imdb id ('' = none), shared by every run
   var imdbInFlight = Object.create(null);
+  var tmdbCache = Object.create(null);     // 'type:imdbId' -> tmdb id (0 = TMDB answered: unknown title)
 
   // ── Runs: one "run" = one parallel server race ───────────────────────────────
   var runs = Object.create(null);          // runId -> [ctx]
@@ -215,6 +215,26 @@
         });
     }
 
+    /** TMDB id of a title opened by IMDb id only: servers are addressed by TMDB id and answer tmdb=0 with
+     *  nothing. 0 is cached only when TMDB really answered, never after a network failure. */
+    async function getTmdbId(imdbId, type) {
+      var key = type + ':' + imdbId;
+      if (key in tmdbCache) return tmdbCache[key];
+      var bases = ['https://tmdb-proxy.rakshakraoemail.workers.dev/3/find/', 'https://api.themoviedb.org/3/find/'];
+      var answered = false;
+      for (var i = 0; i < bases.length; i++) {
+        try {
+          var d = (await httpGet(bases[i] + imdbId + '?api_key=' + TMDB_API_KEY + '&external_source=imdb_id', { timeout: 4000 })).data || {};
+          answered = true;
+          var first = function (l) { return Number(l && l[0] && l[0].id) || 0; };
+          var id = first(type === 'tv' ? d.tv_results : d.movie_results) || first(d.tv_results) || first(d.movie_results);
+          if (id > 0) return (tmdbCache[key] = id);
+        } catch (e) {}
+      }
+      if (answered) tmdbCache[key] = 0;
+      return 0;
+    }
+
     // ── Subtitles ───────────────────────────────────────────────────────────────
     var SUB_LANG = {
       pob: 'Portuguese (BR)', por: 'Portuguese', zho: 'Chinese (Simplified)', zht: 'Chinese (Traditional)',
@@ -258,22 +278,6 @@
 
       var chain = Promise.resolve();
 
-      if (p.providerId === 'toustream' || (p.embedUrl && p.embedUrl.indexOf('toustream.xyz') !== -1)) {
-        chain = chain.then(function () {
-          var subApi = p.type === 'tv'
-            ? 'https://streams.toustream.xyz/tou/subtitles?id=' + p.tmdbId + '&season=' + (p.season || 1) + '&episode=' + (p.episode || 1)
-            : 'https://streams.toustream.xyz/tou/subtitles?id=' + p.tmdbId;
-          return httpGet(subApi, { headers: { 'User-Agent': CHROME_UA, Referer: 'https://toustream.xyz/' }, timeout: 4500 })
-            .then(function (r) {
-              if (Array.isArray(r.data)) r.data.forEach(function (s) {
-                var url = s.file || s.url; if (!url) return;
-                var label = s.label || 'Subtitles';
-                push(label, label.toLowerCase().slice(0, 2), url);
-              });
-            }).catch(function (e) { log.warn('TouStream subtitles error', e.message); });
-        });
-      }
-
       chain = chain.then(function () {
         return p.imdbId || (p.tmdbId ? getImdbId(p.tmdbId, p.type) : undefined);
       }).then(function (imdbId) {
@@ -287,7 +291,18 @@
           { headers: { 'User-Agent': CHROME_UA, Accept: 'application/json' }, timeout: 6000 })
           .then(function (r) {
             var list = r.data && r.data.subtitles;
-            if (Array.isArray(list)) list.forEach(function (item) {
+            // Tracks are timed for ONE release; streams are nearly always WEB-DL / BluRay at 23.976 fps.
+            // Closest match first (lower = better), as on desktop, so each language keeps its best track.
+            function rank(it) {
+              var fps = Number(it.fpsMilli) || 0;
+              var rel = ((it.movieReleaseName || '') + ' ' + (it.subtitleFileName || '') + ' ' + (it.releaseFormat || '')).toLowerCase();
+              var score = fps >= 23900 && fps <= 24100 ? 0 : fps === 0 ? 2 : fps >= 24900 && fps <= 25100 ? 5 : 8;
+              if (/web[-. ]?dl|webrip|\bweb\b|amzn|nf\b|dsnp|hmax|atvp|blu-?ray|bdrip|brrip|remux/.test(rel)) score -= 3;
+              else if (/hdtv|pdtv|tvrip|dsr/.test(rel)) score += 2;
+              else if (/dvd|xvid|divx/.test(rel)) score += 3;
+              return score * 1000 - (Number(it.g) || 0);
+            }
+            if (Array.isArray(list)) list.slice().sort(function (a, b) { return rank(a) - rank(b); }).forEach(function (item) {
               if (!item.url) return;
               var langCode = item.lang || 'en';
               var langName = resolveSubLang(langCode);
@@ -297,7 +312,11 @@
               var key = label + '-' + langCode;
               if (seen[key]) return;
               seen[key] = 1;
-              result.push({ label: label, lang: langCode, url: item.url });
+              result.push({
+                label: label, lang: langCode, url: item.url,
+                fps: Number(item.fpsMilli) ? Number(item.fpsMilli) / 1000 : undefined,
+                release: item.movieReleaseName || item.subtitleFileName || undefined
+              });
             });
           }).catch(function (e) { log.warn('OpenSubtitles Stremio error', e.message); })
           .then(function () {
@@ -363,37 +382,63 @@
       }).then(function (plain) { return new TextDecoder().decode(plain); });
     }
 
-    // ── Viduki (WASM + Altcha) ──────────────────────────────────────────────────
+    // ── Viduki (WASM + Altcha) — port of desktop electron/ipc/vidukiExtractor.ts ─
+    // The site changed its format (2026-12-13): the manifest is {u: wasm url, e: [8 export names]},
+    // the names are mangled per build so they are addressed BY POSITION, and /pepper-key and the
+    // stream endpoints answer with one opaque JSON string (custom 64-char alphabet: a 4-byte header
+    // followed by the ciphertext) instead of a field-per-value object.
     var VID_MAIN = 'https://viduki.net';
     var VID_API = 'https://multilang-api.viduki.net';
-    // (wasm cache lives at module level so a race does not re-download it per run)
+    var FN = { alloc: 0, reset: 1, writeByte: 2, readByte: 3, verifyPepper: 4, decrypt: 6, clear: 7 };
+    var WIRE_ALPHABET = 'KXpN7W3G9CojEd825gusxeFMOJfYiVhcytIRmDnkTw4rS60HzAlQqZU1bLBaPv-_';
+    var PEPPER_TTL_MS = 4 * 60 * 1000;     // their own player keeps the pepper key this long
+    // (the wasm + session cache lives at module level so a race does not redo the handshake)
 
-    function getWasm() {
-      if (wasm) return Promise.resolve(wasm);
-      if (typeof WebAssembly === 'undefined') return Promise.reject(new Error('WebAssembly not supported'));
-      return nativeFetch(VID_MAIN + '/makima-manifest.json', { headers: { 'User-Agent': CHROME_UA, Referer: VID_MAIN + '/' } })
-        .then(function (r) {
-          if (!r.ok) throw new Error('Failed to load manifest: ' + r.status);
-          var manifest = r.json();
-          var wasmUrl = manifest.url.indexOf('http') === 0 ? manifest.url : VID_MAIN + manifest.url;
-          return nativeFetch(wasmUrl, { headers: { 'User-Agent': CHROME_UA, Referer: VID_MAIN + '/' }, binary: true, timeout: 30000 })
-            .then(function (w) {
-              if (!w.ok) throw new Error('Failed to load wasm: ' + w.status);
-              return WebAssembly.instantiate(w.arrayBuffer(), { env: { abort: function () { throw new Error('wasm abort'); } } });
-            }).then(function (res) {
-              wasm = { exp: res.instance.exports, fns: manifest.exports };
-              return wasm;
-            });
-        });
+    function splitWire(text) {
+      if (typeof text !== 'string') throw new Error('Bad Viduki envelope (expected a string)');
+      var out = new Uint8Array(Math.floor(text.length * 6 / 8)), acc = 0, bits = 0, len = 0;
+      for (var i = 0; i < text.length; i++) {
+        var v = WIRE_ALPHABET.indexOf(text.charAt(i));
+        if (v < 0) throw new Error('bad frame character in Viduki wire data');
+        acc = (acc << 6) | v;
+        bits += 6;
+        if (bits >= 8) { bits -= 8; out[len++] = (acc >> bits) & 255; }
+        acc &= (1 << bits) - 1;
+      }
+      if (len < 4) throw new Error('Viduki wire data too short');
+      return { header: out.subarray(0, 4), body: out.subarray(4, len) };
     }
-    function writeBytes(exp, fns, bytes) {
-      var ptr = exp[fns.alloc](bytes.length);
-      for (var i = 0; i < bytes.length; i++) exp[fns.writeByte](ptr, i, bytes[i]);
+
+    async function getWasm() {
+      if (viduki.exp) return viduki;
+      if (typeof WebAssembly === 'undefined') throw new Error('WebAssembly not supported');
+      var H = { 'User-Agent': CHROME_UA, Referer: VID_MAIN + '/' };
+      var r = await nativeFetch(VID_MAIN + '/makima-manifest.json', { headers: H });
+      if (!r.ok) throw new Error('Failed to load manifest: ' + r.status);
+      var manifest = r.json();
+      var names = manifest.e || manifest.exports, url = manifest.u || manifest.url;
+      if (typeof url !== 'string' || !url) throw new Error('Manifest has no wasm url');
+      if (!Array.isArray(names) || names.length < 8) throw new Error('Manifest exports unusable');
+      var w = await nativeFetch(url.indexOf('http') === 0 ? url : VID_MAIN + url, { headers: H, binary: true, timeout: 30000 });
+      if (!w.ok) throw new Error('Failed to load wasm: ' + w.status);
+      var inst = (await WebAssembly.instantiate(w.arrayBuffer(), { env: { abort: function () { throw new Error('wasm abort'); } } })).instance;
+      var fn = {};
+      Object.keys(FN).forEach(function (k) { fn[k] = inst.exports[names[FN[k]]]; });
+      ['alloc', 'reset', 'writeByte', 'readByte', 'verifyPepper', 'decrypt'].forEach(function (k) {
+        if (typeof fn[k] !== 'function') throw new Error('Viduki WASM is missing export ' + k);
+      });
+      viduki.exp = fn;
+      viduki.session = null;               // the pepper key lives inside the instance
+      return viduki;
+    }
+    function writeBytes(fn, bytes) {
+      var ptr = fn.alloc(bytes.length);
+      for (var i = 0; i < bytes.length; i++) fn.writeByte(ptr, i, bytes[i]);
       return ptr;
     }
-    function readBytes(exp, fns, ptr, len) {
+    function readBytes(fn, ptr, len) {
       var out = new Uint8Array(len);
-      for (var i = 0; i < len; i++) out[i] = exp[fns.readByte](ptr, i);
+      for (var i = 0; i < len; i++) out[i] = fn.readByte(ptr, i);
       return out;
     }
     function vidHeaders(extra) {
@@ -416,191 +461,86 @@
       });
     }
 
-    function extractViduki(p) {
-      var tmdbId = p.tmdbId, imdbId = p.imdbId, type = p.type, season = p.season || 1, episode = p.episode || 1;
-      var wasmCtx, nonce;
-      return getWasm().then(function (w) {
-        wasmCtx = w;
-        return getAltcha();
-      }).then(function (altcha) {
-        return nativeFetch(VID_API + '/bootstrap', { headers: vidHeaders({ 'X-Altcha': altcha }) });
-      }).then(function (boot) {
-        if (!boot.ok) throw new Error('Bootstrap failed: ' + boot.status);
-        nonce = boot.json().n;
-        if (!nonce) throw new Error('No nonce from bootstrap');
-        return getAltcha();
-      }).then(function (pepperAltcha) {
-        return nativeFetch(VID_API + '/pepper-key', { headers: vidHeaders({ 'X-Nonce': nonce, 'X-Altcha': pepperAltcha }) });
-      }).then(function (pepperRes) {
-        if (!pepperRes.ok) throw new Error('Pepper-key failed: ' + pepperRes.status);
-        var pepper = pepperRes.json();
-        var exp = wasmCtx.exp, fns = wasmCtx.fns;
-        if (fns.reset && exp[fns.reset]) exp[fns.reset]();
-        var noncePtr = writeBytes(exp, fns, hexToBytes(nonce));
-        var bucketArr = new Uint8Array(8);
-        new DataView(bucketArr.buffer).setBigInt64(0, BigInt(pepper.bucket), false);
-        var bucketPtr = writeBytes(exp, fns, bucketArr);
-        var ivPtr = writeBytes(exp, fns, hexToBytes(pepper.iv));
-        var ctBytes = hexToBytes(pepper.ct);
-        var ctPtr = writeBytes(exp, fns, ctBytes);
-        var tagPtr = writeBytes(exp, fns, hexToBytes(pepper.tag));
-        var ok = exp[fns.decryptPepper](noncePtr, nonce.length / 2, bucketPtr, 8, ivPtr, 12, ctPtr, ctBytes.length, tagPtr, 16);
-        if (ok <= 0) throw new Error('Failed to decrypt pepper key');
+    async function vidukiSession(fn) {
+      if (viduki.session && Date.now() - viduki.session.at < PEPPER_TTL_MS) return viduki.session;
+      var boot = await nativeFetch(VID_API + '/bootstrap', { headers: vidHeaders({ 'X-Altcha': await getAltcha() }) });
+      if (!boot.ok) throw new Error('Bootstrap failed: ' + boot.status);
+      var nonce = (boot.json() || {}).n;
+      if (typeof nonce !== 'string' || !/^[0-9a-f]{32}$/i.test(nonce)) throw new Error('Bad bootstrap nonce');
+      var pep = await nativeFetch(VID_API + '/pepper-key', { headers: vidHeaders({ 'X-Nonce': nonce, 'X-Altcha': await getAltcha() }) });
+      if (!pep.ok) throw new Error('Pepper-key failed: ' + pep.status);
+      var w = splitWire(pep.json()), nb = hexToBytes(nonce);
+      fn.reset();
+      var hp = writeBytes(fn, w.header), bp = writeBytes(fn, w.body), np = writeBytes(fn, nb);
+      if (!(fn.verifyPepper(hp, w.header.length, bp, w.body.length, np, nb.length) > 0)) throw new Error('Failed to load pepper key');
+      viduki.session = { nonce: nonce, at: Date.now() };
+      return viduki.session;
+    }
+    function clearVidukiSession(fn) {
+      viduki.session = null;
+      try { if (typeof fn.clear === 'function') fn.clear(); } catch (e) {}
+    }
 
-        var endpoint = type === 'tv'
-          ? '/tv/' + encodeURIComponent(tmdbId) + '/' + encodeURIComponent(season) + '/' + encodeURIComponent(episode)
-          : '/movie/' + encodeURIComponent(tmdbId);
-        var clientNonce = randomHex(16), requestId = randomHex(16);
-        log.info('Viduki fetching', VID_API + endpoint);
-        return nativeFetch(VID_API + endpoint, {
-          headers: vidHeaders({ 'X-Nonce': nonce, 'X-Client-Nonce': clientNonce, 'X-Request-Id': requestId })
-        }).then(function (streamRes) {
-          if (streamRes.ok || !imdbId) return { res: streamRes, cn: clientNonce, rid: requestId };
-          var imdbEndpoint = type === 'tv'
-            ? '/tv/' + encodeURIComponent(imdbId) + '/' + encodeURIComponent(season) + '/' + encodeURIComponent(episode)
-            : '/movie/' + encodeURIComponent(imdbId);
-          var cn2 = randomHex(16), rid2 = randomHex(16);
-          return nativeFetch(VID_API + imdbEndpoint, {
-            headers: vidHeaders({ 'X-Nonce': nonce, 'X-Client-Nonce': cn2, 'X-Request-Id': rid2 })
-          }).then(function (retry) {
-            return retry.ok ? { res: retry, cn: cn2, rid: rid2 } : { res: streamRes, cn: clientNonce, rid: requestId };
+    async function extractViduki(p) {
+      var type = p.type, season = p.season || 1, episode = p.episode || 1;
+      try {
+        var fn = (await getWasm()).exp;
+        // The reply only decrypts with the client nonce and request id that asked for it.
+        var ask = async function (id) {
+          var sess = await vidukiSession(fn);
+          var cn = randomHex(16), rid = randomHex(16);
+          var path = type === 'tv'
+            ? '/tv/' + encodeURIComponent(id) + '/' + encodeURIComponent(season) + '/' + encodeURIComponent(episode)
+            : '/movie/' + encodeURIComponent(id);
+          log.info('Viduki fetching', VID_API + path);
+          var res = await nativeFetch(VID_API + path, {
+            headers: vidHeaders({ 'X-Nonce': sess.nonce, 'X-Client-Nonce': cn, 'X-Request-Id': rid })
           });
-        });
-      }).then(function (o) {
-        if (!o.res.ok) throw new Error('Stream API failed: ' + o.res.status);
-        var env = o.res.json();
-        if (!env || env.v !== 1) throw new Error('Invalid envelope format');
-        var exp = wasmCtx.exp, fns = wasmCtx.fns;
-        var cn = hexToBytes(o.cn), sn = hexToBytes(env.sn);
-        var tb = new Uint8Array(8); new DataView(tb.buffer).setBigInt64(0, BigInt(env.tb), false);
-        var req = hexToBytes(o.rid), iv2 = hexToBytes(env.iv2), wk = hexToBytes(env.wk), tag2 = hexToBytes(env.tag2);
-        var iv1 = hexToBytes(env.iv1), ct = hexToBytes(env.ct), tag1 = hexToBytes(env.tag1);
-        var cnP = writeBytes(exp, fns, cn), snP = writeBytes(exp, fns, sn), tbP = writeBytes(exp, fns, tb),
-            reqP = writeBytes(exp, fns, req), iv2P = writeBytes(exp, fns, iv2), wkP = writeBytes(exp, fns, wk),
-            tag2P = writeBytes(exp, fns, tag2), iv1P = writeBytes(exp, fns, iv1), ctP = writeBytes(exp, fns, ct),
-            tag1P = writeBytes(exp, fns, tag1);
-        var outP = exp[fns.alloc](ct.length);
-        var len = exp[fns.decryptEnvelope](
-          cnP, cn.length, snP, sn.length, tbP, 8, reqP, req.length, iv2P, iv2.length, wkP, wk.length,
-          tag2P, tag2.length, iv1P, iv1.length, ctP, ct.length, tag1P, tag1.length, outP);
-        if (len <= 0) throw new Error('Envelope decryption failed');
-        var result = JSON.parse(new TextDecoder().decode(readBytes(exp, fns, outP, len)));
-        var streams = result.streams || [];
-        if (!Array.isArray(streams) || streams.length === 0) {
-          return { success: false, providerId: 'viduki', error: 'No multi-language streams returned by Viduki.' };
+          return { res: res, cn: cn, rid: rid };
+        };
+        var decrypt = function (o) {
+          var w = splitWire(o.res.json()), cn = hexToBytes(o.cn), rid = hexToBytes(o.rid);
+          fn.reset();
+          var hp = writeBytes(fn, w.header), bp = writeBytes(fn, w.body), cp = writeBytes(fn, cn), rp = writeBytes(fn, rid);
+          var out = fn.alloc(w.body.length);
+          var len = fn.decrypt(hp, w.header.length, bp, w.body.length, cp, cn.length, rp, rid.length, out);
+          if (!(len > 0)) throw new Error('Stream payload decryption failed');
+          return JSON.parse(new TextDecoder().decode(readBytes(fn, out, len)));
+        };
+
+        var o = await ask(p.tmdbId);
+        if (o.res.status === 401 || o.res.status === 403) {        // stale nonce / pepper: one new handshake
+          clearVidukiSession(fn);
+          o = await ask(p.tmdbId);
         }
-        var eng = streams.filter(function (s) { return s.language && s.language.toLowerCase() === 'english'; })[0];
-        var defaultLang = (eng && eng.language) || streams[0].language;
-        var active = streams.filter(function (s) { return s.language === defaultLang; })[0] || streams[0];
-        var urls = [active.url].concat(streams.filter(function (s) { return s.url !== active.url; }).map(function (s) { return s.url; }));
+        if (!o.res.ok && p.imdbId) {
+          var alt = await ask(p.imdbId);
+          if (alt.res.ok) o = alt;
+        }
+        if (!o.res.ok) throw new Error('Stream API failed: ' + o.res.status);
+        var result;
+        try { result = decrypt(o); }
+        catch (decErr) {                                           // the other sign of a stale pepper
+          clearVidukiSession(fn);
+          o = await ask(p.tmdbId);
+          if (!o.res.ok) throw new Error('Stream API failed on retry: ' + o.res.status);
+          result = decrypt(o);
+        }
+
+        var streams = Array.isArray(result.streams) ? result.streams : [];
+        if (!streams.length) return { success: false, providerId: 'viduki', error: 'No multi-language streams returned by Viduki.' };
+        var active = streams.filter(function (s) { return s.language && s.language.toLowerCase() === 'english'; })[0] || streams[0];
+        log.info('Viduki: ' + streams.length + ' language stream(s)');
         return {
           success: true, providerId: 'viduki', title: type === 'tv' ? 'Episode ' + episode : undefined,
-          streamUrls: urls, languages: streams, selectedLanguage: defaultLang
+          streamUrls: [active.url].concat(streams.filter(function (s) { return s.url !== active.url; }).map(function (s) { return s.url; })),
+          languages: streams, selectedLanguage: active.language
         };
-      }).catch(function (err) {
+      } catch (err) {
         log.warn('Viduki direct extraction error:', err.message);
-        wasm = null; // drop cached WASM so the next attempt starts clean
+        if (!ctx.cancelled) { viduki.exp = null; viduki.session = null; }   // start clean next time
         return { success: false, providerId: 'viduki', error: err.message || 'Failed to extract stream from Viduki' };
-      });
-    }
-
-    // ── FilmU ───────────────────────────────────────────────────────────────────
-    var FILMU = 'https://embed.filmu.in';
-    function filmuHeaders() {
-      return { Accept: 'application/json', Referer: FILMU + '/', Origin: FILMU, 'User-Agent': CHROME_UA };
-    }
-    function filmuLangName(s, mirrorCounter) {
-      var lower = ((s.name || '') + ' ' + (s.lang || '') + ' ' + (s.title || '')).trim().toLowerCase();
-      var map = [
-        ['hindi', 'hin', 'hi', 'Hindi'], ['tamil', 'tam', 'ta', 'Tamil'], ['telugu', 'tel', 'te', 'Telugu'],
-        ['kannada', 'kan', 'kn', 'Kannada'], ['malayalam', 'mal', 'ml', 'Malayalam'], ['bengali', 'ben', 'bn', 'Bengali']
-      ];
-      for (var i = 0; i < map.length; i++) {
-        if (lower.indexOf(map[i][0]) !== -1 || lower.indexOf(map[i][1]) !== -1 || lower === map[i][2]) return map[i][3];
       }
-      if (lower.indexOf('spanish') !== -1 || lower.indexOf('latino') !== -1 || lower === 'es') return 'Spanish';
-      if (lower.indexOf('portuguese') !== -1 || lower.indexOf('brasil') !== -1 || lower === 'pt') return 'Portuguese';
-      if (lower.indexOf('french') !== -1 || lower === 'fr') return 'French';
-      if (lower.indexOf('german') !== -1 || lower === 'de') return 'German';
-      if (lower.indexOf('italian') !== -1 || lower === 'it') return 'Italian';
-      if (lower.indexOf('japanese') !== -1 || lower === 'ja') return 'Japanese';
-      if (lower.indexOf('korean') !== -1 || lower === 'ko') return 'Korean';
-      if (lower.indexOf('russian') !== -1 || lower === 'ru') return 'Russian';
-      return 'English (Mirror ' + (mirrorCounter.n++) + ')';
-    }
-
-    function extractFilmu(p) {
-      var tmdbId = p.tmdbId, type = p.type, season = p.season || 1, episode = p.episode || 1;
-      var languages = [], streamUrls = [], subtitles = [];
-
-      var primary = (function () {
-        var ep = type === 'tv'
-          ? FILMU + '/api/singularity-tv?tmdb=' + encodeURIComponent(tmdbId) + '&s=' + encodeURIComponent(season) + '&e=' + encodeURIComponent(episode)
-          : FILMU + '/api/singularity-movie?id=' + encodeURIComponent(tmdbId);
-        return nativeFetch(ep, { headers: filmuHeaders() }).then(function (res) {
-          if (!res.ok) return;
-          var sources = (res.json() || {}).sources || [];
-          return sources.reduce(function (chain, s) {
-            return chain.then(function () {
-              if (!s.url) return;
-              streamUrls.push(s.url);
-              return nativeFetch(s.url, { headers: { Referer: FILMU + '/', Origin: FILMU, 'User-Agent': CHROME_UA } })
-                .then(function (mr) {
-                  var tracks = [];
-                  if (mr.ok) {
-                    var text = mr.text(), m;
-                    var audioRe = /#EXT-X-MEDIA:TYPE=AUDIO,[^\r\n]*NAME="([^"]+)"[^\r\n]*/gi;
-                    while ((m = audioRe.exec(text)) !== null) if (m[1] && tracks.indexOf(m[1]) === -1) tracks.push(m[1]);
-                    var subRe = /#EXT-X-MEDIA:TYPE=SUBTITLES,[^\r\n]*NAME="([^"]+)"[^\r\n]*URI="([^"]+)"/gi, sm;
-                    while ((sm = subRe.exec(text)) !== null) {
-                      var resolved = new URL(sm[2], s.url).href;
-                      subtitles.push({ label: sm[1], lang: sm[1].slice(0, 2).toLowerCase(), url: resolved.replace(/\.m3u8$/, '/00000.vtt') });
-                    }
-                  }
-                  return tracks;
-                }).catch(function (e) { log.warn('FilmU manifest parse error', e.message); return []; })
-                .then(function (tracks) {
-                  if (tracks.length > 0) {
-                    tracks.forEach(function (t) {
-                      languages.push({ language: t, url: s.url, headers: { Referer: FILMU + '/' }, type: s.type || 'm3u8' });
-                    });
-                  } else {
-                    languages.push({ language: 'English', url: s.url, headers: { Referer: FILMU + '/' }, type: s.type || 'm3u8' });
-                  }
-                });
-            });
-          }, Promise.resolve());
-        });
-      })().catch(function (e) { log.warn('FilmU singularity error', e.message); });
-
-      return primary.then(function () {
-        var vrPath = '/scrape/VidRock/' + type + '/' + tmdbId + '?tmdbId=' + tmdbId +
-          (type === 'tv' ? '&season=' + season + '&episode=' + episode : '');
-        return nativeFetch(FILMU + '/api/proxy?path=' + encodeURIComponent(vrPath), { headers: filmuHeaders() }).then(function (pr) {
-          if (!pr.ok) return;
-          var sources = (pr.json() || {}).sources || [];
-          var counter = { n: 2 };
-          sources.forEach(function (s) {
-            if (s.url && streamUrls.indexOf(s.url) === -1) {
-              streamUrls.push(s.url);
-              languages.push({ language: filmuLangName(s, counter), url: s.url, headers: { Referer: FILMU + '/' }, type: s.type || 'm3u8' });
-            }
-          });
-        }).catch(function (e) { log.warn('FilmU proxy error', e.message); });
-      }).then(function () {
-        if (streamUrls.length === 0) return { success: false, providerId: 'filmu', error: 'No direct streams found for FilmU' };
-        var seenL = {}, uniq = [];
-        languages.forEach(function (l) { if (!seenL[l.language]) { seenL[l.language] = 1; uniq.push(l); } });
-        var eng = uniq.filter(function (l) { return l.language.toLowerCase() === 'english'; })[0];
-        return {
-          success: true, providerId: 'filmu', title: type === 'tv' ? 'Episode ' + episode : undefined,
-          streamUrls: streamUrls, languages: uniq,
-          selectedLanguage: (eng && eng.language) || (uniq[0] && uniq[0].language) || 'English',
-          subtitles: subtitles
-        };
-      }).catch(function (err) {
-        return { success: false, providerId: 'filmu', error: err.message || 'Failed to extract stream from FilmU' };
-      });
     }
 
     // ── Vidora (multi-language) — port of desktop electron/ipc/vidoraExtractor.ts ─
@@ -1036,8 +976,12 @@
     }
 
     // ── Main extraction (port of handleStreamExtraction) ────────────────────────
-    function handleStreamExtraction(params) {
-      var providerId = params.providerId || 'vaplayer';
+    async function handleStreamExtraction(params) {
+      if (!(Number(params.tmdbId) > 0) && params.imdbId) {
+        var found = await getTmdbId(params.imdbId, params.type);
+        if (found > 0) params = Object.assign({}, params, { tmdbId: found });
+      }
+      var providerId = params.providerId || 'vidfast';
       var tmdbId = params.tmdbId, type = params.type;
       var season = params.season || 1, episode = params.episode || 1;
       var embedUrl = params.embedUrl, imdbId = params.imdbId;
@@ -1071,30 +1015,8 @@
         });
       }
 
-      // A3: FilmU
-      if (providerId === 'filmu') {
-        strategies = strategies.then(function (prev) {
-          if (prev) return prev;
-          return (imdbId ? Promise.resolve(imdbId) : getImdbId(tmdbId, type).catch(function () { return undefined; }))
-            .then(function (resolvedImdb) { return extractFilmu({ tmdbId: tmdbId, imdbId: resolvedImdb, type: type, season: season, episode: episode }); })
-            .then(function (res) {
-              if (!(res.success && res.streamUrls && res.streamUrls.length)) { log.warn('FilmU direct returned no streams, sniffer next'); return null; }
-              res.streamUrls.forEach(function (u) { regUrlHost(u, 'https://embed.filmu.in/'); });
-              (res.languages || []).forEach(function (it) {
-                if (it.url) regUrlHost(it.url, (it.headers && (it.headers.Referer || it.headers.referer)) || 'https://embed.filmu.in/');
-              });
-              return fetchSubtitlesForTitle({ tmdbId: tmdbId, imdbId: imdbId, type: type, season: season, episode: episode })
-                .catch(function () { return []; }).then(function (extra) {
-                  return { success: true, providerId: 'filmu', title: res.title, streamUrls: res.streamUrls,
-                    languages: res.languages, selectedLanguage: res.selectedLanguage,
-                    subtitles: (res.subtitles || []).concat(extra) };
-                });
-            });
-        });
-      }
-
       // A4: Vidora (multi-language) direct API
-      if (providerId === 'vidora') {
+      if (providerId === 'vidora' || providerId === 'atlantic') {   // atlantic.st is a front-end for the same backends
         strategies = strategies.then(function (prev) {
           if (prev) return prev;
           return extractVidora({ tmdbId: tmdbId, type: type, season: season, episode: episode }).then(function (res) {
@@ -1107,11 +1029,40 @@
             });
             return fetchSubtitlesForTitle({ tmdbId: tmdbId, imdbId: imdbId, type: type, season: season, episode: episode })
               .catch(function () { return []; }).then(function (extra) {
-                return { success: true, providerId: 'vidora', title: res.title, streamUrls: res.streamUrls,
+                return { success: true, providerId: providerId, title: res.title, streamUrls: res.streamUrls,
                   languages: res.languages, selectedLanguage: res.selectedLanguage,
                   subtitles: (res.subtitles || []).concat(extra) };
               });
           }).catch(function (err) { log.warn('Vidora direct failed:', err && err.message); return null; });
+        });
+      }
+
+      // A5: VidZee, one full stream per language (shim/vidzee.js, compiled from the desktop extractor)
+      if (providerId === 'vidzee' && window.FlixVidzee) {
+        strategies = strategies.then(function (prev) {
+          if (prev) return prev;
+          var fetchImpl = function (url, init) {
+            var h = (init && init.headers) || {};
+            return nativeFetch(String(url), { headers: h, timeout: 12000, binary: !!h.Range });
+          };
+          return window.FlixVidzee.extractVidzeeStream({
+            tmdbId: tmdbId, type: type, season: season, episode: episode, fetchImpl: fetchImpl, timeoutMs: 12000,
+            log: function (m) { log.info(m); }
+          }).then(function (res) {
+            if (!(res.success && res.languages && res.languages.length)) {
+              return { success: false, providerId: providerId, streamUrls: [], error: res.error || 'No working VidZee stream found' };
+            }
+            var langs = res.languages.slice().sort(function (a, b) {
+              return Number(b.language === res.selectedLanguage) - Number(a.language === res.selectedLanguage);
+            });
+            langs.forEach(function (it) { regUrlHost(it.url, (it.headers && it.headers.Referer) || 'https://player.vidzee.wtf/'); });
+            return fetchSubtitlesForTitle({ tmdbId: tmdbId, imdbId: imdbId, type: type, season: season, episode: episode })
+              .catch(function () { return []; }).then(function (extra) {
+                return { success: true, providerId: providerId, title: res.title,
+                  streamUrls: langs.map(function (l) { return l.url; }), languages: langs,
+                  selectedLanguage: res.selectedLanguage, subtitles: (extra || []).concat(res.subtitles || []) };
+              });
+          });
         });
       }
 
@@ -1167,7 +1118,7 @@
         });
       }
 
-      // C: sniffer fallback (TouStream, VidEasy, CineSrc, … and failed direct paths)
+      // C: sniffer fallback (CineSrc, FilmU, … and failed direct paths)
       return strategies.then(function (direct) {
         if (direct) return direct;
         return sniffStrategy();
@@ -1177,11 +1128,11 @@
         var targetEmbed = embedUrl;
         if (!targetEmbed) {
           var T = {
+            vidfast: ['https://vidfast.pro/tv/' + tmdbId + '/' + season + '/' + episode + '?autoplay=true', 'https://vidfast.pro/movie/' + tmdbId + '?autoplay=true'],
             vidrock: ['https://vidrock.net/tv/' + tmdbId + '/' + season + '/' + episode, 'https://vidrock.net/movie/' + tmdbId],
-            toustream: ['https://toustream.xyz/tou/tv/' + tmdbId + '/' + season + '/' + episode, 'https://toustream.xyz/tou/movies/' + tmdbId],
-            videasy: ['https://player.videasy.to/tv/' + tmdbId + '/' + season + '/' + episode, 'https://player.videasy.to/movie/' + tmdbId],
             viduki: ['https://viduki.net/2/tv/' + tmdbId + '/' + season + '/' + episode, 'https://viduki.net/2/movie/' + tmdbId],
-            filmu: ['https://embed.filmu.in/tv/' + tmdbId + '/' + season + '/' + episode, 'https://embed.filmu.in/movie/' + tmdbId],
+            filmu: ['https://vidly.pro/tv/' + tmdbId + '/' + season + '/' + episode, 'https://vidly.pro/movie/' + tmdbId],
+            cineflix: ['https://cineflix.click/embed/tv/' + tmdbId + '/' + season + '/' + episode + '?autoplay=1&muted=1', 'https://cineflix.click/embed/movie/' + tmdbId + '?autoplay=1&muted=1'],
             vidlink: ['https://vidlink.pro/tv/' + tmdbId + '/' + season + '/' + episode, 'https://vidlink.pro/movie/' + tmdbId],
             cinesrc: ['https://cinesrc.st/embed/tv/' + tmdbId + '/' + season + '/' + episode, 'https://cinesrc.st/embed/movie/' + tmdbId],
             vidora: ['https://vidora.ac/tv/' + tmdbId + '/' + season + '/' + episode + '?autoplay=true', 'https://vidora.ac/movie/' + tmdbId + '?autoplay=true']
@@ -1189,38 +1140,36 @@
           var pair = T[providerId] || ['https://vaplayer.ru/embed/tv/' + tmdbId + '/' + season + '/' + episode, 'https://vaplayer.ru/embed/movie/' + tmdbId];
           targetEmbed = type === 'tv' ? pair[0] : pair[1];
         }
-        if (providerId === 'toustream' || targetEmbed.indexOf('toustream.xyz') !== -1) {
-          try { FE.setTouReferer(targetEmbed); } catch (e) {}
-        }
-
         return nativeCall('sniffEmbed', targetEmbed).then(function (sniffed) {
           if (sniffed && sniffed.streamUrls && sniffed.streamUrls.length > 0) {
             log.info('Sniffer captured', sniffed.streamUrls.length, 'stream(s) for', providerId);
             sniffed.streamUrls.forEach(function (u) {
               try {
                 var h = new URL(u).host, origin = new URL(targetEmbed).origin;
-                regHost(h, (h.indexOf('toustream.xyz') !== -1 || targetEmbed.indexOf('toustream.xyz') !== -1) ? targetEmbed : origin);
+                regHost(h, origin);
               } catch (e) {}
             });
             return fetchSubtitlesForTitle({
               tmdbId: tmdbId, type: type, season: season, episode: episode,
               providerId: providerId, embedUrl: targetEmbed, defaultSubs: sniffed.subtitles
             }).catch(function () { return sniffed.subtitles || []; }).then(function (subs) {
-              // Viduki / FilmU: try a direct pass just to recover the language list.
+              // Viduki: try a direct pass just to recover the language list.
               var langPass = Promise.resolve(null);
-              if (providerId === 'viduki' || providerId === 'filmu') {
+              if (providerId === 'viduki') {
                 langPass = (imdbId ? Promise.resolve(imdbId) : getImdbId(tmdbId, type).catch(function () { return undefined; }))
                   .then(function (ri) {
                     var args = { tmdbId: tmdbId, imdbId: ri, type: type, season: season, episode: episode };
-                    return providerId === 'viduki' ? extractViduki(args) : extractFilmu(args);
+                    return extractViduki(args);
                   }).then(function (fresh) {
                     return (fresh.success && fresh.languages && fresh.languages.length) ? fresh : null;
                   }).catch(function () { return null; });
               }
+              // New servers may carry several audio renditions inside one HLS master.
+              if (['filmu', 'cineflix', 'vidrift', 'vidnest', 'vidstuck', 'vidy'].indexOf(providerId) !== -1) langPass = masterLanguages(sniffed.streamUrls, targetEmbed);
               return langPass.then(function (fresh) {
                 return {
                   success: true, providerId: providerId,
-                  streamUrls: fresh ? fresh.languages.map(function (l) { return l.url; }) : sniffed.streamUrls,
+                  streamUrls: fresh ? (fresh.mirrors || fresh.languages.map(function (l) { return l.url; })) : sniffed.streamUrls,
                   title: undefined, subtitles: subs,
                   languages: fresh ? fresh.languages : undefined,
                   selectedLanguage: fresh ? fresh.selectedLanguage : undefined
@@ -1233,15 +1182,43 @@
           .then(function (res) {
             if (res) return res;
             // In a parallel race (runId / noFallback) a server whose OWN extraction failed must say so:
-          // substituting VaPlayer's streams under this server's name gave dead servers a green tick
-          // and let VaPlayer win under many names. Manual single-server picks keep the fallback.
+          // substituting another server's streams under this server's name gave dead servers a green tick
+          // and let that server win under many names. Manual single-server picks keep the fallback.
           if (!params.noFallback && !params.runId &&
-              ['vidrush', 'vidrock', 'videasy', 'vidlink', 'filmu', 'vidora'].indexOf(providerId) !== -1) {
-              log.info('Provider', providerId, 'gave no direct streams, falling back to VaPlayer');
-              return handleStreamExtraction(Object.assign({}, params, { providerId: 'vaplayer' }));
+              ['vidrock', 'vidlink', 'filmu', 'vidora'].indexOf(providerId) !== -1) {
+              log.info('Provider', providerId, 'gave no direct streams, falling back to VidFast');
+              return handleStreamExtraction(Object.assign({}, params, { providerId: 'vidfast', embedUrl: undefined }));
             }
             return { success: false, providerId: providerId, error: 'Could not extract direct stream from ' + providerId + '.' };
           });
+      }
+
+      /** One language per audio track named in the HLS master; the player switches hls.js audio tracks. */
+      function masterLanguages(urls, page) {
+        var m = urls.filter(function (u) { return /\.m3u8|\/playlist\//i.test(u); })[0];
+        if (!m) return Promise.resolve(null);
+        var origin = new URL(page).origin;
+        return nativeFetch(m, { headers: { 'User-Agent': CHROME_UA, Referer: origin + '/', Origin: origin }, timeout: 6000 }).then(function (r) {
+          var names = [], text = r.text(), dflt;
+          text.split('\n').forEach(function (line) {
+            if (!/^#EXT-X-MEDIA:.*TYPE=AUDIO/i.test(line)) return;
+            var rawName = (line.match(/NAME="([^"]+)"/i) || [])[1];
+            var lang = (line.match(/LANGUAGE="([^"]+)"/i) || [])[1];
+            // Same function as the player (desktop src/utils/audioTrackLabel.ts): "Russian (SET Russia)".
+            var n = window.FlixAudioLabel ? window.FlixAudioLabel.audioTrackLabel(rawName, lang) : rawName;
+            if (n && names.indexOf(n) === -1) names.push(n);
+            if (n && /DEFAULT=YES/i.test(line)) dflt = n;
+          });
+          if (names.length < 2) return null;
+          // The master's own video-only variants were captured too; alone they have no sound.
+          var mirrors = urls.filter(function (u) {
+            var parts = new URL(u).pathname.split('/');
+            return u === m || (text.indexOf(parts.slice(-2).join('/')) === -1 && text.indexOf('\n' + parts[parts.length - 1]) === -1);
+          });
+          // English first, else the track the master marks DEFAULT=YES (the first listed may be German).
+          var english = names.filter(function (n) { return /^english\b/i.test(n); })[0];
+          return { mirrors: mirrors, selectedLanguage: english || dflt || names[0], languages: names.map(function (n) { return { language: n, url: m }; }) };
+        }).catch(function (e) { log.warn('Master audio list failed:', e.message); return null; });
       }
 
       function extractVaplayer() {
@@ -1301,22 +1278,30 @@
             return an && !bn ? -1 : (!an && bn ? 1 : 0);
           });
           var H = { 'User-Agent': CHROME_UA, Referer: 'https://vidrock.net/' };
+          // Dead TikTok mirrors answer 200 with a 70-byte PNG; a real segment fills the 1 KB asked for.
+          function realSegment(s) { return s.ok && s.bytes().length >= 512; }
+          function probeSegment(seg, headers) {
+            return nativeFetch(seg, { headers: headers, timeout: 4000, binary: true }).then(function (s) {
+              var ok = realSegment(s);
+              if (ok) regUrlHost(seg, 'https://vidrock.net/'); // segments live on another host that wants the same Referer
+              return ok;
+            });
+          }
           function probe(u) {
-            return nativeFetch(u, { headers: H, timeout: 2500 }).then(function (c) {
+            return nativeFetch(u, { headers: H, timeout: 4000 }).then(function (c) {
               if (!c.ok) return false;
               var lines = c.text().split('\n').filter(function (l) { return l.trim() && l.charAt(0) !== '#'; });
               if (lines.length === 0) return true;
               var first = new URL(lines[0], u).href;
               var segHeaders = { 'User-Agent': CHROME_UA, Referer: 'https://vidrock.net/', Range: 'bytes=0-1023' };
               if (first.indexOf('.m3u8') !== -1) {
-                return nativeFetch(first, { headers: H, timeout: 2500 }).then(function (sub) {
+                return nativeFetch(first, { headers: H, timeout: 4000 }).then(function (sub) {
                   var seg = sub.text().split('\n').filter(function (l) { return l.trim() && l.charAt(0) !== '#'; });
                   if (seg.length === 0) return true;
-                  return nativeFetch(new URL(seg[0], first).href, { headers: segHeaders, timeout: 2500, binary: true })
-                    .then(function (s) { return s.ok; });
+                  return probeSegment(new URL(seg[0], first).href, segHeaders);
                 });
               }
-              return nativeFetch(first, { headers: segHeaders, timeout: 2500, binary: true }).then(function (s) { return s.ok; });
+              return probeSegment(first, segHeaders);
             }).catch(function () { return false; });
           }
           return Promise.all(urls.map(function (u) { return probe(u).then(function (ok) { return ok ? u : null; }); }))
@@ -1352,7 +1337,6 @@
       if (os) target = 'https://subs5.strem.io/en/download/subencoding-stremio-utf8/src-api/file/' + os[1];
 
       var headers = { 'User-Agent': CHROME_UA, Accept: 'text/vtt, text/plain, */*' };
-      if (target.indexOf('toustream.xyz') !== -1) { headers.Referer = 'https://toustream.xyz/'; headers.Origin = 'https://toustream.xyz'; }
       return nativeFetch(target, { headers: headers, timeout: 10000 }).then(function (r) {
         if (!r.ok) throw new Error('Request failed with status code ' + r.status);
         return { success: true, data: r.text() };
@@ -1364,7 +1348,7 @@
 
     return {
       handleStreamExtraction: handleStreamExtraction, handleFetchSubtitle: handleFetchSubtitle, nativeFetch: nativeFetch,
-      fetchSubtitlesForTitle: fetchSubtitlesForTitle, measureQuality: measureQuality
+      fetchSubtitlesForTitle: fetchSubtitlesForTitle, getTmdbId: getTmdbId, measureQuality: measureQuality
     };
   }
 
@@ -1481,14 +1465,22 @@
       }, Math.max(1000, timeoutMs || 5000));
     });
     return Promise.race([createEngine(ctx).measureQuality(url, extra), limit])
-      .then(function (q) { clearTimeout(timer); return q || null; }, function () { clearTimeout(timer); return null; });
+      .then(function (q) {
+        clearTimeout(timer);
+        // No picture size means the number came from something that is not video (a dead mirror's
+        // 70-byte placeholder segments measured "0.85 Mbps at 0x0" and won the race). No opinion instead.
+        return q && q.width > 0 && q.height > 0 ? q : null;
+      }, function () { clearTimeout(timer); return null; });
   }
 
   /** Subtitles for a title, independent of the server that produced the stream (desktop stream:subtitles). */
   function subtitles(p) {
     p = p || {};
-    return shared.fetchSubtitlesForTitle({
-      tmdbId: p.tmdbId, imdbId: p.imdbId, type: p.type, season: p.season, episode: p.episode
+    var id = Number(p.tmdbId) > 0 || !p.imdbId ? Promise.resolve(p.tmdbId) : shared.getTmdbId(p.imdbId, p.type);
+    return id.then(function (tmdbId) {
+      return shared.fetchSubtitlesForTitle({
+        tmdbId: tmdbId, imdbId: p.imdbId, type: p.type, season: p.season, episode: p.episode
+      });
     }).catch(function () { return []; });
   }
 

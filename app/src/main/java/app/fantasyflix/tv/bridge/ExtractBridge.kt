@@ -29,7 +29,7 @@ import java.util.concurrent.TimeUnit
  *  - httpFetch   : HTTP with forbidden headers (Referer/Origin/UA), no CORS
  *                  (Electron's net.fetch / axios in the main process)
  *  - solveAltcha : fast SHA-256 proof-of-work (Node crypto in vidukiExtractor)
- *  - registerStreamHost / setTouReferer : the activeStreamHosts / hostReferers
+ *  - registerStreamHost : the activeStreamHosts / hostReferers
  *                  registry consumed by [StreamProxy]
  *  - sniffEmbed  : hidden-WebView network sniffer ([StreamSniffer]) replacing
  *                  the off-screen BrowserWindow sniffer
@@ -227,13 +227,6 @@ class ExtractBridge(
     fun streamHeaders(url: String): String =
         org.json.JSONObject(StreamProxy.probeHeaders(url) as Map<*, *>).toString()
 
-    @JavascriptInterface
-    fun setTouReferer(url: String) {
-        StreamProxy.lastTouStreamReferer = url
-        StreamProxy.register("streams.toustream.xyz", url)
-        StreamProxy.register("toustream.xyz", url)
-    }
-
     // ── Sniffer ───────────────────────────────────────────────────────────────
     // Each sniffer is a hidden 1280x720 WebView loading a full provider embed page: heavy.
     // Cap how many run at once (extra ones queue); the rest of a parallel race waits its turn
@@ -242,6 +235,13 @@ class ExtractBridge(
     private val activeSniffers = ArrayList<StreamSniffer>()      // UI thread only
     private val sniffQueue = ArrayDeque<QueuedSniff>()           // UI thread only
     private val ui = Handler(Looper.getMainLooper())
+
+    /** Fewer at once on small boxes: every sniffer is a full web player, and they slow each other down. */
+    private val maxSniffers: Int by lazy {
+        val mem = android.app.ActivityManager.MemoryInfo()
+        (activity.getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager).getMemoryInfo(mem)
+        if (mem.totalMem < 2_600_000_000L) MAX_SNIFFERS_LOW_RAM else MAX_CONCURRENT_SNIFFERS
+    }
 
     /**
      * Drop queued sniffs and ANSWER them. Every sniff the JS side starts waits on a callback that
@@ -257,7 +257,7 @@ class ExtractBridge(
     }
 
     private fun pumpSniffQueue() {                               // UI thread
-        while (activeSniffers.size < MAX_CONCURRENT_SNIFFERS && sniffQueue.isNotEmpty()) {
+        while (activeSniffers.size < maxSniffers && sniffQueue.isNotEmpty()) {
             val q = takeNextSniff() ?: break
             if (isCancelled(q.runId)) { emit(q.cb, null); continue }   // settle it; never leave JS waiting
             val holder = arrayOfNulls<StreamSniffer>(1)
@@ -266,7 +266,8 @@ class ExtractBridge(
                 onClosed = {
                     holder[0]?.let { activeSniffers.remove(it) }
                     pumpSniffQueue()
-                }
+                },
+                acceptCandidate = if (q.embedUrl.startsWith("https://cineflix.click/")) { u -> acceptCineflix(u, q.runId) } else null
             ) { res -> emit(q.cb, res) }
             holder[0] = sn
             activeSniffers.add(sn)
@@ -295,7 +296,7 @@ class ExtractBridge(
             if (closed) return@runOnUiThread   // posted before onDestroy: no WebView on a dead window
             val q = QueuedSniff(embedUrl, cb, runId, priority)
             sniffQueue.addLast(q)
-            // Waiting for a slot is itself bounded. A running sniffer has its own 12s timeout, but
+            // Waiting for a slot is itself bounded. A running sniffer has its own timeout, but
             // a queued one had none, so anything that held a slot held this callback with it.
             ui.postDelayed({ if (sniffQueue.remove(q)) emit(q.cb, null) }, SNIFF_QUEUE_TIMEOUT_MS)
             pumpSniffQueue()
@@ -347,7 +348,7 @@ class ExtractBridge(
 
     // ── Probe ─────────────────────────────────────────────────────────────────
     private class ProbeResult(val index: Int, val ok: Boolean, val reason: String?)
-    private class Fetched(val code: Int, val bytes: ByteArray)
+    private class Fetched(val code: Int, val bytes: ByteArray, val url: String)   // url: after redirects
 
     /** One bounded GET using the playback header policy (+ extractor headers). */
     private fun probeGet(
@@ -371,11 +372,45 @@ class ExtractBridge(
                     src.request(limit.toLong())        // read at most `limit` bytes, then close
                     src.buffer.readByteArray(minOf(src.buffer.size, limit.toLong()))
                 } else ByteArray(0)
-                Fetched(resp.code, bytes)
+                Fetched(resp.code, bytes, resp.request.url.toString())
             }
         } finally {
             calls.remove(call)
             untrack(runId, call)
+        }
+    }
+
+    /**
+     * CineFlix relay link: a MASTER playlist whose key (if any) answers 200 and whose first segment
+     * passes the same probe the player gets (the 70-byte PNG of dead mirrors fails it). Same rules as
+     * desktop acceptCineflix. Runs on a worker thread.
+     */
+    private fun acceptCineflix(u: String, runId: String?): Boolean {
+        StreamProxy.register("cineflix.click", "https://cineflix.click/")
+        val deadline = System.nanoTime() + 15_000L * 1_000_000L
+        val calls: MutableSet<Call> = Collections.synchronizedSet(HashSet())
+        try {
+            val master = probeGet(u, null, deadline, false, 64 * 1024, calls, runId)
+            val text = String(master.bytes, Charsets.UTF_8)
+            val variant = Regex("#EXT-X-STREAM-INF[^\\n]*\\n\\s*([^#\\s]\\S*)").find(text)?.groupValues?.get(1)
+            android.util.Log.d("CineFlix", "candidate HTTP ${master.code}${if (variant == null) ", no variants" else ""}")
+            if (master.code != 200 || variant == null) return false
+            StreamProxy.learnPlaylist(text, master.url)
+            val media = resolveUrl(master.url, variant) ?: return false
+            val mediaText = String(probeGet(media, null, deadline, false, 32 * 1024, calls, runId).bytes, Charsets.UTF_8)
+            val key = Regex("#EXT-X-KEY:[^\\n]*URI=\"([^\"]+)\"").find(mediaText)?.groupValues?.get(1)
+            if (key != null) {
+                val k = resolveUrl(media, key) ?: return false
+                if (probeGet(k, null, deadline, false, 64, calls, runId).code != 200) return false
+            }
+            val ok = probeOne(0, u, null, deadline, calls, runId)
+            if (!ok.ok) android.util.Log.d("CineFlix", "candidate refused: ${ok.reason}")
+            return ok.ok
+        } catch (e: Exception) {
+            android.util.Log.d("CineFlix", "candidate rejected: ${e.message}")
+            return false
+        } finally {
+            calls.toList().forEach { runCatching { it.cancel() } }
         }
     }
 
@@ -417,7 +452,8 @@ class ExtractBridge(
                 return if (first.bytes.isNotEmpty() && !text.startsWith("<")) ProbeResult(index, true, null)
                 else fail("not a playlist")
             }
-            var base = url
+            var base = first.url
+            StreamProxy.learnPlaylist(text, base)
             if (text.contains("#EXT-X-STREAM-INF")) {                     // master → first variant
                 val variant = firstUriAfter(text, "#EXT-X-STREAM-INF") ?: return fail("empty master")
                 val vUrl = resolveUrl(base, variant) ?: return fail("bad variant url")
@@ -425,7 +461,8 @@ class ExtractBridge(
                 if (v.code !in 200..299) return fail("variant http ${v.code}")
                 text = String(v.bytes, Charsets.UTF_8).trimStart('\uFEFF', ' ', '\n', '\r', '\t')
                 if (!text.startsWith("#EXTM3U")) return fail("variant not a playlist")
-                base = vUrl
+                base = v.url
+                StreamProxy.learnPlaylist(text, base)
             }
             val segRef = firstUriLine(text)
             val mapRef = Regex("#EXT-X-MAP:[^\\n]*URI=\"([^\"]+)\"").find(text)?.groupValues?.get(1)
@@ -433,7 +470,15 @@ class ExtractBridge(
             val segUrl = resolveUrl(base, target) ?: return fail("bad segment url")
             val seg = probeGet(segUrl, extra, deadlineNs, true, 2048, calls, runId)
             if (seg.code != 200 && seg.code != 206) return fail("segment http ${seg.code}")
-            return if (seg.bytes.isNotEmpty()) ProbeResult(index, true, null) else fail("empty segment")
+            if (seg.bytes.isEmpty()) return fail("empty segment")
+            // Same verdicts the player would reach: an error page, or the 70-byte PNG that dead TikTok
+            // mirrors answer with 200, is not video. (A real segment fills the 2 KB asked for.)
+            if (segRef != null) {
+                if (seg.bytes.size < 512) return fail("placeholder segment")
+                if (Regex("^\\s*<(!doctype|html)", RegexOption.IGNORE_CASE)
+                        .containsMatchIn(String(seg.bytes, 0, 256, Charsets.ISO_8859_1))) return fail("segment is a web page")
+            }
+            return ProbeResult(index, true, null)
         } catch (e: java.io.IOException) {
             val m = e.message ?: ""
             return fail(
@@ -511,10 +556,12 @@ class ExtractBridge(
         /**
          * Hidden sniffer WebViews allowed at once; more queue. Was 2: with ~8 servers falling back to
          * a sniff, the later ones sat in the queue (up to [SNIFF_QUEUE_TIMEOUT_MS]) and looked like
-         * servers checked one after another. 6 lets the whole race start together; lower this if a
-         * low-RAM box struggles.
+         * servers checked one after another. 6 lets the whole race start together.
          */
         private const val MAX_CONCURRENT_SNIFFERS = 6
+
+        /** The same for boxes with about 2 GB of RAM or less. */
+        private const val MAX_SNIFFERS_LOW_RAM = 4
 
         /** How long a sniff may wait for a slot before it is answered with "nothing found". */
         private const val SNIFF_QUEUE_TIMEOUT_MS = 25_000L

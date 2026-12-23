@@ -52,6 +52,16 @@ echo "$DESKTOP_REV" > "$WWW/desktop-rev.txt"
 # 2) Shim files
 mkdir -p "$WWW/shim"
 cp "$HERE/web-shim/"*.js "$WWW/shim/"
+# VidZee's extractor is plain fetch code: the desktop's own file is compiled, not ported by hand.
+(cd "$DESKTOP_DIR" && node -e '
+require("esbuild").buildSync({ entryPoints: ["electron/ipc/vidzeeExtractor.ts"], bundle: true,
+  format: "iife", globalName: "FlixVidzee", target: "chrome80", outfile: process.argv[1] });
+' "$WWW/shim/vidzee.js")
+# Track names: the desktop's own function, so the list built here reads exactly like the player's.
+(cd "$DESKTOP_DIR" && node -e '
+require("esbuild").buildSync({ entryPoints: ["src/utils/audioTrackLabel.ts"], bundle: true,
+  format: "iife", globalName: "FlixAudioLabel", target: "chrome80", outfile: process.argv[1] });
+' "$WWW/shim/audiolabel.js")
 
 # 3) Inject shim scripts right after <head> so they run before the module bundle.
 INDEX="$WWW/index.html"
@@ -63,6 +73,8 @@ let html = fs.readFileSync(file, 'utf8');
 const tags =
   '\n    <script src="./shim/tv-bridge.js"></script>' +
   '\n    <script src="./shim/tv-downloads.js"></script>' +
+  '\n    <script src="./shim/vidzee.js"></script>' +
+  '\n    <script src="./shim/audiolabel.js"></script>' +
   '\n    <script src="./shim/tv-extract.js"></script>' +
   '\n    <script src="./shim/tv-calls.js"></script>' +
   '\n    <script src="./shim/spatial-nav.js"></script>' +

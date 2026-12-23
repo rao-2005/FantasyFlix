@@ -70,6 +70,17 @@
     'html[data-platform="tv"] .poster-card-overlay{display:none !important;}' +
     // The focus ring follows the element's corners; these tiles had square ones.
     'html[data-platform="tv"] .landscape-tile{border-radius:14px;}' +
+    // Server lists in two columns, first half left and second half right, so all of them show at once.
+    'html[data-platform="tv"] .ss-block{width:min(820px,86%);}' +
+    'html[data-platform="tv"] .rec-panel{max-width:820px !important;}' +
+    'html[data-platform="tv"] .ss-list,html[data-platform="tv"] .rec-list{columns:2;column-gap:40px;max-height:none;overflow:visible;}' +
+    'html[data-platform="tv"] .ss-row,html[data-platform="tv"] .rec-row{break-inside:avoid;}' +
+    // Ten rows a side have to fit a 540px high TV page below the player's top bar.
+    'html[data-platform="tv"] .ss-screen{padding-bottom:20px;}' +
+    'html[data-platform="tv"] .ss-progress{margin-bottom:18px;}' +
+    'html[data-platform="tv"] .ss-sub{margin-bottom:14px;}' +
+    'html[data-platform="tv"] .ss-row{min-height:29px;}' +
+    'html[data-platform="tv"] .rec-row{padding-top:5px !important;padding-bottom:5px !important;}' +
     // No scrollbars / text selection / tap flash on a TV.
     'html[data-platform="tv"] ::-webkit-scrollbar{display:none;}' +
     'html[data-platform="tv"]{-webkit-tap-highlight-color:transparent;overscroll-behavior:none;}' +

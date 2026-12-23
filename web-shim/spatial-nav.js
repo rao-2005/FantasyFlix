@@ -262,6 +262,27 @@
 
     var cr = rectOf(current), cc = center(cr);
     var scored = [];
+
+    // Server list in two columns (failure screens): Up from the top row of EITHER column goes to the
+    // buttons above the list, the one nearest sideways. Scoring alone sent the right column to the
+    // season picker in the top bar and skipped "Check all servers" / "Back" altogether.
+    if (dir === 'up' && current.closest && current.closest('.rec-list')) {
+      var rowAbove = list.some(function (el) {
+        return el !== current && el.closest('.rec-list') && rectOf(el).bottom <= cr.top + 12 &&
+          Math.abs(center(rectOf(el)).x - cc.x) < cr.width / 2;
+      });
+      if (!rowAbove) {
+        var panelBtn = null, bestDx = 1e9;
+        list.forEach(function (el) {
+          if (el.closest('.rec-list') || !el.closest('.rec-panel')) return;
+          var r = rectOf(el);
+          if (r.bottom > cr.top + 12) return;
+          var d = Math.abs(center(r).x - cc.x);
+          if (d < bestDx) { bestDx = d; panelBtn = el; }
+        });
+        if (panelBtn) return panelBtn;
+      }
+    }
     var sideways = (dir === 'left' || dir === 'right') && inCardRow(current);
 
     for (var i = 0; i < list.length; i++) {
@@ -308,7 +329,7 @@
     var best = null;
     for (var si = 0; si < scored.length && si < 12; si++) {
       var cand = scored[si].el;
-      if (!inViewport(rectOf(cand)) || isVisible(cand)) { best = cand; break; }
+      if (!inViewport(rectOf(cand)) || isVisible(cand) || scrolledOut(cand)) { best = cand; break; }
     }
 
     // Left from content with nothing further left (or the best hit is a sidebar
@@ -321,6 +342,16 @@
       if (active && isVisible(active)) return active;
     }
     return best;
+  }
+
+  // Inside the window but scrolled out of the panel that also holds the focus (a list that scrolls
+  // below a fixed bar): hidden only until focus moves there and scrolls it in. Without this, Up from
+  // the first visible row skipped the rows above it and jumped to the bar.
+  function scrolledOut(el) {
+    var sc = current && scrollerFor(current, 'y');
+    if (!sc || isRoot(sc) || !sc.contains(el)) return false;
+    var c = center(rectOf(el)), r = rectOf(sc);
+    return (c.y < r.top || c.y > r.bottom) && isOffscreenReachable(el);
   }
 
   function inCardRow(el) {

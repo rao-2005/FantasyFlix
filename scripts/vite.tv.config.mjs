@@ -219,36 +219,28 @@ const OVERRIDES = [
     to: 'maxLength={40}',
   },
   {
-    // Manual server pick that has no such title. Three faults made the player sit on the spinner and
-    // ignore "Check all servers":
-    //  1. the single-server extraction held loadStream's re-entrancy lock for as long as it ran (a
-    //     sniff can take 40 s), and every later loadStream (another server, "Check all servers")
-    //     returned at once at that lock;
-    //  2. it carried no runId, so picking another server or restarting the search could not cancel it;
-    //  3. its late result was still applied after the viewer had moved on.
-    // Now it runs under a run id (cancellable), gives up after 15 s, is ignored once superseded, and a
-    // cancelled one no longer blocks the next load.
-    file: /src[\\/]pages[\\/]Player\.tsx$/,
-    from: 'if (loadStreamLockRef.current) return;',
-    to: 'if (loadStreamLockRef.current && nativeRunRef.current) return; // TV override: a cancelled load must not block the next one',
-  },
-  {
+    // Manual server pick that has no such title. The desktop Player now keys loadStream's lock per server and
+    // title and ignores a replaced load (replaced()), so the lock no longer needs an override. What TV still adds on
+    // top: the single-server extraction runs under a run id (picking another server or restarting the search
+    // cancels it natively) and gives up after 22 s (a sniff may take 20 s on a slow box); a late result of a
+    // superseded run is ignored.
     file: /src[\\/]pages[\\/]Player\.tsx$/,
     from: 'const res = await fetchProviderStream({',
     to: `const myRun = newNativeRunId('single');
       nativeRunRef.current = myRun;
-      const res = await Promise.race([new Promise<any>(r => setTimeout(() => r({ success: false, error: 'timed out' }), 15000)), fetchProviderStream({
+      const res = await Promise.race([new Promise<any>(r => setTimeout(() => r({ success: false, error: 'timed out' }), provider.id === 'cineflix' ? 30000 : 22000)), fetchProviderStream({
         runId: myRun,`,
   },
   {
     file: /src[\\/]pages[\\/]Player\.tsx$/,
     from: `        imdbId: passedImdbId,
       });
+      if (replaced()) return;
 
       if (res.success && res.streamUrls && res.streamUrls.length > 0) {`,
     to: `        imdbId: passedImdbId,
       })]);
-      if (nativeRunRef.current !== myRun) return;              // superseded: another server / a new search took over
+      if (replaced() || nativeRunRef.current !== myRun) return; // superseded: another server / a new search took over
       if (res.error === 'timed out') cancelStreamRun(myRun);   // stop the work that is still running
       if (res.success && res.streamUrls && res.streamUrls.length > 0) {`,
   },
@@ -330,6 +322,28 @@ const OVERRIDES = [
       '      });',
       '    }',
     ].join('\n'),
+  },
+  {
+    // "No server has this ..." screen. On a TV (540 CSS px tall) the server list is taller than the
+    // screen: centred, its heading was cut off for good and "Check all servers" / "Back" sat behind the
+    // player's top bar, where the D-pad cannot reach them. Start below the bar and centre "safely" (from
+    // the top when it does not fit), so the whole panel scrolls in its own area.
+    file: /src[\\/]pages[\\/]Player\.tsx$/,
+    from: `                width: '100%',
+                height: '100%',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                backgroundColor: '#000',
+                padding: 24,
+                overflowY: 'auto',`,
+    to: `                position: 'absolute', top: 86, left: 0, right: 0, bottom: 0,
+                display: 'flex',
+                alignItems: 'safe center',
+                justifyContent: 'center',
+                backgroundColor: '#000',
+                padding: '12px 24px 24px',
+                overflowY: 'auto',`,
   },
   {
     // handleAllMirrorsFailed now reads `providers`; without it in the deps it would use a stale list.
