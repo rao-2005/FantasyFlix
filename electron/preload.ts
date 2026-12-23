@@ -82,8 +82,11 @@ const streamAPI = {
    * (segment sizes / durations), not the figure its manifest claims. Resolves null when it
    * cannot be established. Used by the 'quality' and 'balanced' server-search modes.
    */
-  quality: (res: any, timeoutMs?: number): Promise<{ bitrate: number; width: number; height: number; bpp: number; plausible: boolean } | null> =>
-    ipcRenderer.invoke('stream:quality', res, timeoutMs),
+  quality: (res: any, timeoutMs?: number, maxHeight?: number): Promise<{ bitrate: number; width: number; height: number; bpp: number; plausible: boolean } | null> =>
+    ipcRenderer.invoke('stream:quality', res, timeoutMs, maxHeight),
+  /** Picture heights an HLS master offers, highest first; [] when it is not a multi-resolution master. */
+  variants: (url: string, headers?: Record<string, string>): Promise<number[]> =>
+    ipcRenderer.invoke('stream:variants', url, headers),
   /** Subtitles for a title, independent of the server that produced the stream. */
   subtitles: (params: { tmdbId?: number | string; imdbId?: string; type: 'movie' | 'tv'; season?: number; episode?: number }):
     Promise<Array<{ label: string; lang: string; url: string }>> => ipcRenderer.invoke('stream:subtitles', params),
@@ -133,7 +136,17 @@ const downloadAPI = {
     filename?: string;
     providerName?: string;
     language?: string;
+    /** Picture height to download from an HLS master (the quality picker's choice). */
+    height?: number;
+    /** The video file was saved by an earlier run; only the remaining files are left to fetch. */
+    videoDone?: boolean;
   }) => ipcRenderer.invoke('download:start', params),
+
+  /** Pause: stops the transfer and keeps everything downloaded so far for a later start */
+  pause: (key: string) => ipcRenderer.invoke('download:pause', key),
+
+  /** Tell the main process which keys still own saved parts; every other leftover is deleted */
+  sweep: (keepKeys: string[]) => ipcRenderer.invoke('download:sweep', keepKeys),
 
   /** Cancel an active download */
   cancel: (key: string) => ipcRenderer.invoke('download:cancel', key),

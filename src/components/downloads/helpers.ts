@@ -30,7 +30,8 @@ export function posterUrl(path?: string, size = 'w342'): string | null {
   return path.startsWith('http') ? path : `https://image.tmdb.org/t/p/${size}${path}`;
 }
 
-export const isActiveStatus = (s?: string) => s === 'downloading' || s === 'queued';
+/** In the transfer list: running, waiting, or paused (a paused row still owns its saved parts). */
+export const isActiveStatus = (s?: string) => s === 'downloading' || s === 'queued' || s === 'paused';
 
 export const episodeLabel = (item: DownloadItem) =>
   item.media_type === 'tv'

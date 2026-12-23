@@ -16,8 +16,9 @@
  * falls back to letting ffmpeg do the fetching.
  */
 
+import { audioTrackLabel } from '../../src/utils/audioTrackLabel';
 import { createDecipheriv } from 'crypto';
-import { createWriteStream, existsSync, mkdirSync, rmSync, promises as fsp } from 'fs';
+import { createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, promises as fsp } from 'fs';
 import { join } from 'path';
 import http from 'http';
 import https from 'https';
@@ -56,6 +57,8 @@ interface Segment {
   key?: KeyInfo;
   /** Media sequence number — the implicit AES IV when the playlist gives none. */
   seq: number;
+  /** EXTINF duration in seconds; part of the fingerprint that decides whether a saved part still fits. */
+  dur?: number;
 }
 
 /**
@@ -84,7 +87,7 @@ const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 // status at all. That is not the server refusing us, so it must not burn a retry attempt or
 // fail the download: we wait for connectivity and carry on, with the segments already on disk
 // untouched. Only a loss that outlasts NETWORK_GIVE_UP_MS is treated as fatal.
-const NETWORK_GIVE_UP_MS = 15 * 60 * 1000;
+const NETWORK_GIVE_UP_MS = Number(process.env.FLIX_NET_GIVE_UP_MS) || 15 * 60 * 1000;
 
 const NETWORK_CODES = new Set([
   'ECONNRESET', 'ENOTFOUND', 'ETIMEDOUT', 'ECONNABORTED', 'EAI_AGAIN', 'ENETUNREACH',
@@ -163,10 +166,10 @@ async function ridingOutNetworkLoss<T>(
       if (!online) {
         const back = await waitUntilOnline(isCancelled, deadline);
         if (isCancelled()) { finish(); throw new Error('cancelled'); }
-        if (!back || Date.now() > deadline) { finish(); throw new Error('Network connection lost'); }
+        if (!back || Date.now() > deadline) { finish(); throw Object.assign(new Error('Network connection lost'), { gaveUp: true }); }
         await sleep(1000);                                   // just reconnected: let the route settle
       } else {
-        if (Date.now() > deadline) { finish(); throw new Error('Network connection lost'); }
+        if (Date.now() > deadline) { finish(); throw Object.assign(new Error('Network connection lost'), { gaveUp: true }); }
         await sleep(Math.min(250 * 2 ** Math.min(failures - 1, 4), 3000));   // quick, then backing off
       }
     }
@@ -205,6 +208,7 @@ async function fetchText(url: string, referer: string, ctx: Ctx): Promise<string
     headers: headersFor(url, referer),
     httpAgent,
     httpsAgent,
+    signal: ctx.abort,
     transformResponse: [(d) => d],
   }), ctx.watch, ctx.isCancelled);
   return String(res.data);
@@ -247,7 +251,8 @@ function pickBestAudioRendition(renditions: AudioRendition[], preferredLanguage?
   if (renditions.length === 0) return null;
   const want = canonAudioLang(preferredLanguage);
   if (want) {
-    const matches = renditions.filter(
+    const same = renditions.filter((r) => audioTrackLabel(r.name, r.lang) === preferredLanguage);
+    const matches = same.length > 0 ? same : renditions.filter(
       (r) => canonAudioLang(r.name) === want || canonAudioLang(r.lang) === want
     );
     if (matches.length > 0) {
@@ -258,11 +263,18 @@ function pickBestAudioRendition(renditions: AudioRendition[], preferredLanguage?
   return renditions.find((r) => r.isDefault && r.channels <= 2) || renditions.find((r) => r.isDefault) || renditions[0];
 }
 
+/** The variant for a chosen picture height: exact, else the closest below, else the closest above. */
+function pickByHeight<T extends { height: number }>(variants: T[], wanted?: number): T | undefined {
+  if (!wanted) return undefined;
+  const sameOrLower = variants.filter(v => v.height > 0 && v.height <= wanted).sort((a, b) => b.height - a.height)[0];
+  return sameOrLower || variants.filter(v => v.height > wanted).sort((a, b) => a.height - b.height)[0];
+}
+
 /**
  * Follow a master playlist down to a media playlist (single-playlist mode for non-Vidora servers).
  * Picks the highest-bandwidth variant, matching what ffmpeg would have chosen.
  */
-async function resolveMediaPlaylist(url: string, referer: string, ctx: Ctx): Promise<{ url: string; body: string }> {
+async function resolveMediaPlaylist(url: string, referer: string, ctx: Ctx, height?: number): Promise<{ url: string; body: string }> {
   let currentUrl = url;
   for (let depth = 0; depth < 3; depth++) {
     const body = await fetchText(currentUrl, referer, ctx);
@@ -282,14 +294,19 @@ async function resolveMediaPlaylist(url: string, referer: string, ctx: Ctx): Pro
     }
 
     let best: { bandwidth: number; uri: string; audio?: string } | null = null;
+    const all: Array<{ bandwidth: number; uri: string; audio?: string; height: number }> = [];
     for (let i = 0; i < lines.length; i++) {
       if (!lines[i].startsWith('#EXT-X-STREAM-INF')) continue;
       const attrs = parseAttrs(lines[i]);
       const bandwidth = parseInt(attrs.BANDWIDTH || attrs['AVERAGE-BANDWIDTH'] || '0', 10);
       const uri = (lines[i + 1] || '').trim();
       if (!uri || uri.startsWith('#')) continue;
+      const hm = (attrs.RESOLUTION || '').match(/\d+x(\d+)/);
+      all.push({ bandwidth, uri, audio: attrs.AUDIO, height: hm ? parseInt(hm[1], 10) : 0 });
       if (!best || bandwidth > best.bandwidth) best = { bandwidth, uri, audio: attrs.AUDIO };
     }
+    const chosen = pickByHeight(all, height);
+    if (chosen) best = chosen;
     if (!best) throw new Error('Master playlist has no usable variant');
 
     // The chosen video variant leans on a separate audio playlist. This downloader only fetches
@@ -312,8 +329,9 @@ async function resolveVidoraMediaPlaylists(
   url: string,
   referer: string,
   preferredLanguage: string | undefined,
-  ctx: Ctx
-): Promise<{ video: { url: string; body: string }; audio?: { url: string; body: string } }> {
+  ctx: Ctx,
+  height?: number,
+): Promise<{ video: { url: string; body: string }; audio?: { url: string; body: string; name?: string } }> {
   let currentUrl = url;
   for (let depth = 0; depth < 3; depth++) {
     const body = await fetchText(currentUrl, referer, ctx);
@@ -361,7 +379,8 @@ async function resolveVidoraMediaPlaylists(
       if (bAac !== aAac) return bAac - aAac;
       return b.bandwidth - a.bandwidth;
     });
-    const best = variants[0];
+    const wantedH = pickByHeight(variants, height)?.height;
+    const best = (wantedH && variants.find(v => v.height === wantedH)) || variants[0];
     const videoUrl = resolveUrl(currentUrl, best.uri);
     const groupRenditions = best.audio ? audioByGroup.get(best.audio) : undefined;
 
@@ -378,7 +397,7 @@ async function resolveVidoraMediaPlaylists(
         }
         return {
           video: { url: videoUrl, body: vBody },
-          audio: { url: pickedAudio.uri, body: aBody },
+          audio: { url: pickedAudio.uri, body: aBody, name: pickedAudio.name },
         };
       }
     }
@@ -403,6 +422,7 @@ function parseMediaPlaylist(playlistUrl: string, body: string): ParsedPlaylist {
   let pendingRange: { offset: number; length: number } | undefined;
   let seq = 0;
   let nextByteOffset = 0;
+  let pendingDur: number | undefined;
 
   for (const raw of lines) {
     const line = raw.trim();
@@ -449,6 +469,11 @@ function parseMediaPlaylist(playlistUrl: string, body: string): ParsedPlaylist {
       continue;
     }
 
+    if (line.startsWith('#EXTINF:')) {
+      pendingDur = parseFloat(line.slice(8)) || 0;
+      continue;
+    }
+
     if (line.startsWith('#')) continue;
 
     segments.push({
@@ -456,8 +481,10 @@ function parseMediaPlaylist(playlistUrl: string, body: string): ParsedPlaylist {
       range: pendingRange,
       key: currentKey,
       seq: seq + segments.length,
+      dur: pendingDur,
     });
     pendingRange = undefined;
+    pendingDur = undefined;
   }
 
   return {
@@ -475,7 +502,7 @@ async function fetchSegmentBytes(
   ctx: Ctx,
 ): Promise<Buffer> {
   const signal = ctx.isCancelled;
-  const MAX_ATTEMPTS = 5;
+  const MAX_ATTEMPTS = 8;   // a rate-limited (429) host needs longer than 8 s to recover
   let lastErr: Error | null = null;
 
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
@@ -493,6 +520,7 @@ async function fetchSegmentBytes(
         headers,
         httpAgent,
         httpsAgent,
+        signal: ctx.abort,
         maxRedirects: 5,
         validateStatus: (s) => s >= 200 && s < 300,
       }), ctx.watch, signal);
@@ -500,6 +528,7 @@ async function fetchSegmentBytes(
     } catch (err: any) {
       lastErr = err;
       if (signal()) throw new Error('cancelled');
+      if (err?.gaveUp) throw err;               // the wait for the connection already ran out
 
       const status = err?.response?.status;
       // 4xx other than 408/429 will not improve by retrying.
@@ -518,7 +547,7 @@ async function fetchSegmentBytes(
 }
 
 /** Per-download plumbing shared by every request: cancellation and the network-loss watcher. */
-interface Ctx { isCancelled: () => boolean; watch: NetworkWatch }
+interface Ctx { isCancelled: () => boolean; watch: NetworkWatch; abort?: AbortSignal }
 
 const keyCache = new Map<string, Buffer>();
 
@@ -557,6 +586,88 @@ async function decryptSegment(data: Buffer, seg: Segment, referer: string, ctx: 
   return Buffer.concat([decipher.update(data), decipher.final()]);
 }
 
+// ─── Pause / resume ──────────────────────────────────────────────────────────
+// A download keeps its finished segments in `tempDir` between runs. Each is written under a
+// temporary name and renamed when complete, so a segment that exists was fully written. A
+// manifest holds the fingerprint of what those segments belong to (server, quality, audio track
+// and, per track, the segment count, init segment and rounded durations). If the playlists fetched
+// on resume no longer match it, the old parts are thrown away: two different streams are never mixed.
+
+async function writeAtomic(path: string, data: Buffer): Promise<void> {
+  await fsp.writeFile(`${path}.dl`, data);
+  await fsp.rename(`${path}.dl`, path);
+}
+
+export interface ResumeInfo {
+  /** Segments (both tracks) that were already on disk and are not fetched again. */
+  skippedSegments: number;
+  totalSegments: number;
+  /** True when parts from an earlier run existed but belonged to a different stream and were deleted. */
+  restarted: boolean;
+}
+
+function trackFingerprint(p: ParsedPlaylist) {
+  return {
+    n: p.segments.length,
+    init: Boolean(p.initSegment),
+    d: p.segments.map((s) => Math.round((s.dur ?? 0) * 10) / 10),
+  };
+}
+
+/** Keep the temp folder when its manifest matches `fingerprint`; otherwise empty it. */
+function prepareTemp(tempDir: string, fingerprint: string): { restarted: boolean } {
+  const manifest = join(tempDir, 'manifest.json');
+  let restarted = false;
+  if (existsSync(tempDir)) {
+    let old: string | null = null;
+    try { old = readFileSync(manifest, 'utf8'); } catch { /* none */ }
+    if (old === fingerprint) {
+      // Resume: drop writes that were interrupted half way.
+      try { for (const f of readdirSync(tempDir)) if (f.endsWith('.dl') || f.endsWith('.tmp')) rmSync(join(tempDir, f), { force: true }); } catch { /* best effort */ }
+      return { restarted: false };
+    }
+    restarted = old !== null;
+    try { rmSync(tempDir, { recursive: true, force: true }); } catch { /* best effort */ }
+  }
+  mkdirSync(tempDir, { recursive: true });
+  writeFileSync(manifest, fingerprint);
+  return { restarted };
+}
+
+async function sizeIfPresent(path: string): Promise<number> {
+  try { const st = await fsp.stat(path); return st.isFile() ? st.size : 0; } catch { return 0; }
+}
+
+/** Append `parts` (and the init segment) into `joinedPath` through a temporary name, then drop the parts. */
+async function joinInto(joinedPath: string, initPath: string | null, parts: string[]): Promise<void> {
+  const tmp = `${joinedPath}.tmp`;
+  const out = createWriteStream(tmp);
+  let failed: Error | null = null;
+  out.on('error', (e) => { failed = e; });
+  const put = (buf: Buffer) =>
+    new Promise<void>((resolve, reject) => {
+      if (failed) return reject(failed);
+      if (out.write(buf)) resolve();
+      else out.once('drain', resolve);
+      out.once('error', reject);
+    });
+  try {
+    if (initPath) await put(await fsp.readFile(initPath));
+    for (const part of parts) await put(await fsp.readFile(part));
+    await new Promise<void>((resolve, reject) => {
+      out.on('error', reject);
+      out.end(resolve);
+    });
+  } catch (err) {
+    out.destroy();
+    throw err;
+  }
+  await fsp.rename(tmp, joinedPath);
+  // Only now that the joined file is in place are the parts expendable: a stop or crash while
+  // joining leaves every part where it was.
+  for (const part of parts) { try { rmSync(part, { force: true }); } catch { /* best effort */ } }
+}
+
 export interface ParallelHlsOptions {
   url: string;
   /** Where the assembled (still un-remuxed) file is written. */
@@ -566,6 +677,14 @@ export interface ParallelHlsOptions {
   onProgress: (p: HlsProgress) => void;
   /** Returns true once the download has been cancelled. */
   isCancelled: () => boolean;
+  /** Picture height to take from a master playlist; the highest when unset. */
+  height?: number;
+  /** Aborts requests in flight the moment the download is paused or cancelled. */
+  abort?: AbortSignal;
+  /** Server + quality + language the saved parts belong to (part of the resume fingerprint). */
+  identity?: string;
+  /** Called once, before any segment is fetched, with how much of the download was already on disk. */
+  onResume?: (info: ResumeInfo) => void;
 }
 
 /** Shared worker pool + sequential join for a single parsed media playlist. */
@@ -577,16 +696,35 @@ async function downloadParsedPlaylist(params: {
   concurrency: number;
   ctx: Ctx;
   onChunk: (bytes: number) => void;
+  onSkipped: (n: number) => void;
 }): Promise<string> {
-  const { parsed, tempDir, prefix, referer, concurrency, ctx, onChunk } = params;
+  const { parsed, tempDir, prefix, referer, concurrency, ctx, onChunk, onSkipped } = params;
   const { segments, initSegment } = parsed;
   const partPath = (i: number) => join(tempDir, `${prefix}_seg_${String(i).padStart(6, '0')}.part`);
   const initPath = join(tempDir, `${prefix}_init.part`);
+  const joinedPath = join(tempDir, `${prefix}_joined.bin`);
 
-  if (initSegment) {
-    const raw = await fetchSegmentBytes(initSegment, referer, ctx);
-    await fsp.writeFile(initPath, await decryptSegment(raw, initSegment, referer, ctx));
+  // Joined by an earlier run: nothing left to fetch.
+  const joinedSize = await sizeIfPresent(joinedPath);
+  if (joinedSize > 0) {
+    for (let i = 0; i < segments.length; i++) onChunk(Math.round(joinedSize / segments.length));
+    onSkipped(segments.length);
+    return joinedPath;
   }
+
+  if (initSegment && !(await sizeIfPresent(initPath))) {
+    const raw = await fetchSegmentBytes(initSegment, referer, ctx);
+    await writeAtomic(initPath, await decryptSegment(raw, initSegment, referer, ctx));
+  }
+
+  // Segments finished in an earlier run are kept, counted and skipped.
+  const done: boolean[] = new Array(segments.length).fill(false);
+  let skipped = 0;
+  for (let i = 0; i < segments.length; i++) {
+    const size = await sizeIfPresent(partPath(i));
+    if (size > 0) { done[i] = true; skipped++; onChunk(size); }
+  }
+  onSkipped(skipped);
 
   let nextIndex = 0;
   const worker = async () => {
@@ -594,11 +732,13 @@ async function downloadParsedPlaylist(params: {
       if (ctx.isCancelled()) throw new Error('cancelled');
       const i = nextIndex++;
       if (i >= segments.length) return;
+      if (done[i]) continue;
 
       const seg = segments[i];
       const raw = await fetchSegmentBytes(seg, referer, ctx);
       const data = await decryptSegment(raw, seg, referer, ctx);
-      await fsp.writeFile(partPath(i), data);
+      if (ctx.isCancelled()) throw new Error('cancelled');
+      await writeAtomic(partPath(i), data);
       onChunk(data.length);
     }
   };
@@ -606,29 +746,12 @@ async function downloadParsedPlaylist(params: {
   await Promise.all(Array.from({ length: concurrency }, () => worker()));
   if (ctx.isCancelled()) throw new Error('cancelled');
 
-  const joinedPath = join(tempDir, `${prefix}_joined.bin`);
-  const out = createWriteStream(joinedPath);
-  const put = (buf: Buffer) =>
-    new Promise<void>((resolve, reject) => {
-      if (out.write(buf)) resolve();
-      else out.once('drain', resolve);
-      out.once('error', reject);
-    });
-
-  try {
-    if (initSegment) await put(await fsp.readFile(initPath));
-    for (let i = 0; i < segments.length; i++) {
-      await put(await fsp.readFile(partPath(i)));
-      try { rmSync(partPath(i), { force: true }); } catch { /* best effort */ }
-    }
-    await new Promise<void>((resolve, reject) => {
-      out.on('error', reject);
-      out.end(resolve);
-    });
-  } catch (err) {
-    out.destroy();
-    throw err;
-  }
+  await joinInto(
+    joinedPath,
+    initSegment ? initPath : null,
+    segments.map((_, i) => partPath(i)),
+  );
+  if (initSegment) { try { rmSync(initPath, { force: true }); } catch { /* best effort */ } }
 
   return joinedPath;
 }
@@ -645,16 +768,16 @@ export async function downloadHlsParallel(opts: ParallelHlsOptions): Promise<str
   // so the UI can say "waiting for connection" instead of looking frozen.
   let lastReport: () => void = () => {};
   const watch = new NetworkWatch(() => lastReport());
-  const ctx: Ctx = { isCancelled, watch };
+  const ctx: Ctx = { isCancelled, watch, abort: opts.abort };
 
-  const { url: mediaUrl, body } = await resolveMediaPlaylist(url, referer, ctx);
+  const { url: mediaUrl, body } = await resolveMediaPlaylist(url, referer, ctx, opts.height);
   const parsed = parseMediaPlaylist(mediaUrl, body);
   const { segments, isLive } = parsed;
 
   if (segments.length === 0) throw new Error('Playlist contains no segments');
   if (isLive) throw new Error('Playlist is live (no EXT-X-ENDLIST)');
 
-  if (!existsSync(tempDir)) mkdirSync(tempDir, { recursive: true });
+  const { restarted } = prepareTemp(tempDir, JSON.stringify({ id: opts.identity ?? '', tracks: [trackFingerprint(parsed)] }));
 
   log.info(`[HlsParallel] ${segments.length} segments, concurrency=${concurrency}`);
 
@@ -674,7 +797,7 @@ export async function downloadHlsParallel(opts: ParallelHlsOptions): Promise<str
   };
   lastReport = report;
 
-  report();
+  let announced = false;
   const joinedPath = await downloadParsedPlaylist({
     parsed,
     tempDir,
@@ -685,7 +808,13 @@ export async function downloadHlsParallel(opts: ParallelHlsOptions): Promise<str
     onChunk: (bytes) => {
       completed++;
       downloadedBytes += bytes;
-      if (completed % 2 === 0 || completed === segments.length) report();
+      if (announced && (completed % 2 === 0 || completed === segments.length)) report();
+    },
+    onSkipped: (n) => {
+      announced = true;
+      if (n > 0) log.info(`[HlsParallel] resuming: ${n} of ${segments.length} segments already on disk, skipped`);
+      opts.onResume?.({ skippedSegments: n, totalSegments: segments.length, restarted });
+      report();
     },
   });
 
@@ -709,9 +838,9 @@ export async function downloadVidoraHlsParallel(
 
   let lastReport: () => void = () => {};
   const watch = new NetworkWatch(() => lastReport());
-  const ctx: Ctx = { isCancelled, watch };
+  const ctx: Ctx = { isCancelled, watch, abort: opts.abort };
 
-  const { video, audio } = await resolveVidoraMediaPlaylists(url, referer, language, ctx);
+  const { video, audio } = await resolveVidoraMediaPlaylists(url, referer, language, ctx, opts.height);
   const vParsed = parseMediaPlaylist(video.url, video.body);
   if (vParsed.segments.length === 0) throw new Error('Playlist contains no segments');
   if (vParsed.isLive) throw new Error('Playlist is live (no EXT-X-ENDLIST)');
@@ -722,7 +851,11 @@ export async function downloadVidoraHlsParallel(
     if (ap.segments.length > 0 && !ap.isLive) aParsed = ap;
   }
 
-  if (!existsSync(tempDir)) mkdirSync(tempDir, { recursive: true });
+  const { restarted } = prepareTemp(tempDir, JSON.stringify({
+    id: opts.identity ?? '',
+    audio: aParsed ? (audio?.name ?? '') : null,
+    tracks: [trackFingerprint(vParsed), aParsed ? trackFingerprint(aParsed) : null],
+  }));
 
   const vTotal = vParsed.segments.length;
   const aTotal = aParsed ? aParsed.segments.length : 0;
@@ -734,6 +867,7 @@ export async function downloadVidoraHlsParallel(
   let aDone = 0;
   let vBytes = 0;
   let aBytes = 0;
+  let announced = false;
 
   const report = () => {
     const vEst = vDone > 0 ? (vBytes / vDone) * vTotal : 0;
@@ -752,13 +886,36 @@ export async function downloadVidoraHlsParallel(
   };
   lastReport = report;
 
-  if (vParsed.initSegment) {
-    const raw = await fetchSegmentBytes(vParsed.initSegment, referer, ctx);
-    await fsp.writeFile(join(tempDir, 'vid_init.part'), await decryptSegment(raw, vParsed.initSegment, referer, ctx));
+  const partPath = (kind: 'vid' | 'aud', i: number) =>
+    join(tempDir, `${kind}_seg_${String(i).padStart(6, '0')}.part`);
+  const joinedOf = (kind: 'vid' | 'aud') => join(tempDir, `${kind}_joined.bin`);
+
+  // What an earlier run already finished. A track that was joined is complete as a whole.
+  const doneV: boolean[] = new Array(vTotal).fill(false);
+  const doneA: boolean[] = new Array(aTotal).fill(false);
+  let skipped = 0;
+  for (const [kind, total, done] of [['vid', vTotal, doneV], ['aud', aTotal, doneA]] as const) {
+    if (total === 0) continue;
+    const joinedSize = await sizeIfPresent(joinedOf(kind));
+    for (let i = 0; i < total; i++) {
+      const size = joinedSize > 0 ? Math.round(joinedSize / total) : await sizeIfPresent(partPath(kind, i));
+      if (size > 0) {
+        done[i] = true; skipped++;
+        if (kind === 'vid') { vDone++; vBytes += size; } else { aDone++; aBytes += size; }
+      }
+    }
   }
-  if (aParsed?.initSegment) {
+  if (skipped > 0) log.info(`[HlsParallel] resuming: ${skipped} of ${totalSegments} segments already on disk, skipped`);
+  opts.onResume?.({ skippedSegments: skipped, totalSegments, restarted });
+  announced = true;
+
+  if (vParsed.initSegment && !(await sizeIfPresent(join(tempDir, 'vid_init.part'))) && !(await sizeIfPresent(joinedOf('vid')))) {
+    const raw = await fetchSegmentBytes(vParsed.initSegment, referer, ctx);
+    await writeAtomic(join(tempDir, 'vid_init.part'), await decryptSegment(raw, vParsed.initSegment, referer, ctx));
+  }
+  if (aParsed?.initSegment && !(await sizeIfPresent(join(tempDir, 'aud_init.part'))) && !(await sizeIfPresent(joinedOf('aud')))) {
     const raw = await fetchSegmentBytes(aParsed.initSegment, referer, ctx);
-    await fsp.writeFile(join(tempDir, 'aud_init.part'), await decryptSegment(raw, aParsed.initSegment, referer, ctx));
+    await writeAtomic(join(tempDir, 'aud_init.part'), await decryptSegment(raw, aParsed.initSegment, referer, ctx));
   }
 
   // Proportionally interleave video & audio tasks so both tracks finish together across all workers
@@ -768,14 +925,13 @@ export async function downloadVidoraHlsParallel(
   let ai = 0;
   while (vi < vTotal || ai < aTotal) {
     if (vi < vTotal && (!aParsed || ai >= aTotal || vi * aTotal <= ai * vTotal)) {
-      tasks.push({ kind: 'vid', index: vi, seg: vParsed.segments[vi++] });
+      if (!doneV[vi]) tasks.push({ kind: 'vid', index: vi, seg: vParsed.segments[vi] });
+      vi++;
     } else if (aParsed && ai < aTotal) {
-      tasks.push({ kind: 'aud', index: ai, seg: aParsed.segments[ai++] });
+      if (!doneA[ai]) tasks.push({ kind: 'aud', index: ai, seg: aParsed.segments[ai] });
+      ai++;
     }
   }
-
-  const partPath = (kind: 'vid' | 'aud', i: number) =>
-    join(tempDir, `${kind}_seg_${String(i).padStart(6, '0')}.part`);
 
   let nextTask = 0;
   const worker = async () => {
@@ -786,10 +942,11 @@ export async function downloadVidoraHlsParallel(
       const t = tasks[idx];
       const raw = await fetchSegmentBytes(t.seg, referer, ctx);
       const data = await decryptSegment(raw, t.seg, referer, ctx);
-      await fsp.writeFile(partPath(t.kind, t.index), data);
+      if (isCancelled()) throw new Error('cancelled');
+      await writeAtomic(partPath(t.kind, t.index), data);
       if (t.kind === 'vid') { vDone++; vBytes += data.length; }
       else { aDone++; aBytes += data.length; }
-      if ((vDone + aDone) % 2 === 0 || vDone + aDone === totalSegments) report();
+      if (announced && ((vDone + aDone) % 2 === 0 || vDone + aDone === totalSegments)) report();
     }
   };
 
@@ -798,28 +955,15 @@ export async function downloadVidoraHlsParallel(
   if (isCancelled()) throw new Error('cancelled');
 
   const joinParts = async (kind: 'vid' | 'aud', count: number, hasInit: boolean): Promise<string> => {
-    const joinedPath = join(tempDir, `${kind}_joined.bin`);
-    const out = createWriteStream(joinedPath);
-    const put = (buf: Buffer) =>
-      new Promise<void>((resolve, reject) => {
-        if (out.write(buf)) resolve();
-        else out.once('drain', resolve);
-        out.once('error', reject);
-      });
-    try {
-      if (hasInit) await put(await fsp.readFile(join(tempDir, `${kind}_init.part`)));
-      for (let i = 0; i < count; i++) {
-        await put(await fsp.readFile(partPath(kind, i)));
-        try { rmSync(partPath(kind, i), { force: true }); } catch { /* best effort */ }
-      }
-      await new Promise<void>((resolve, reject) => {
-        out.on('error', reject);
-        out.end(resolve);
-      });
-    } catch (err) {
-      out.destroy();
-      throw err;
-    }
+    const joinedPath = joinedOf(kind);
+    if (await sizeIfPresent(joinedPath)) return joinedPath;       // joined in an earlier run
+    const initPath = join(tempDir, `${kind}_init.part`);
+    await joinInto(
+      joinedPath,
+      hasInit ? initPath : null,
+      Array.from({ length: count }, (_, i) => partPath(kind, i)),
+    );
+    if (hasInit) { try { rmSync(initPath, { force: true }); } catch { /* best effort */ } }
     return joinedPath;
   };
 

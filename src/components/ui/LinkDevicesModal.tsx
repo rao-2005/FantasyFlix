@@ -11,7 +11,6 @@ import {
   Tv,
   Wifi,
   X,
-  ArrowLeft,
   ChevronRight,
 } from 'lucide-react';
 import { useContinuityStore } from '../../store/continuityStore';
@@ -543,6 +542,7 @@ export function LinkDevicesModal() {
                     setJoinCode(e.target.value.replace(/\D/g, ''));
                     if (error) setError('');
                   }}
+                  onKeyDown={(e) => { if (e.key === 'Enter') void handleJoin(); }}
                   placeholder="000000"
                   autoFocus
                   className="tabular-nums"

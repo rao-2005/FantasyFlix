@@ -13,6 +13,8 @@ interface WatchPartyNotification {
 
 interface WatchPartyState {
   roomId: string | null;
+  /** A room is being created on the server (takes a few seconds); there is no code to show yet. */
+  creating: boolean;
   isHost: boolean;
   /** TMDB numeric id, or an IMDb id string (tt…) for IMDb-sourced titles */
   tmdbId: number | string | null;
@@ -232,6 +234,7 @@ export const useWatchPartyStore = create<WatchPartyState>((set, get) => {
 
   return {
     roomId: null,
+    creating: false,
     isHost: false,
     tmdbId: null,
     mediaType: null,
@@ -249,55 +252,61 @@ export const useWatchPartyStore = create<WatchPartyState>((set, get) => {
     clearNotification: () => set({ notification: null }),
 
     createRoom: async (initialState) => {
-      if (!(await budgetAllowsParty())) return '';
-      const newRoomId = Math.floor(100000 + Math.random() * 900000).toString();
+      if (get().creating) return '';   // a second click while the first is still on its way
+      set({ creating: true });
+      try {
+        if (!(await budgetAllowsParty())) return '';
+        const newRoomId = Math.floor(100000 + Math.random() * 900000).toString();
       
-      const payload = {
-        tmdbId: initialState.tmdbId ?? null,
-        mediaType: initialState.mediaType ?? null,
-        season: initialState.season ?? 1,
-        episode: initialState.episode ?? 1,
-        server: initialState.server ?? null,
-        mirror: initialState.mirror ?? 0,
-        timestamp: initialState.timestamp ?? 0,
-        isPlaying: initialState.isPlaying ?? false,
-        language: initialState.language ?? null,
-        quality: initialState.quality ?? null,
-        lastUpdatedAt: Date.now(),
-        hostActive: true,
-      };
+        const payload = {
+          tmdbId: initialState.tmdbId ?? null,
+          mediaType: initialState.mediaType ?? null,
+          season: initialState.season ?? 1,
+          episode: initialState.episode ?? 1,
+          server: initialState.server ?? null,
+          mirror: initialState.mirror ?? 0,
+          timestamp: initialState.timestamp ?? 0,
+          isPlaying: initialState.isPlaying ?? false,
+          language: initialState.language ?? null,
+          quality: initialState.quality ?? null,
+          lastUpdatedAt: Date.now(),
+          hostActive: true,
+        };
 
-      // Never enter a room that doesn't exist server-side (guests would get "invalid code")
-      let created = await setDocument('watchParties', newRoomId, payload);
-      if (!created) created = await setDocument('watchParties', newRoomId, payload);
-      if (!created) {
+        // Never enter a room that doesn't exist server-side (guests would get "invalid code")
+        let created = await setDocument('watchParties', newRoomId, payload);
+        if (!created) created = await setDocument('watchParties', newRoomId, payload);
+        if (!created) {
+          set({
+            notification: {
+              title: 'Could not create watch party',
+              message: `Server write failed (${firestore.lastWriteError || 'no response'}). Check your connection and try again.`,
+              icon: 'alert-circle',
+              iconColor: '#FF3B30',
+            },
+          });
+          return '';
+        }
+
+        saved = { roomId: newRoomId, doc: roomDocument(payload as unknown as WatchPartyState), at: payload.lastUpdatedAt };
+        watchBudget();
         set({
+          roomId: newRoomId,
+          isHost: true,
+          ...payload,
           notification: {
-            title: 'Could not create watch party',
-            message: `Server write failed (${firestore.lastWriteError || 'no response'}). Check your connection and try again.`,
-            icon: 'alert-circle',
-            iconColor: '#FF3B30',
+            title: 'Watch Party Created',
+            message: `Share code: ${newRoomId}\nOther users can join using this code.`,
+            icon: 'people-circle',
+            iconColor: '#34C759',
           },
         });
-        return '';
+
+        // Note: Host does NOT poll, host broadcasts state updates
+        return newRoomId;
+      } finally {
+        set({ creating: false });
       }
-
-      saved = { roomId: newRoomId, doc: roomDocument(payload as unknown as WatchPartyState), at: payload.lastUpdatedAt };
-      watchBudget();
-      set({
-        roomId: newRoomId,
-        isHost: true,
-        ...payload,
-        notification: {
-          title: 'Watch Party Created',
-          message: `Share code: ${newRoomId}\nOther users can join using this code.`,
-          icon: 'people-circle',
-          iconColor: '#34C759',
-        },
-      });
-
-      // Note: Host does NOT poll, host broadcasts state updates
-      return newRoomId;
     },
 
     joinRoom: async (roomId) => {

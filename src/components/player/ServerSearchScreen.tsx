@@ -97,6 +97,7 @@ export const ServerSearchScreen: React.FC<ServerSearchScreenProps> = ({
   useEffect(() => {
     const root = rootRef.current;
     if (!root || !winnerId) return;
+    root.querySelector(`.ss-row[data-id="${CSS.escape(winnerId)}"]`)?.scrollIntoView({ block: 'nearest' });
     const sweep = root.querySelector<HTMLElement>(`[data-sweep="${CSS.escape(winnerId)}"]`);
     const others = Array.from(root.querySelectorAll<HTMLElement>('.ss-row')).filter((r) => r.dataset.id !== winnerId);
     if (!motionOn()) {
@@ -131,7 +132,8 @@ export const ServerSearchScreen: React.FC<ServerSearchScreenProps> = ({
               <li key={s.id} className={`ss-row${winnerId === s.id ? ' ss-row--winner' : ''}`} data-id={s.id}>
                 <span className="ss-sweep" data-sweep={s.id} aria-hidden />
                 <span className="ss-name">
-                  {s.name}
+                  {s.name.replace(/\s*\([^)]*\)\s*$/, '')}
+                  {/\([^)]+\)\s*$/.test(s.name) && <span className="ss-tag">{s.name.match(/\([^)]+\)\s*$/)![0]}</span>}
                   {preferredId === s.id && <span className="ss-tag">Last used</span>}
                 </span>
                 <span className={`ss-mark ss-mark--${st}`} data-mark={s.id} aria-label={st === 'ok' ? 'playable' : st === 'failed' ? 'rejected' : st}>

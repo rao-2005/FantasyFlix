@@ -1,4 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState, useCallback, useMemo } from 'react';
+import { audioTrackLabel } from '../../utils/audioTrackLabel';
 import Hls from 'hls.js';
 import { Play, Pause, Volume1, Volume2, VolumeX, Maximize, Minimize, RotateCcw, RotateCw, Settings, Layers, Loader2, AlertTriangle, RefreshCw, ArrowLeft, Subtitles, Check, Type, MonitorPlay, MoveHorizontal, FastForward, Languages, Search, SkipForward, ChevronLeft, ChevronRight } from 'lucide-react';
 import { AnimatePresence, motion } from 'framer-motion';
@@ -184,6 +185,9 @@ function canonLang(value?: string | null): string {
 function findAudioTrack(tracks: Array<{ name?: string; lang?: string }>, lang?: string): number {
   const want = canonLang(lang);
   if (!want || !tracks || tracks.length === 0) return -1;
+  // The very track that was picked, when a language has several dubs.
+  const same = tracks.findIndex((t) => audioTrackLabel(t.name, t.lang) === lang);
+  if (same !== -1) return same;
   const exact = tracks.findIndex((t) => canonLang(t.name) === want || canonLang(t.lang) === want);
   if (exact !== -1) return exact;
   return tracks.findIndex((t) => `${t.name || ''} ${t.lang || ''}`.toLowerCase().includes(want));
@@ -308,10 +312,11 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   useEffect(() => {
     if (selectedLanguage) {
       const selLower = String(selectedLanguage).toLowerCase();
-      const match = availableLanguages.find(
-        (l) => l && l.toLowerCase() === selLower
-      );
-      setCurrentLanguage(match || selectedLanguage);
+      const match = availableLanguages.find((l) => l && l.toLowerCase() === selLower)
+        || availableLanguages.find((l) => canonLang(l) === canonLang(selectedLanguage));
+      // Not offered here (a watch party host's language, say): keep what is playing. Forcing it made
+      // this and the audio track event undo each other, reloading the stream each time.
+      if (match || availableLanguages.length === 0) setCurrentLanguage(match || selectedLanguage);
     } else if (availableLanguages.length > 0) {
       setCurrentLanguage((curr) => {
         if (curr && availableLanguages.some((l) => l && l.toLowerCase() === curr.toLowerCase())) {
@@ -346,7 +351,11 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
     return streamUrls;
   }, [langEntries, currentLanguage, streamUrls]);
 
-  const effectiveStreamUrls = (langEntries && langEntries.length > 0) ? streamsForCurrentLang : streamUrls;
+  const nextStreamUrls = (langEntries && langEntries.length > 0) ? streamsForCurrentLang : streamUrls;
+  // Same URLs, same array: when the languages are audio tracks of ONE stream, a new array here made
+  // the player reload it and start again from 0 instead of just switching the audio track.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const effectiveStreamUrls = useMemo(() => nextStreamUrls, [nextStreamUrls.join('\n')]);
 
   // Stream mirror selection - initialized to initialMirror if provided
   const [currentStreamIndex, setCurrentStreamIndex] = useState(() => {
@@ -1107,6 +1116,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
   const lastPositionRef = useRef(0);
   const lastSourceRef = useRef<string | null>(null);
   const networkRetryCountRef = useRef(0);
+  const preferredAppliedRef = useRef<string[] | null>(null);
   // Bounds the MEDIA_ERROR recovery attempts below; see the ERROR handler for why it must be capped.
   const mediaRetryCountRef = useRef(0);
 
@@ -1331,7 +1341,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
           setHlsAudioTracks(
             hls.audioTracks.map((t, idx) => ({
               id: t.id ?? idx,
-              name: t.name || t.lang || `Track ${idx + 1}`,
+              name: audioTrackLabel(t.name, t.lang) || t.lang || `Track ${idx + 1}`,
               lang: t.lang,
             }))
           );
@@ -1349,7 +1359,7 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
           setHlsAudioTracks(
             data.audioTracks.map((t, idx) => ({
               id: t.id ?? idx,
-              name: t.name || t.lang || `Track ${idx + 1}`,
+              name: audioTrackLabel(t.name, t.lang) || t.lang || `Track ${idx + 1}`,
               lang: t.lang,
             }))
           );
@@ -1367,9 +1377,8 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
           const switched = hls.audioTracks[data.id];
           // Only relabel when the track really is a different language. "hin" switching in for the
           // chosen "Hindi" is the same language, and renaming the label there used to swap the UI.
-          if (switched.name && canonLang(switched.name) !== canonLang(currentLanguage)) {
-            setCurrentLanguage(switched.name);
-          }
+          const label = audioTrackLabel(switched.name, switched.lang);
+          setCurrentLanguage((cur) => (label && canonLang(label) !== canonLang(cur) ? label : cur));
         }
       });
 
@@ -1510,7 +1519,10 @@ export const CustomVideoPlayer: React.FC<CustomVideoPlayerProps> = ({
       });
       if (mappedQualities.length > 1) {
         setQualities(mappedQualities);
-        if (preferredQuality !== 'auto') {
+        // Once per set of streams: applied again after a failed file, it sent the player straight back
+        // to that file, over and over.
+        if (preferredQuality !== 'auto' && preferredAppliedRef.current !== effectiveStreamUrls) {
+          preferredAppliedRef.current = effectiveStreamUrls;
           let target = mappedQualities.find((q) => q.height === preferredQuality);
           if (!target) {
             target = mappedQualities.reduce((prev, curr) => {

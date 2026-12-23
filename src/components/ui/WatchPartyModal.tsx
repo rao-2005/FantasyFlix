@@ -59,6 +59,21 @@ export function WatchPartyModal() {
     }
   };
 
+  // Enter joins wherever the focus is, not only while the cursor is in the code field. On a button
+  // it keeps its own meaning (Close, Join).
+  const joinRef = useRef(handleJoin);
+  joinRef.current = handleJoin;
+  useEffect(() => {
+    if (!isOpen || roomId) return;
+    const onEnter = (e: KeyboardEvent) => {
+      if (e.key !== 'Enter' || e.repeat || (e.target as HTMLElement | null)?.closest?.('button, a')) return;
+      e.preventDefault();
+      void joinRef.current();
+    };
+    window.addEventListener('keydown', onEnter);
+    return () => window.removeEventListener('keydown', onEnter);
+  }, [isOpen, roomId]);
+
   return (
     <AnimatePresence>
       {isOpen && (
@@ -239,7 +254,7 @@ export function WatchPartyModal() {
                     gap: 8,
                   }}
                 >
-                  <LogOut size={16} /> Leave room
+                  <LogOut size={16} /> Exit room
                 </motion.button>
               </div>
             ) : (
@@ -280,7 +295,6 @@ export function WatchPartyModal() {
                     setCode(e.target.value.replace(/\D/g, ''));
                     if (error) setError('');
                   }}
-                  onKeyDown={(e) => { if (e.key === 'Enter') void handleJoin(); }}
                   maxLength={6}
                   className="tabular-nums"
                   style={{

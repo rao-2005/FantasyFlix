@@ -11,6 +11,9 @@
 
   width: 100%;
   height: 100%;
+  box-sizing: border-box;
+  padding: 88px 0 32px;          /* clear of the player's top bar */
+  overflow: hidden;              /* the screen never scrolls: only the rows do (.ss-list) */
   display: flex;
   align-items: center;
   justify-content: center;
@@ -21,6 +24,7 @@
 
 .ss-block {
   width: min(420px, 86%);
+  max-height: 100%;
   display: flex;
   flex-direction: column;
   text-align: left;
@@ -28,6 +32,7 @@
 
 .ss-progress {
   height: 2px;
+  flex: none;
   background: var(--ss-line);
   overflow: hidden;
   margin-bottom: 28px;
@@ -69,6 +74,11 @@
   list-style: none;
   margin: 0;
   padding: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--ss-line) transparent;
 }
 
 .ss-row {
@@ -158,4 +168,14 @@
 
 @media (prefers-reduced-motion: reduce) {
   .ss-spin { animation: none; border-top-color: rgba(243, 241, 250, 0.18); border-right-color: var(--ss-text); }
+}
+
+/* "No server has this" / "No stream from": only the server rows scroll. The heading, the buttons and
+   the player's top bar take about 380px and stay where they are. */
+.rec-list {
+  max-height: max(120px, calc(100vh - 380px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(243, 241, 250, 0.14) transparent;
 }

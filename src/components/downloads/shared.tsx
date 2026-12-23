@@ -3,8 +3,9 @@
  * Helpers and hooks live in ./helpers so Fast Refresh keeps working on this file.
  */
 import { useRef } from 'react';
-import { Download, Trash2, Play, X, CheckCircle, AlertCircle, Clock } from 'lucide-react';
+import { Download, Trash2, Play, X, CheckCircle, AlertCircle, Clock, Pause } from 'lucide-react';
 import { DownloadItem } from '../../store/downloadStore';
+import { pauseDownload, resumeDownload, pauseAll, resumeAll } from '../../utils/downloadJobs';
 import {
   formatBytes, formatSpeed, episodeLabel, isActiveStatus, useWatchProgress,
 } from './helpers';
@@ -18,24 +19,26 @@ export function TransferRow({
 }) {
   const pct = Math.min(Math.max(item.progress ?? 0, 0), 100);
   const queued = item.status === 'queued';
+  const paused = item.status === 'paused';
   const label = episodeLabel(item);
 
   return (
     <div className="dl-transfer">
       <span className="dl-transfer-glyph" aria-hidden="true">
-        {queued ? <Clock size={15} /> : <Download size={15} />}
+        {paused ? <Pause size={15} /> : queued ? <Clock size={15} /> : <Download size={15} />}
       </span>
 
       <div className="dl-transfer-body">
         <div className="dl-transfer-top">
           <span className="dl-transfer-title">{label}</span>
-          <span className="dl-transfer-pct">{queued ? 'Queued' : item.finalizing ? 'Finalizing' : `${Math.round(pct)}%`}</span>
+          <span className="dl-transfer-pct">{paused ? 'Paused' : queued ? 'Queued' : item.finalizing ? 'Finalizing' : `${Math.round(pct)}%`}</span>
         </div>
         <div className="dl-meter" role="progressbar" aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100}>
-          <i style={{ width: `${pct}%` }} data-queued={queued ? 'true' : 'false'} />
+          <i style={{ width: `${pct}%` }} data-queued={queued ? 'true' : 'false'} data-paused={paused ? 'true' : 'false'} />
         </div>
         <div className="dl-transfer-meta">
-          {!queued && (
+          {paused && <span className="dl-rate">{`Paused at ${Math.round(pct)}%`}</span>}
+          {!queued && !paused && (
             <span className="dl-rate">
               {item.finalizing
                 ? 'Finalizing'
@@ -52,17 +55,60 @@ export function TransferRow({
           )}
           {item.quality && <span>{item.quality}</span>}
         </div>
+        {item.notice && <div className="dl-transfer-meta"><span>{item.notice}</span></div>}
       </div>
 
+      {paused ? (
+        <button
+          className="dl-icon-btn dl-icon-btn--accent"
+          onClick={() => resumeDownload(item.key)}
+          title="Resume this download"
+          aria-label={`Resume ${label}`}
+        >
+          <Play size={15} fill="currentColor" />
+        </button>
+      ) : !item.finalizing && item.pausable !== false && (
+        <button
+          className="dl-icon-btn"
+          onClick={() => { void pauseDownload(item.key); }}
+          title="Pause this download"
+          aria-label={`Pause ${label}`}
+        >
+          <Pause size={15} />
+        </button>
+      )}
       <button
         className="dl-icon-btn dl-icon-btn--danger"
         onClick={() => onCancel(item)}
-        title="Stop this download"
+        title={paused ? 'Cancel and delete what was downloaded' : 'Stop this download'}
         aria-label={`Stop downloading ${label}`}
       >
         <X size={15} />
       </button>
     </div>
+  );
+}
+
+// ─── Pause all / Resume all ─────────────────────────────────────────────────
+/** Shown when two or more downloads are unfinished. Resume all continues in episode order. */
+export function PauseAllButtons({ items }: { items: DownloadItem[] }) {
+  const unfinished = items.filter(d => isActiveStatus(d.status));
+  if (unfinished.length < 2) return null;
+  const running = unfinished.filter(d => (d.status === 'queued' || d.status === 'downloading') && !d.finalizing).length;
+  const paused = unfinished.filter(d => d.status === 'paused').length;
+  return (
+    <>
+      {running > 0 && (
+        <button className="dl-btn" onClick={() => { void pauseAll(); }} title="Pause every running or queued download">
+          <Pause size={15} /> Pause all
+        </button>
+      )}
+      {paused > 0 && (
+        <button className="dl-btn dl-btn--accent" onClick={() => resumeAll()} title="Continue every paused download, in episode order">
+          <Play size={15} fill="currentColor" /> Resume all
+        </button>
+      )}
+    </>
   );
 }
 
@@ -100,7 +146,9 @@ export function EpisodeRow({
             : <em className="dl-dot-ready"><CheckCircle size={11} /> Ready</em>)}
           {active && (
             <em className="dl-dot-accent">
-              {item.status === 'queued'
+              {item.status === 'paused'
+                ? `Paused at ${Math.round(item.progress ?? 0)}%`
+                : item.status === 'queued'
                 ? 'Queued'
                 : item.finalizing
                   ? 'Finalizing'
@@ -134,11 +182,30 @@ export function EpisodeRow({
             <Play size={14} fill="currentColor" />
           </button>
         )}
+        {active && (item.status === 'paused' ? (
+          <button
+            className="dl-icon-btn dl-icon-btn--accent"
+            onClick={() => resumeDownload(item.key)}
+            title="Resume this download"
+            aria-label={`Resume episode ${item.episode}`}
+          >
+            <Play size={14} fill="currentColor" />
+          </button>
+        ) : !item.finalizing && item.pausable !== false && (
+          <button
+            className="dl-icon-btn"
+            onClick={() => { void pauseDownload(item.key); }}
+            title="Pause this download"
+            aria-label={`Pause episode ${item.episode}`}
+          >
+            <Pause size={14} />
+          </button>
+        ))}
         {active && (
           <button
             className="dl-icon-btn dl-icon-btn--danger"
             onClick={() => onCancel(item)}
-            title="Stop this download"
+            title={item.status === 'paused' ? 'Cancel and delete what was downloaded' : 'Stop this download'}
             aria-label={`Stop downloading episode ${item.episode}`}
           >
             <X size={14} />

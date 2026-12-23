@@ -10,9 +10,10 @@
  */
 import { useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { AnimatePresence } from 'framer-motion';
-import { Download, Check, AlertTriangle, WifiOff } from 'lucide-react';
-import { useDownloadStore, DownloadItem } from '../../store/downloadStore';
+import { Download, Check, AlertTriangle, WifiOff, Pause, Play } from 'lucide-react';
+import { useDownloadStore, DownloadItem, applyDownloadProgress } from '../../store/downloadStore';
 import { Toast, ToastTone } from './Toast';
+import { pauseDownload, resumeDownload } from '../../utils/downloadJobs';
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB';
@@ -34,7 +35,7 @@ function formatEta(seconds: number): string {
 const COMPLETE_VISIBLE_MS = 5000;
 const MAX_TOASTS = 3;
 
-const isActive = (d: DownloadItem) => d.status === 'downloading' || d.status === 'queued';
+const isActive = (d: DownloadItem) => d.status === 'downloading' || d.status === 'queued' || d.status === 'paused';
 const labelFor = (d: DownloadItem) =>
   d.media_type === 'tv' ? `${d.title} S${d.season}E${d.episode}` : d.title;
 
@@ -44,7 +45,6 @@ const dismissToken = (d: DownloadItem) =>
 
 export function DownloadToast() {
   const downloads = useDownloadStore(s => s.downloads);
-  const updateDownload = useDownloadStore(s => s.updateDownload);
 
   // key -> dismissToken at the moment the user closed it
   const [dismissed, setDismissed] = useState<Record<string, string>>({});
@@ -56,23 +56,8 @@ export function DownloadToast() {
   useEffect(() => {
     const electronAPI = (window as any).electronAPI;
     if (!electronAPI?.download?.onProgress) return;
-    return electronAPI.download.onProgress((data: any) => {
-      updateDownload(data.key, {
-        status: data.status,
-        progress: data.progress,
-        localPath: data.localPath,
-        ...(data.subtitlePath ? { subtitleLocalPath: data.subtitlePath } : {}),
-        ...(Array.isArray(data.subtitleTracks) && data.subtitleTracks.length ? { subtitleTracks: data.subtitleTracks } : {}),
-        ...(data.status === 'downloading' ? (data.speed > 0 ? { speed: data.speed } : {}) : { speed: 0 }),
-        downloadedBytes: data.downloadedBytes,
-        totalBytes: data.totalBytes,
-        waitingForNetwork: !!data.waitingForNetwork,
-        finalizing: !!data.finalizing,
-        error: data.error,
-        providerId: data.providerName,
-      });
-    });
-  }, [updateDownload]);
+    return electronAPI.download.onProgress(applyDownloadProgress);
+  }, []);
 
   // Note the moment a download we were showing as active finishes or fails.
   useEffect(() => {
@@ -144,6 +129,11 @@ export function DownloadToast() {
           tone = 'error';
           glyph = <AlertTriangle size={15} />;
           meta = d.error || 'Download failed';
+        } else if (d.status === 'paused') {
+          glyph = <Pause size={15} />;
+          const p = d.progress ?? 0;
+          percent = p > 0 ? p : undefined;
+          meta = `Paused${p > 0 ? ` at ${Math.round(p)}%` : ''}${d.notice ? ` · ${d.notice}` : ''}`;
         } else if (d.finalizing) {
           // Everything is downloaded; the file is being assembled. Not "starting".
           glyph = <Download size={15} />;
@@ -180,6 +170,17 @@ export function DownloadToast() {
             title={labelFor(d)}
             meta={meta}
             percent={percent}
+            actions={
+              d.status === 'paused' ? (
+                <button type="button" className="tst-x" onClick={() => resumeDownload(d.key)} aria-label="Resume download" title="Resume">
+                  <Play size={14} fill="currentColor" />
+                </button>
+              ) : (d.status === 'downloading' || d.status === 'queued') && !d.finalizing && d.pausable !== false ? (
+                <button type="button" className="tst-x" onClick={() => { void pauseDownload(d.key); }} aria-label="Pause download" title="Pause">
+                  <Pause size={14} />
+                </button>
+              ) : undefined
+            }
             onDismiss={() => dismiss(d)}
             dismissLabel={isActive(d) ? 'Hide this notification' : 'Dismiss'}
           />

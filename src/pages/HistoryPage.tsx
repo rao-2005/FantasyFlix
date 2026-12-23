@@ -12,7 +12,6 @@ import {
   Play,
   Trash2,
   X,
-  AlertTriangle,
   Film,
   Tv,
   Sparkles,

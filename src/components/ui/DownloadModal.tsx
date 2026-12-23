@@ -11,8 +11,8 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { X, Download, Loader, CheckCircle, AlertCircle, Globe, Zap, ChevronDown, Server } from 'lucide-react';
 import { DEFAULT_PROVIDERS, buildEmbedUrl } from '../../constants/providers';
 import { fetchProviderStream, isHlsStreamUrl, measureStreamQuality, type StreamQuality } from '../../api/streamApi';
-import { findTmdbByImdbId } from '../../api/tmdb';
 import { useDownloadStore, buildDownloadKey, DownloadItem } from '../../store/downloadStore';
+import { detectQuality, resolveProviderIds, subtitleLabel, startQueued, pump } from '../../utils/downloadJobs';
 import { EASE_OUT_EXPO } from '../../utils/animations';
 import { useEscapeClose } from '../../utils/useEscapeClose';
 
@@ -47,22 +47,22 @@ interface QualityOption {
   label: string;
   url: string;
   hint?: string;
+  /** Picture height to take from an HLS master that offers several (url is then the master). */
+  height?: number;
 }
 
-// Detect quality from URL
-function detectQuality(url: string, index: number): string {
-  const lower = url.toLowerCase();
-  if (lower.includes('2160') || lower.includes('4k')) return '4K';
-  if (lower.includes('1080') || lower.includes('fhd')) return '1080p';
-  if (lower.includes('720') || lower.includes('hd')) return '720p';
-  if (lower.includes('480') || lower.includes('sd')) return '480p';
-  if (lower.includes('360')) return '360p';
-  if (lower.includes('240')) return '240p';
-  if (index === 0) return 'Best Quality';
-  if (index === 1) return 'High Quality';
-  if (index === 2) return 'Medium Quality';
-  return `Quality ${index + 1}`;
+const optId = (q: QualityOption | null | undefined) => q ? `${q.url}#${q.height ?? 0}` : '';
+/** "VidRift(multi-language)" -> name "VidRift", note "multi-language", set in its own column. */
+function splitName(raw: string): { name: string; tag: string } {
+  const m = /^(.*?)\s*\(([^)]+)\)\s*$/.exec(raw || '');
+  return m ? { name: m[1].trim(), tag: m[2].trim() } : { name: raw, tag: '' };
 }
+
+/** Same columns on every server row: mark, name (+ Fastest), note, result. */
+const SERVER_COLS = '16px minmax(0, 1fr) 96px 104px';
+const nowrap = { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } as const;
+
+const heightLabel = (h: number) => (h >= 2000 ? '4K' : `${h}p`);
 
 /** "1.2 GB", "843 MB" — the same wording the phone's download sheet uses. */
 function formatDownloadSize(bytes: number): string {
@@ -109,25 +109,8 @@ function FastestTag() {
   );
 }
 
-const PROVIDER_ORDER = ['vidfast', 'viduki', 'filmu', 'vidora', 'vidrock', 'vidlink', 'cinesrc', 'videasy', 'toustream', 'vidrush', 'vidplus'];
+const PROVIDER_ORDER = ['vidfast', 'viduki', 'filmu', 'vidora', 'vidrock', 'vidlink', 'cinesrc', 'vidstuck', 'vidy', 'vidrift', 'vidnest', 'vidzee', 'atlantic', 'cineflix'];
 
-
-/**
- * Providers are addressed by TMDB id. A title opened via IMDb carries its "tt…" id in the
- * tmdbId slot, and sending that to a provider makes it look up the wrong thing (Viduki was
- * asked for /tv/tt0903747/1/1 and found nothing, while playback — which resolves the id first
- * — asked for /tv/1396/1/1 and worked). Resolve it the same way the player does.
- */
-async function resolveProviderIds(t: { tmdbId: number | string; imdbId?: string }): Promise<{ tmdbId: number; imdbId?: string }> {
-  const raw = String(t.tmdbId);
-  if (/^\d+$/.test(raw)) return { tmdbId: Number(raw), imdbId: t.imdbId };
-  const imdb = t.imdbId || (raw.startsWith('tt') ? raw : undefined);
-  if (imdb) {
-    const found = await findTmdbByImdbId(imdb);
-    if (found) return { tmdbId: found.tmdbId, imdbId: imdb };
-  }
-  return { tmdbId: t.tmdbId as number, imdbId: imdb };
-}
 
 /** Flat list of the files in a `replaces` record. */
 const staleFilesOf = (r?: { localPath?: string; subtitlePaths?: string[] }): string[] | undefined => {
@@ -145,9 +128,37 @@ function replacesFrom(prev?: DownloadItem): { localPath?: string; subtitlePaths?
   return { localPath: prev.localPath, subtitlePaths: subs };
 }
 
+const keyOfTarget = (t: DownloadTarget) => buildDownloadKey({
+  tmdbId: t.tmdbId, mediaType: t.media_type, season: t.season, episode: t.episode,
+});
+
+/** What the library already holds for an episode: finished, in the queue, or failed (can be retried). */
+function episodeState(d?: DownloadItem): 'done' | 'active' | 'failed' | null {
+  if (!d) return null;
+  if (d.status === 'completed') return 'done';
+  if (d.status === 'queued' || d.status === 'downloading' || d.status === 'paused') return 'active';
+  if (d.status === 'error') return 'failed';
+  return null;
+}
+
 export function DownloadModal({ targets, onClose }: DownloadModalProps) {
   const isBatch = targets.length > 1;
   const target = targets[0];
+
+  // ─── Which episodes of a season to take ──────────────────────────────────
+  // Episodes already downloaded or waiting in the queue are shown as such and left alone; a failed
+  // one is selectable again, which is how it is retried.
+  const libraryRows = useDownloadStore(s => s.downloads);
+  const stateOfEp = (t: DownloadTarget) => episodeState(libraryRows.find(d => d.key === keyOfTarget(t)));
+  const [pickedEps, setPickedEps] = useState<Set<number>>(() => new Set(
+    targets
+      .filter(t => episodeState(useDownloadStore.getState().downloads.find(d => d.key === keyOfTarget(t))) !== 'done'
+        && episodeState(useDownloadStore.getState().downloads.find(d => d.key === keyOfTarget(t))) !== 'active')
+      .map(t => t.episode ?? 0),
+  ));
+  const selectableTargets = targets.filter(t => { const st = stateOfEp(t); return st !== 'done' && st !== 'active'; });
+  const selectedTargets = isBatch ? selectableTargets.filter(t => pickedEps.has(t.episode ?? 0)) : targets;
+  const toggleEp = (n: number) => setPickedEps(prev => { const next = new Set(prev); if (next.has(n)) next.delete(n); else next.add(n); return next; });
 
   type Phase = 'checking' | 'pick' | 'error';
   const [phase, setPhase] = useState<Phase>('checking');
@@ -169,7 +180,6 @@ export function DownloadModal({ targets, onClose }: DownloadModalProps) {
   const runRef = useRef(0);
 
   const addDownload = useDownloadStore(s => s.addDownload);
-  const updateDownload = useDownloadStore(s => s.updateDownload);
 
   // ─── Parallel provider check ───────────────────────────────────────────────
   const checkProviders = useCallback(async () => {
@@ -291,7 +301,7 @@ export function DownloadModal({ targets, onClose }: DownloadModalProps) {
   }, [checkProviders]);
 
   // ─── Derive quality options from selected result + language ────────────────
-  const qualityOptions: QualityOption[] = (() => {
+  const baseUrls: string[] = (() => {
     if (!selectedResult) return [];
 
     let urls = selectedResult.streamUrls;
@@ -301,13 +311,35 @@ export function DownloadModal({ targets, onClose }: DownloadModalProps) {
       const langEntry = selectedResult.languages.find(l => l.language === selectedLanguage);
       if (langEntry) urls = [langEntry.url];
     }
-
-    return urls.map((url, i) => ({
-      label: detectQuality(url, i),
-      url,
-      hint: isHlsStreamUrl(url) ? 'HLS' : 'MP4',
-    }));
+    return urls;
   })();
+
+  // An HLS master can offer several resolutions (VidRift 1080/720/480, VidNest 480-2160). Ask the
+  // native side which, so each can be picked; the download then takes that rendition AND the
+  // chosen language's audio from the same master.
+  const [masterHeights, setMasterHeights] = useState<Record<string, number[]>>({});
+  const baseKey = baseUrls.join('\n');
+  useEffect(() => {
+    const api = (window as any).electronAPI?.stream;
+    if (typeof api?.variants !== 'function') return;
+    let live = true;
+    for (const url of baseUrls) {
+      if (!isHlsStreamUrl(url) || masterHeights[url]) continue;
+      const headers = selectedResult?.languages?.find(l => l.url === url)?.headers;
+      api.variants(url, headers).then((hs: number[]) => {
+        if (live) setMasterHeights(prev => (prev[url] ? prev : { ...prev, [url]: Array.isArray(hs) ? hs : [] }));
+      }).catch(() => {});
+    }
+    return () => { live = false; };
+  }, [baseKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const qualityOptions: QualityOption[] = baseUrls.flatMap((url, i) => {
+    const hs = masterHeights[url];
+    if (hs && hs.length > 0) {
+      return hs.map(h => ({ label: heightLabel(h), url, height: h, hint: 'HLS' }));
+    }
+    return [{ label: detectQuality(url, i), url, hint: isHlsStreamUrl(url) ? 'HLS' : 'MP4' }];
+  }).filter((q, i, all) => all.findIndex(x => x.label === q.label) === i);   // two mirrors of one quality: list it once
 
   // ─── How big is this download? ─────────────────────────────────────────────
   // The phone has shown an estimate under the Download button for a while; desktop asked people to
@@ -328,21 +360,22 @@ export function DownloadModal({ targets, onClose }: DownloadModalProps) {
       { success: true, providerId: selectedResult?.providerId ?? '', streamUrls: [selectedQuality.url],
         ...(headers ? { languages: [{ language: selectedLanguage || '', url: selectedQuality.url, headers }] } : {}) } as any,
       8000,
+      selectedQuality.height,
     )
       .then(info => { if (live) { setSizeInfo(info); setSizeState(info?.estimatedBytes ? 'ready' : 'failed'); } })
       .catch(() => { if (live) setSizeState('failed'); });
     return () => { live = false; };
-  }, [selectedQuality?.url, selectedResult?.providerId, selectedLanguage]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [selectedQuality?.url, selectedQuality?.height, selectedResult?.providerId, selectedLanguage]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const episodeBytes = sizeInfo?.estimatedBytes || 0;
-  const totalBytes = episodeBytes * (isBatch ? Math.max(1, targets.length) : 1);
+  const totalBytes = episodeBytes * (isBatch ? Math.max(1, selectedTargets.length) : 1);
   const sizeLine = !selectedQuality
     ? null
     : sizeState === 'loading'
       ? 'Working out the size…'
       : totalBytes > 0
         ? `${sizeInfo?.truncated ? 'At least' : 'About'} ${formatDownloadSize(totalBytes)}`
-          + (isBatch ? ` for ${targets.length} episodes` : '')
+          + (isBatch ? ` for ${selectedTargets.length} episode${selectedTargets.length === 1 ? '' : 's'}` : '')
           + (sizeInfo?.seconds ? ` · ${formatRuntime(sizeInfo.seconds)}` : '')
         : 'Size unknown for this stream';
 
@@ -352,13 +385,12 @@ export function DownloadModal({ targets, onClose }: DownloadModalProps) {
       setSelectedQuality(qualityOptions[0]);
     }
     // If selected quality no longer exists in new options, reset
-    if (selectedQuality && !qualityOptions.find(q => q.url === selectedQuality.url)) {
+    if (selectedQuality && !qualityOptions.find(q => optId(q) === optId(selectedQuality))) {
       setSelectedQuality(qualityOptions[0] ?? null);
     }
-  }, [selectedResult, selectedLanguage]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [selectedResult, selectedLanguage, masterHeights]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const subtitleOptions = selectedResult?.subtitles?.filter(s => s.url || s.file) || [];
-  const subtitleLabel = (sub: { label?: string; lang?: string }, i: number) => sub.label || sub.lang || `Sub ${i + 1}`;
 
   // Start with English ticked, until the user has touched the list themselves.
   useEffect(() => {
@@ -387,33 +419,28 @@ export function DownloadModal({ targets, onClose }: DownloadModalProps) {
   };
 
   // ─── Trigger download ──────────────────────────────────────────────────────
-  const startDownload = useCallback(async (
+  // The modal only records WHAT was chosen, as rows that carry everything needed to run them.
+  // Running, pausing, resuming and the batch order live in utils/downloadJobs, so none of it
+  // depends on this dialog staying open (it closes right after) or on the app staying open.
+  const queueRow = useCallback((
     tgt: DownloadTarget,
-    streamUrl: string,
-    quality: string,
-    language: string | null,
-    subtitles: Array<{ url: string; label: string; lang: string }>,
-    providerName: string,
-    replaces?: { localPath?: string; subtitlePaths?: string[] },
-  ) => {
-    const key = buildDownloadKey({
-      tmdbId: tgt.tmdbId,
-      mediaType: tgt.media_type,
-      season: tgt.season,
-      episode: tgt.episode,
-    });
-
-    const episodeSuffix = tgt.media_type === 'tv'
-      ? `_S${tgt.season}E${tgt.episode}`
-      : '';
-    const filename = `${tgt.title}${episodeSuffix}_${quality}`.replace(/[^a-zA-Z0-9_\-]/g, '_');
-
-    // What this download replaces. For a batch it was captured before the episodes were queued
-    // (queueing overwrites the row); otherwise read it from the store here.
-    if (!replaces) replaces = replacesFrom(useDownloadStore.getState().downloads.find(d => d.key === key));
-
-    // Register in store first
-    const downloadItem: Omit<DownloadItem, 'addedAt'> = {
+    opts: {
+      streamUrl: string;
+      quality: string;
+      height?: number;
+      language: string | null;
+      subtitles: Array<{ url: string; label: string; lang: string }>;
+      providerId: string;
+      providerName: string;
+      lane: 'batch' | 'single';
+      fallbackIds?: string[];
+      replaces?: { localPath?: string; subtitlePaths?: string[] };
+    },
+  ): string => {
+    const key = keyOfTarget(tgt);
+    const episodeSuffix = tgt.media_type === 'tv' ? `_S${tgt.season}E${tgt.episode}` : '';
+    const filename = `${tgt.title}${episodeSuffix}_${opts.quality}`.replace(/[^a-zA-Z0-9_\-]/g, '_');
+    addDownload({
       key,
       tmdbId: tgt.tmdbId,
       title: tgt.title,
@@ -422,160 +449,77 @@ export function DownloadModal({ targets, onClose }: DownloadModalProps) {
       season: tgt.season,
       episode: tgt.episode,
       episodeName: tgt.episodeName,
-      streamUrl,
-      quality,
-      language: language || undefined,
-      subtitleUrl: subtitles[0]?.url || undefined,
+      streamUrl: opts.streamUrl,
+      quality: opts.quality,
+      language: opts.language || undefined,
+      subtitleUrl: opts.subtitles[0]?.url || undefined,
       status: 'queued',
       progress: 0,
-      providerId: providerName,
-      staleFiles: staleFilesOf(replaces),
-    };
-    addDownload(downloadItem);
+      providerId: opts.providerName,
+      staleFiles: staleFilesOf(opts.replaces),
+      job: {
+        providerId: opts.providerId,
+        providerName: opts.providerName,
+        imdbId: tgt.imdbId,
+        height: opts.height,
+        language: opts.language || undefined,
+        qualityLabel: opts.quality,
+        filename,
+        subtitles: opts.subtitles,
+        subtitleLabels: opts.subtitles.map(x => x.label),
+        fallbackIds: opts.fallbackIds,
+        lane: opts.lane,
+        replaces: opts.replaces,
+      },
+    });
+    return key;
+  }, [addDownload]);
 
-    // Subscribe to progress
-    const electronAPI = (window as any).electronAPI;
-    let unsubscribe: (() => void) | null = null;
-    if (electronAPI?.download?.onProgress) {
-      unsubscribe = electronAPI.download.onProgress((data: any) => {
-        if (data.key === key) {
-          updateDownload(key, {
-            status: data.status,
-            progress: data.progress,
-            localPath: data.localPath,
-        ...(data.subtitlePath ? { subtitleLocalPath: data.subtitlePath } : {}),
-        ...(Array.isArray(data.subtitleTracks) && data.subtitleTracks.length ? { subtitleTracks: data.subtitleTracks } : {}),
-        waitingForNetwork: !!data.waitingForNetwork,
-        finalizing: !!data.finalizing,
-            speed: data.speed,
-            downloadedBytes: data.downloadedBytes,
-            totalBytes: data.totalBytes,
-            error: data.error,
-            providerId: data.providerName,
-          });
-        }
-      });
-    }
-
-    try {
-      if (electronAPI?.download?.start) {
-        await electronAPI.download.start({
-          key,
-          title: tgt.title,
-          streamUrl,
-          subtitles,
-          replaces,
-          filename,
-          providerName,
-          language: language || undefined,
-        });
-      } else {
-        // Web fallback
-        window.open(streamUrl, '_blank');
-        updateDownload(key, { status: 'completed', progress: 100 });
-      }
-    } finally {
-      unsubscribe?.();
-    }
-  }, [addDownload, updateDownload]);
-
-  const handleStartDownload = useCallback(async () => {
+  const handleStartDownload = useCallback(() => {
     if (!selectedResult || !selectedQuality) return;
-
     const providerName = selectedResult.providerName;
+    const chosenSubs = pickSubtitles(selectedResult.subtitles);
 
     if (isBatch) {
-      // Batch: close modal and queue in background.
-      // NOTE: this loop must NOT consult cancelledRef. That ref flips to true when the modal
-      // unmounts (to stop a provider check mid-flight), and the modal unmounts right here, so
-      // the loop used to start episode 1 and then break before episode 2. Once the user has
-      // pressed Download the batch belongs to the Downloads page, which owns cancelling it.
-      const wantedQuality = selectedQuality.label;
-
-      // Put EVERY episode in the list now, as queued. They still download one at a time, but
-      // until this they did not exist anywhere until their own turn came, so the Downloads page
-      // showed only the one in flight and the rest of the season was invisible.
-      const keyOf = (t: DownloadTarget) => buildDownloadKey({
-        tmdbId: t.tmdbId, mediaType: t.media_type, season: t.season, episode: t.episode,
-      });
-      const replacedBy = new Map<string, ReturnType<typeof replacesFrom>>();
-      for (const t of targets) {
-        replacedBy.set(keyOf(t), replacesFrom(useDownloadStore.getState().downloads.find(d => d.key === keyOf(t))));
-      }
-      for (const t of targets) {
-        addDownload({
-          key: keyOf(t),
-          tmdbId: t.tmdbId,
-          title: t.title,
-          poster_path: t.poster_path,
-          media_type: t.media_type,
-          season: t.season,
-          episode: t.episode,
-          episodeName: t.episodeName,
-          streamUrl: '',
-          quality: wantedQuality,
-          language: selectedLanguage || undefined,
-          status: 'queued',
-          progress: 0,
-          providerId: providerName,
-          staleFiles: staleFilesOf(replacedBy.get(keyOf(t))),
-        });
-      }
+      const batch = selectedTargets;
+      if (batch.length === 0) return;
+      // Servers to fall back on, in the order they were ranked, when the chosen one has no stream
+      // for a later episode (only for these fresh rows; a resumed row never changes server).
+      const fallbackIds = providerResults.map(r => r.providerId).filter(id => id !== selectedResult.providerId);
+      // Every selected episode goes into the list now, as queued, with no stream yet. They run one
+      // at a time in episode order and each finds its own stream on its turn.
+      const keys = batch.map(t => queueRow(t, {
+        streamUrl: '',
+        quality: selectedQuality.label,
+        height: selectedQuality.height,
+        language: selectedLanguage,
+        subtitles: chosenSubs,
+        providerId: selectedResult.providerId,
+        providerName,
+        lane: 'batch',
+        fallbackIds,
+        replaces: replacesFrom(useDownloadStore.getState().downloads.find(d => d.key === keyOfTarget(t))),
+      }));
       onClose();
-      (async () => {
-        // Every episode of a batch is the same title, so its ids are resolved ONCE here. This used
-        // to run inside the loop below: a season of a title TMDB does not carry paid the full
-        // /find cost (6 s, retried) before each episode even started.
-        const idsForBatch = await resolveProviderIds(targets[0]);
-        for (let i = 0; i < targets.length; i++) {
-          const tgt = targets[i];
-          const tgtKey = keyOf(tgt);
-          // The user may have cancelled or removed this queued episode while an earlier one ran.
-          if (!useDownloadStore.getState().downloads.some(d => d.key === tgtKey)) continue;
-          try {
-            const enabledProviders = DEFAULT_PROVIDERS.filter(p => p.enabled);
-            const provider = enabledProviders.find(p => p.id === selectedResult.providerId) || enabledProviders[0];
-            const ids = String(tgt.tmdbId) === String(targets[0].tmdbId)
-              ? idsForBatch
-              : await resolveProviderIds(tgt);   // mixed-title batch: should not happen, still correct
-            const embedUrl = tgt.media_type === 'tv'
-              ? buildEmbedUrl(provider.tvUrl, { tmdbId: ids.tmdbId, imdbId: ids.imdbId, season: tgt.season, episode: tgt.episode })
-              : buildEmbedUrl(provider.movieUrl, { tmdbId: ids.tmdbId, imdbId: ids.imdbId });
-
-            const res = await fetchProviderStream({
-              providerId: provider.id,
-              tmdbId: ids.tmdbId,
-              type: tgt.media_type,
-              season: tgt.season,
-              episode: tgt.episode,
-              embedUrl,
-              imdbId: ids.imdbId,
-            });
-
-            if (res.success && res.streamUrls && res.streamUrls.length > 0) {
-              // Prefer the quality the user chose; fall back to the first stream offered.
-              const url =
-                res.streamUrls.find((u: string, idx: number) => detectQuality(u, idx) === wantedQuality) ||
-                res.streamUrls[0];
-              const q = detectQuality(url, res.streamUrls.indexOf(url));
-              await startDownload(tgt, url, q, selectedLanguage, pickSubtitles(res.subtitles), providerName, replacedBy.get(tgtKey));
-            } else {
-              console.warn(`[Batch] No source for S${tgt.season}E${tgt.episode} — skipped`);
-              updateDownload(tgtKey, { status: 'error', error: 'No source found for this episode' });
-            }
-          } catch (err) {
-            // One bad episode must not stop the rest of the season; it is marked, not left queued.
-            console.warn(`[Batch] S${tgt.season}E${tgt.episode} failed:`, err);
-            updateDownload(tgtKey, { status: 'error', error: 'Could not start this episode' });
-          }
-        }
-      })();
+      startQueued(keys);
+      pump();
     } else {
-      // Single download — start and close immediately
-      startDownload(target, selectedQuality.url, selectedQuality.label, selectedLanguage, pickSubtitles(selectedResult.subtitles), providerName);
+      // Single download: start at once and close.
+      const key = queueRow(target, {
+        streamUrl: selectedQuality.url,
+        quality: selectedQuality.label,
+        height: selectedQuality.height,
+        language: selectedLanguage,
+        subtitles: chosenSubs,
+        providerId: selectedResult.providerId,
+        providerName,
+        lane: 'single',
+        replaces: replacesFrom(useDownloadStore.getState().downloads.find(d => d.key === keyOfTarget(target))),
+      });
       onClose();
+      startQueued([key]);
     }
-  }, [selectedResult, selectedQuality, targets, isBatch, target, selectedLanguage, selectedSubtitles, subtitleOptions, startDownload, onClose, addDownload, updateDownload]);
+  }, [selectedResult, selectedQuality, selectedTargets, providerResults, isBatch, target, selectedLanguage, selectedSubtitles, subtitleOptions, queueRow, onClose]);
 
   return (
     <motion.div
@@ -605,10 +549,17 @@ export function DownloadModal({ targets, onClose }: DownloadModalProps) {
           width: '100%',
           maxWidth: 520,
           boxShadow: '0 32px 80px rgba(0,0,0,0.9), 0 0 32px var(--accent-glow)',
+          // The card never outgrows the window: the title and buttons stay put, and only a list
+          // inside it (the servers) scrolls.
+          maxHeight: '100%',
+          boxSizing: 'border-box',
+          display: 'flex',
+          flexDirection: 'column',
+          minHeight: 0,
         }}
       >
         {/* Header */}
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 24 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 24, flexShrink: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
             <div style={{
               width: 40, height: 40, borderRadius: 12,
@@ -620,7 +571,7 @@ export function DownloadModal({ targets, onClose }: DownloadModalProps) {
             </div>
             <div>
               <div style={{ fontSize: '1rem', fontWeight: 700, color: 'var(--text)' }}>
-                {isBatch ? `Download Season (${targets.length} episodes)` : 'Download'}
+                {isBatch ? `Download Season (${selectedTargets.length} of ${targets.length} episodes)` : 'Download'}
               </div>
               <div style={{ fontSize: '0.8rem', color: 'var(--muted)', marginTop: 2 }}>
                 {isBatch
@@ -641,47 +592,57 @@ export function DownloadModal({ targets, onClose }: DownloadModalProps) {
 
         {/* ── Phase: Checking Providers ── */}
         {phase === 'checking' && (
-          <div>
-            <div style={{ marginBottom: 16, fontSize: '0.85rem', color: 'var(--muted)', fontWeight: 500 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: 0 }}>
+            <div style={{ marginBottom: 16, fontSize: '0.85rem', color: 'var(--muted)', fontWeight: 500, flexShrink: 0 }}>
               Checking sources in parallel...
             </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, flex: '1 1 auto', minHeight: 0, overflowY: 'auto', paddingRight: 2 }} data-testid="server-rows">
               {DEFAULT_PROVIDERS.filter(p => p.enabled && PROVIDER_ORDER.includes(p.id)).map(provider => {
                 const isChecking = checkingProviders.has(provider.id);
                 const found = providerResults.find(r => r.providerId === provider.id);
+                const { name, tag } = splitName(provider.name);
                 return (
                   <div key={provider.id} style={{
-                    display: 'flex', alignItems: 'center', gap: 10,
-                    padding: '8px 12px', borderRadius: 10,
+                    display: 'grid', gridTemplateColumns: SERVER_COLS, alignItems: 'center', columnGap: 10,
+                    height: 38, boxSizing: 'border-box', flexShrink: 0,
+                    padding: '0 12px', borderRadius: 10,
                     background: found ? 'rgba(139,92,247,0.08)' : 'rgba(255,255,255,0.03)',
                     border: `1px solid ${found ? 'rgba(139,92,247,0.3)' : 'var(--line)'}`,
                     transition: 'all 0.3s ease',
                   }}>
-                    {isChecking ? (
-                      <Loader size={14} style={{ color: 'var(--accent)', animation: 'spin 1s linear infinite' }} />
-                    ) : found ? (
-                      <CheckCircle size={14} style={{ color: '#22c55e' }} />
-                    ) : (
-                      <div style={{ width: 14, height: 14, borderRadius: '50%', background: 'var(--line)', opacity: 0.5 }} />
-                    )}
-                    <span style={{ fontSize: '0.82rem', color: found ? 'var(--text)' : 'var(--muted)', fontWeight: found ? 600 : 400 }}>
-                      {provider.name}
+                    <span style={{ display: 'grid', placeItems: 'center' }}>
+                      {isChecking ? (
+                        <Loader size={14} style={{ color: 'var(--accent)', animation: 'spin 1s linear infinite' }} />
+                      ) : found ? (
+                        <CheckCircle size={14} style={{ color: '#22c55e' }} />
+                      ) : (
+                        <div style={{ width: 14, height: 14, borderRadius: '50%', background: 'var(--line)', opacity: 0.5 }} />
+                      )}
                     </span>
-                    {provider.id === FASTEST_PROVIDER_ID && <FastestTag />}
-                    {found && (
-                      <span style={{
-                        marginLeft: 'auto', fontSize: '0.7rem', color: '#22c55e',
-                        background: 'rgba(34,197,94,0.12)', padding: '2px 8px', borderRadius: 8,
-                      }}>
-                        {found.streamUrls.length} quality{found.streamUrls.length > 1 ? ' options' : ''}
-                        {found.languages && found.languages.length > 1 ? ` · ${found.languages.length} langs` : ''}
+                    <span style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                      <span style={{ fontSize: '0.82rem', color: found ? 'var(--text)' : 'var(--muted)', fontWeight: found ? 600 : 400, ...nowrap }}>
+                        {name}
                       </span>
-                    )}
+                      {provider.id === FASTEST_PROVIDER_ID && <FastestTag />}
+                    </span>
+                    <span style={{ fontSize: '0.7rem', color: 'var(--muted)', opacity: 0.8, textAlign: 'right', ...nowrap }}>
+                      {tag && `(${tag})`}
+                    </span>
+                    <span style={{ textAlign: 'right', minWidth: 0 }}>
+                      {found && (
+                        <span style={{
+                          display: 'inline-block', maxWidth: '100%', fontSize: '0.7rem', color: '#22c55e',
+                          background: 'rgba(34,197,94,0.12)', padding: '2px 8px', borderRadius: 8, boxSizing: 'border-box', ...nowrap,
+                        }}>
+                          {found.streamUrls.length} quality{found.languages && found.languages.length > 1 ? ` · ${found.languages.length} langs` : ''}
+                        </span>
+                      )}
+                    </span>
                   </div>
                 );
               })}
             </div>
-            <div style={{ marginTop: 20 }}>
+            <div style={{ marginTop: 20, flexShrink: 0 }}>
               <button
                 onClick={onClose}
                 style={{
@@ -698,9 +659,9 @@ export function DownloadModal({ targets, onClose }: DownloadModalProps) {
 
         {/* ── Phase: Pick (quality + language + provider switcher, all in one) ── */}
         {phase === 'pick' && selectedResult && (
-          <div>
+          <div style={{ display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: 0 }}>
             {/* Provider selector */}
-            <div style={{ marginBottom: 20 }}>
+            <div style={{ marginBottom: 20, flexShrink: 0 }}>
               <div style={{
                 display: 'flex', alignItems: 'center', justifyContent: 'space-between',
                 marginBottom: 6,
@@ -772,46 +733,55 @@ export function DownloadModal({ targets, onClose }: DownloadModalProps) {
                         background: 'var(--surface)',
                         border: '1px solid var(--line-strong)',
                         boxShadow: '0 12px 32px rgba(0,0,0,0.6)',
-                        maxHeight: 240, overflowY: 'auto',
+                        maxHeight: 'min(420px, 45vh)', overflowY: 'auto',
                       }}
                     >
-                      {providerResults.map((r) => (
+                      {providerResults.map((r) => {
+                        const { name, tag } = splitName(r.providerName);
+                        const active = r.providerId === selectedResult.providerId;
+                        return (
                         <button
                           key={r.providerId}
                           onClick={() => handleProviderChange(r)}
                           style={{
-                            width: '100%', padding: '10px 14px', textAlign: 'left',
-                            background: r.providerId === selectedResult.providerId
-                              ? 'rgba(139,92,247,0.12)' : 'transparent',
+                            width: '100%', padding: '0 14px', textAlign: 'left',
+                            display: 'grid', gridTemplateColumns: SERVER_COLS, alignItems: 'center', columnGap: 10,
+                            height: 40, boxSizing: 'border-box',
+                            background: active ? 'rgba(139,92,247,0.12)' : 'transparent',
                             border: 'none',
                             borderBottom: '1px solid var(--line)',
                             color: 'var(--text)',
                             cursor: 'pointer', fontSize: '0.85rem', fontWeight: 500,
-                            display: 'flex', alignItems: 'center', justifyContent: 'space-between',
                             transition: 'background 0.15s',
                           }}
                         >
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                            {r.providerId === selectedResult.providerId
+                          <span style={{ display: 'grid', placeItems: 'center' }}>
+                            {active
                               ? <CheckCircle size={13} style={{ color: 'var(--accent)' }} />
                               : <div style={{ width: 13, height: 13, borderRadius: '50%', background: 'var(--line)' }} />
                             }
-                            <span>{r.providerName}</span>
+                          </span>
+                          <span style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                            <span style={nowrap}>{name}</span>
                             {r.providerId === FASTEST_PROVIDER_ID && <FastestTag />}
-                          </div>
-                          <span style={{ fontSize: '0.7rem', color: 'var(--muted)' }}>
-                            {r.streamUrls.length}Q
-                            {r.languages && r.languages.length > 0 ? ` · ${r.languages.length}L` : ''}
-                            {' · '}score {r.score}
+                          </span>
+                          <span style={{ fontSize: '0.7rem', color: 'var(--muted)', opacity: 0.8, textAlign: 'right', fontWeight: 400, ...nowrap }}>
+                            {tag && `(${tag})`}
+                          </span>
+                          <span style={{ fontSize: '0.7rem', color: 'var(--muted)', textAlign: 'right', fontWeight: 400, ...nowrap }}>
+                            {r.streamUrls.length}Q{r.languages && r.languages.length > 0 ? ` · ${r.languages.length}L` : ''}
                           </span>
                         </button>
-                      ))}
+                        );
+                      })}
                     </motion.div>
                   )}
                 </AnimatePresence>
               </div>
             </div>
 
+            {/* Pickers: on a window too short for all of them, they scroll between the server and the buttons */}
+            <div style={{ flex: '1 1 auto', minHeight: 0, overflowY: 'auto', paddingRight: 2 }}>
             {/* Language selector (only if multiple languages) */}
             {selectedResult.languages && selectedResult.languages.length > 1 && (
               <div style={{ marginBottom: 20 }}>
@@ -821,13 +791,13 @@ export function DownloadModal({ targets, onClose }: DownloadModalProps) {
                     Language
                   </span>
                 </div>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(104px, 1fr))', gap: 8 }}>
                   {selectedResult.languages.map((lang) => (
                     <button
                       key={lang.language}
                       onClick={() => setSelectedLanguage(lang.language === selectedLanguage ? null : lang.language)}
                       style={{
-                        padding: '7px 14px', borderRadius: 8,
+                        padding: '7px 10px', borderRadius: 8, height: 34, boxSizing: 'border-box', ...nowrap,
                         background: selectedLanguage === lang.language ? 'var(--accent-soft)' : 'rgba(255,255,255,0.05)',
                         border: `1px solid ${selectedLanguage === lang.language ? 'rgba(139,92,247,0.5)' : 'var(--line)'}`,
                         color: selectedLanguage === lang.language ? 'var(--accent)' : 'var(--text)',
@@ -838,6 +808,71 @@ export function DownloadModal({ targets, onClose }: DownloadModalProps) {
                       {lang.language}
                     </button>
                   ))}
+                </div>
+              </div>
+            )}
+
+            {/* Episodes of the season: pick any, or all / none */}
+            {isBatch && (
+              <div style={{ marginBottom: 20 }} data-testid="episode-picker">
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8 }}>
+                  <span style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                    Episodes
+                  </span>
+                  <span style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <span style={{ fontSize: '0.72rem', color: selectedTargets.length ? 'var(--accent)' : 'var(--muted)' }}>
+                      {selectedTargets.length} of {selectableTargets.length} selected
+                    </span>
+                    <button
+                      onClick={() => setPickedEps(new Set(selectableTargets.map(t => t.episode ?? 0)))}
+                      disabled={selectedTargets.length === selectableTargets.length}
+                      style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', fontSize: '0.72rem', fontWeight: 600, color: 'var(--accent)', opacity: selectedTargets.length === selectableTargets.length ? 0.4 : 1 }}
+                    >
+                      Select all
+                    </button>
+                    <button
+                      onClick={() => setPickedEps(new Set())}
+                      disabled={selectedTargets.length === 0}
+                      style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', fontSize: '0.72rem', fontWeight: 600, color: 'var(--accent)', opacity: selectedTargets.length === 0 ? 0.4 : 1 }}
+                    >
+                      Deselect all
+                    </button>
+                  </span>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(60px, 1fr))', gap: 6, maxHeight: 132, overflowY: 'auto', paddingRight: 2 }}>
+                  {targets.map(t => {
+                    const n = t.episode ?? 0;
+                    const st = stateOfEp(t);
+                    const locked = st === 'done' || st === 'active';
+                    const on = !locked && pickedEps.has(n);
+                    return (
+                      <button
+                        key={n}
+                        onClick={() => { if (!locked) toggleEp(n); }}
+                        disabled={locked}
+                        aria-pressed={on}
+                        data-ep={n}
+                        title={t.episodeName || `Episode ${n}`}
+                        style={{
+                          display: 'inline-flex', alignItems: 'center', gap: 4, flexDirection: 'column', justifyContent: 'center',
+                          height: 40, boxSizing: 'border-box', padding: '2px 4px', borderRadius: 8,
+                          background: on ? 'var(--accent-soft)' : 'rgba(255,255,255,0.05)',
+                          border: `1px solid ${on ? 'rgba(139,92,247,0.4)' : st === 'failed' ? 'rgba(239,68,68,0.45)' : 'var(--line)'}`,
+                          color: on ? 'var(--accent)' : 'var(--muted)',
+                          cursor: locked ? 'not-allowed' : 'pointer', fontSize: '0.75rem',
+                          opacity: locked ? 0.55 : 1,
+                        }}
+                      >
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, lineHeight: 1.1 }}>
+                          {on && <CheckCircle size={11} />}
+                          {n}
+                        </span>
+                        {st === 'done' && <span style={{ fontSize: '0.6rem', lineHeight: 1 }}>downloaded</span>}
+                        {st === 'active' && <span style={{ fontSize: '0.6rem', lineHeight: 1 }}>queued</span>}
+                        {st === 'failed' && <span style={{ fontSize: '0.6rem', lineHeight: 1, color: '#ef4444' }}>retry</span>}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -858,21 +893,21 @@ export function DownloadModal({ targets, onClose }: DownloadModalProps) {
                 ) : (
                   qualityOptions.map((q) => (
                     <button
-                      key={q.url}
+                      key={optId(q)}
                       onClick={() => setSelectedQuality(q)}
                       style={{
                         padding: '11px 14px', borderRadius: 10,
                         textAlign: 'left', cursor: 'pointer',
-                        background: selectedQuality?.url === q.url ? 'var(--accent-soft)' : 'rgba(255,255,255,0.04)',
-                        border: `1px solid ${selectedQuality?.url === q.url ? 'rgba(139,92,247,0.5)' : 'var(--line)'}`,
-                        color: selectedQuality?.url === q.url ? 'var(--accent)' : 'var(--text)',
+                        background: optId(selectedQuality) === optId(q) ? 'var(--accent-soft)' : 'rgba(255,255,255,0.04)',
+                        border: `1px solid ${optId(selectedQuality) === optId(q) ? 'rgba(139,92,247,0.5)' : 'var(--line)'}`,
+                        color: optId(selectedQuality) === optId(q) ? 'var(--accent)' : 'var(--text)',
                         fontSize: '0.875rem', fontWeight: 500,
                         transition: 'all 0.15s',
                         display: 'flex', alignItems: 'center', justifyContent: 'space-between',
                       }}
                     >
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                        {selectedQuality?.url === q.url
+                        {optId(selectedQuality) === optId(q)
                           ? <CheckCircle size={13} style={{ color: 'var(--accent)' }} />
                           : <div style={{ width: 13, height: 13, borderRadius: '50%', border: '2px solid var(--line)' }} />
                         }
@@ -928,17 +963,19 @@ export function DownloadModal({ targets, onClose }: DownloadModalProps) {
               </div>
             )}
 
+            </div>
+
             {/* Approximate download size */}
             {sizeLine && (
               <div style={{
-                fontSize: '0.78rem', color: 'var(--muted)', textAlign: 'center', marginBottom: 10,
+                fontSize: '0.78rem', color: 'var(--muted)', textAlign: 'center', marginBottom: 10, flexShrink: 0,
               }}>
                 {sizeLine}
               </div>
             )}
 
             {/* Action buttons */}
-            <div style={{ display: 'flex', gap: 10 }}>
+            <div style={{ display: 'flex', gap: 10, flexShrink: 0 }}>
               <button
                 onClick={onClose}
                 style={{
@@ -951,19 +988,19 @@ export function DownloadModal({ targets, onClose }: DownloadModalProps) {
               </button>
               <button
                 onClick={handleStartDownload}
-                disabled={!selectedQuality}
+                disabled={!selectedQuality || (isBatch && selectedTargets.length === 0)}
                 style={{
                   flex: 2, padding: '12px 0', borderRadius: 12,
-                  background: selectedQuality ? 'var(--accent)' : 'rgba(139,92,247,0.3)',
+                  background: selectedQuality && !(isBatch && selectedTargets.length === 0) ? 'var(--accent)' : 'rgba(139,92,247,0.3)',
                   border: 'none', color: '#fff',
-                  cursor: selectedQuality ? 'pointer' : 'not-allowed',
+                  cursor: selectedQuality && !(isBatch && selectedTargets.length === 0) ? 'pointer' : 'not-allowed',
                   fontSize: '0.875rem', fontWeight: 600,
                   display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8,
                   transition: 'background 0.2s',
                 }}
               >
                 <Download size={16} />
-                {isBatch ? `Download ${targets.length} Episodes` : 'Download'}
+                {isBatch ? (selectedTargets.length === 0 ? 'Select episodes' : `Download ${selectedTargets.length} Episode${selectedTargets.length === 1 ? '' : 's'}`) : 'Download'}
               </button>
             </div>
           </div>

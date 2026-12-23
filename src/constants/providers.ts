@@ -84,8 +84,8 @@ export const DEFAULT_PROVIDERS: ProviderConfig[] = [
     id: 'filmu',
     name: 'FilmU(multi-language)',
     enabled: true,
-    movieUrl: 'https://embed.filmu.in/movie/{tmdbId}',
-    tvUrl: 'https://embed.filmu.in/tv/{tmdbId}/{season}/{episode}',
+    movieUrl: 'https://vidly.pro/movie/{tmdbId}',
+    tvUrl: 'https://vidly.pro/tv/{tmdbId}/{season}/{episode}',
   },
   {
     id: 'vidora',
@@ -102,32 +102,11 @@ export const DEFAULT_PROVIDERS: ProviderConfig[] = [
     tvUrl: 'https://cinesrc.st/embed/tv/{tmdbId}?s={season}&e={episode}',
   },
   {
-    id: 'vidplus',
-    name: 'VidPlus',
-    enabled: true,
-    movieUrl: 'https://player.vidplus.to/embed/movie/{tmdbId}',
-    tvUrl: 'https://player.vidplus.to/embed/tv/{tmdbId}/{season}/{episode}',
-  },
-  {
     id: 'vidrock',
     name: 'VidRock',
     enabled: true,
     movieUrl: 'https://vidrock.net/movie/{tmdbId}',
     tvUrl: 'https://vidrock.net/tv/{tmdbId}/{season}/{episode}',
-  },
-  {
-    id: 'toustream',
-    name: 'TouStream',
-    enabled: true,
-    movieUrl: 'https://toustream.xyz/tou/movies/{tmdbId}',
-    tvUrl: 'https://toustream.xyz/tou/tv/{tmdbId}/{season}/{episode}',
-  },
-  {
-    id: 'videasy',
-    name: 'VidEasy',
-    enabled: true,
-    movieUrl: 'https://player.videasy.net/movie/{tmdbId}',
-    tvUrl: 'https://player.videasy.net/tv/{tmdbId}/{season}/{episode}',
   },
   {
     id: 'vidlink',
@@ -137,11 +116,53 @@ export const DEFAULT_PROVIDERS: ProviderConfig[] = [
     tvUrl: 'https://vidlink.pro/tv/{tmdbId}/{season}/{episode}',
   },
   {
-    id: 'vidrush',
-    name: 'VidRush',
+    id: 'vidstuck',
+    name: 'VidStuck',
     enabled: true,
-    movieUrl: 'https://vidsync.xyz/embed/movie/{tmdbId}?autoPlay=true',
-    tvUrl: 'https://vidsync.xyz/embed/tv/{tmdbId}/{season}/{episode}?autoPlay=true&autoNext=true',
+    movieUrl: 'https://vidstuck.cc/embed/movie/{tmdbId}',
+    tvUrl: 'https://vidstuck.cc/embed/tv/{tmdbId}/{season}/{episode}',
+  },
+  {
+    id: 'vidy',
+    name: 'Vidy(multi-language)',
+    enabled: true,
+    movieUrl: 'https://www.vidy.st/movie/{tmdbId}?autoplay=true',
+    tvUrl: 'https://www.vidy.st/tv/{tmdbId}/{season}/{episode}?autoplay=true',
+  },
+  {
+    id: 'vidrift',
+    name: 'VidRift(multi-language)',
+    enabled: true,
+    movieUrl: 'https://embed.vidrift.net/embed/movie/{tmdbId}',
+    tvUrl: 'https://embed.vidrift.net/embed/tv/{tmdbId}/{season}/{episode}',
+  },
+  {
+    id: 'vidnest',
+    name: 'VidNest',
+    enabled: true,
+    movieUrl: 'https://vidnest.fun/movie/{tmdbId}',
+    tvUrl: 'https://vidnest.fun/tv/{tmdbId}/{season}/{episode}',
+  },
+  {
+    id: 'atlantic',
+    name: 'Atlantic',
+    enabled: true,
+    movieUrl: 'https://atlantic.st/embed/movie/{tmdbId}',
+    tvUrl: 'https://atlantic.st/embed/tv/{tmdbId}/{season}/{episode}',
+  },
+  {
+    id: 'vidzee',
+    name: 'VidZee(multi-language)',
+    enabled: true,
+    movieUrl: 'https://player.vidzee.wtf/embed/movie/{tmdbId}',
+    tvUrl: 'https://player.vidzee.wtf/embed/tv/{tmdbId}/{season}/{episode}',
+  },
+  {
+    id: 'cineflix',
+    name: 'CineFlix',
+    enabled: true,
+    movieUrl: 'https://cineflix.click/embed/movie/{tmdbId}?autoplay=1&muted=1',
+    tvUrl: 'https://cineflix.click/embed/tv/{tmdbId}/{season}/{episode}?autoplay=1&muted=1',
   },
 ];
 
@@ -172,9 +193,8 @@ export function buildEmbedUrl(
     .replace('{episode}',   String(ctx.episode ?? 1));
 
   // Handle known domain migrations
-  if (url.includes('player.videasy.net')) {
-    url = url.replace('player.videasy.net', 'player.videasy.to');
-  }
+  // (FilmU moved to vidly.pro; the server config in Firestore still has the old address.)
+  url = url.replace('https://embed.filmu.in/', 'https://vidly.pro/');
 
   return url;
 }
@@ -186,7 +206,12 @@ export function buildEmbedUrl(
 // dropped on load, and pinned servers are moved to the front.
 
 /** Servers the desktop app no longer offers. */
-export const HIDDEN_PROVIDER_IDS = ['vaplayer'];
+export const HIDDEN_PROVIDER_IDS = [
+  'vaplayer',
+  // Removed on 2026-12-23: no stream on any title tested. Listed here because the server config in
+  // Firestore still names them, and an old pick saved on this computer may too.
+  'toustream', 'vidplus', 'videasy', 'vidrush', 'vidsync',
+];
 
 /** Servers shown first, in this order. */
 export const PINNED_FIRST_PROVIDER_IDS = ['vidfast'];
@@ -200,7 +225,8 @@ export function arrangeProviders<T extends { id: string }>(list: T[]): T[] {
   const pinned = PINNED_FIRST_PROVIDER_IDS
     .map(id => visible.find(p => p.id === id))
     .filter((p): p is T => !!p);
-  return [...pinned, ...visible.filter(p => !PINNED_FIRST_PROVIDER_IDS.includes(p.id))];
+  const rest = visible.filter(p => !PINNED_FIRST_PROVIDER_IDS.includes(p.id));
+  return [...pinned, ...rest];
 }
 
 /**

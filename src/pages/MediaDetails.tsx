@@ -19,6 +19,7 @@ import {
   CalendarClock,
 } from 'lucide-react';
 import { useWatchPartyStore } from '../store/watchPartyStore';
+import '../components/player/roomChip.css';
 import { useProviderStore } from '../store/providerStore';
 import { useFavoritesStore } from '../store/favoritesStore';
 import { useHistoryStore, historyMatches } from '../store/historyStore';
@@ -434,6 +435,7 @@ export function MediaDetails() {
       imdbId: resolvedImdb,
       server: targetServer,
       providerId: targetServer,
+      openRoom: true,
     };
 
     const searchStr = params.toString();
@@ -1074,13 +1076,15 @@ export function MediaDetails() {
               {...buttonPressProps}
               className="btn-secondary"
               onClick={handleWatchParty}
+              aria-busy={wpStore.creating}
               style={{
                 padding: '13px 24px',
                 fontSize: 15,
                 borderRadius: 14,
               }}
             >
-              <Users size={18} /> Watch Party
+              {wpStore.creating ? <span className="room-ring" aria-hidden /> : <Users size={18} />}
+              {wpStore.creating ? 'Creating room…' : 'Watch Party'}
             </motion.button>
 
             {/* Favorite toggle (+ smoothly turns to ✓) */}

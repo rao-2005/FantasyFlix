@@ -306,11 +306,17 @@ function createWindow() {
     // YouTube domains are whitelisted so the player config and video
     // segments are never blocked (which would cause Error 153 / blank player).
     ElectronBlocker.fromPrebuiltAdsAndTracking(fetch).then((blocker) => {
-      blocker.enableBlockingInSession(session.defaultSession)
-      session.defaultSession.webRequest.onBeforeRequest(
-        { urls: ['*://*.youtube.com/*', '*://*.youtube-nocookie.com/*', '*://*.ytimg.com/*', '*://*.googlevideo.com/*'] },
-        (_details, callback) => callback({ cancel: false })
-      )
+      // Not enableBlockingInSession(): it needs an Electron 35+ API (this app runs 27, so it threw and
+      // nothing was ever blocked), and it would take over the one onHeadersReceived slot that the
+      // stream extractor needs for CORS. Only requests made inside embedded pages are filtered; the
+      // app's own page (player, posters, API calls) is never touched.
+      const youtube = /(^|\.)(youtube\.com|youtube-nocookie\.com|ytimg\.com|googlevideo\.com)$/
+      session.defaultSession.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (details, callback) => {
+        let host = ''
+        try { host = new URL(details.url).hostname } catch {}
+        if (!details.frame?.parent || youtube.test(host)) return callback({})
+        blocker.onBeforeRequest(details, callback)
+      })
     }).catch((err) => {
       log.error('Failed to initialize adblocker', err)
     })

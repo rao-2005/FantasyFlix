@@ -11,7 +11,6 @@ import {
   AlertCircle,
   Zap,
   Info,
-  ExternalLink,
   Loader2,
   MonitorSmartphone,
   Monitor,

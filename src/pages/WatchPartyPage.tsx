@@ -132,7 +132,7 @@ export function WatchPartyPage() {
                 background: 'rgba(239, 68, 68, 0.08)',
               }}
             >
-              <LogOut size={16} /> Leave room
+              <LogOut size={16} /> Exit room
             </motion.button>
           </div>
         ) : (
@@ -181,6 +181,7 @@ export function WatchPartyPage() {
                 if (error) setError('');
               }}
               maxLength={6}
+              onKeyDown={e => { if (e.key === 'Enter' && code.length === 6 && !loading) void handleJoin(); }}
               className="tabular-nums"
               style={{
                 width: '100%',

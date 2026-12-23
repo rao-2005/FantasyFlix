@@ -1,8 +1,8 @@
-import React, { useState, useMemo } from 'react';
+import { useState, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Heart, Film, Tv, Play, Info, Trash2, Search } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
-import { useFavoritesStore, FavoriteItem } from '../store/favoritesStore';
+import { useFavoritesStore } from '../store/favoritesStore';
 import { useHistoryStore } from '../store/historyStore';
 import { useOfflineFirst } from '../components/downloads/helpers';
 import { EASE_OUT_EXPO, buttonPressProps } from '../utils/animations';

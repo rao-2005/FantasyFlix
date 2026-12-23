@@ -7,7 +7,7 @@
 
 import { motion } from 'framer-motion';
 import { Link2, Link2Off, Loader2, Monitor, MonitorSmartphone, Plus, Smartphone, Tv, Wifi } from 'lucide-react';
-import React, { useState, useCallback } from 'react';
+import { useState, useCallback } from 'react';
 import { useContinuityStore } from '../store/continuityStore';
 import { EASE_OUT_EXPO, buttonPressProps } from '../utils/animations';
 
@@ -424,6 +424,7 @@ export function LinkDevicesPage() {
             }}
             placeholder="000000"
             autoFocus
+            onKeyDown={e => { if (e.key === 'Enter' && joinCode.length === 6 && !loading) void handleJoin(); }}
             className="tabular-nums"
             style={{
               width: '100%',

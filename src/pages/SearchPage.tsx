@@ -11,7 +11,7 @@ import { Link } from 'react-router-dom';
 import { useSearchHistoryStore } from '../store/searchHistoryStore';
 import { useFavoritesStore } from '../store/favoritesStore';
 import { FavoriteHeartBadge } from '../components/ui/FavoriteHeartBadge';
-import { EASE_OUT_EXPO, buttonPressProps } from '../utils/animations';
+import { EASE_OUT_EXPO } from '../utils/animations';
 import { fxDelay } from '../store/effectsStore';
 
 // ── Module-level cache so state survives navigation ──────────────────────────

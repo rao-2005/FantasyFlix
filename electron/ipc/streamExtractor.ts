@@ -5,7 +5,8 @@ import fs from 'fs';
 import os from 'os';
 import log from './logger';
 import { extractVidukiStreamElectron } from './vidukiExtractor';
-import { extractFilmuStreamElectron } from './filmuExtractor';
+import { audioTrackLabel } from '../../src/utils/audioTrackLabel';
+import { extractVidzeeStream } from './vidzeeExtractor';
 import { extractVidoraStreamElectron } from './vidoraExtractor';
 
 export interface ExtractParams {
@@ -97,16 +98,13 @@ const activeStreamHosts = new Set<string>([
   'tiktokcdn.com',
   'p16-ttam-va.ibyteimg.com',
   'ibyteimg.com',
-  'toustream.xyz',
-  'streams.toustream.xyz',
-  'videasy.to',
-  'player.videasy.to',
-  'api.speedracelight.com',
   'viduki.net',
   'multilang-api.viduki.net',
   'luxki440das.com',
   'slast430did.com',
   'embed.filmu.in',
+  'vidly.pro',
+  'cineflix.click',
   'filmu.in',
   'img.rousav.tech',
   'img.animecurx.tech',
@@ -120,11 +118,15 @@ const activeStreamHosts = new Set<string>([
   'pal.hls.lol',
   'it.hls.lol',
   'totallyacdn.cc',
+  'totallyacdn.fun',
   'api.obj3.top',
   'suzzy.obj1.top',
   'route.transcode.cfd',
   'prx-1566-ant-r.vmpx.online',
 ]);
+
+/** Sniffed servers whose HLS master may list several audio languages. */
+const MASTER_AUDIO_PROVIDERS = new Set(['filmu', 'cineflix', 'vidrift', 'vidnest', 'vidstuck', 'vidy']);
 
 // Cookies captured from a sniffer session at the moment it captured a working stream, keyed by
 // host. Attached to download requests so they authenticate like playback. See captureCookiesFor.
@@ -162,12 +164,12 @@ const hostReferers = new Map<string, string>([
   ['multilang-api.viduki.net', 'https://viduki.net/'],
   ['luxki440das.com', 'https://slast430did.com'],
   ['slast430did.com', 'https://slast430did.com'],
-  ['embed.filmu.in', 'https://embed.filmu.in/'],
-  ['filmu.in', 'https://embed.filmu.in/'],
-  ['img.rousav.tech', 'https://embed.filmu.in/'],
-  ['img.animecurx.tech', 'https://embed.filmu.in/'],
-  ['box.filmu.in', 'https://embed.filmu.in/'],
-  ['wormhole.filmu.in', 'https://embed.filmu.in/'],
+  ['embed.filmu.in', 'https://vidly.pro/'],
+  ['filmu.in', 'https://vidly.pro/'],
+  ['img.rousav.tech', 'https://vidly.pro/'],
+  ['img.animecurx.tech', 'https://vidly.pro/'],
+  ['box.filmu.in', 'https://vidly.pro/'],
+  ['wormhole.filmu.in', 'https://vidly.pro/'],
   ['vidora.ac', 'https://vidora.ac/'],
   ['cdn.hls.lol', 'https://vidora.ac/'],
   ['stream.hls.lol', 'https://vidora.ac/'],
@@ -175,12 +177,14 @@ const hostReferers = new Map<string, string>([
   ['pal.hls.lol', 'https://vidora.ac/'],
   ['it.hls.lol', 'https://vidora.ac/'],
   ['totallyacdn.cc', 'https://vidora.ac/'],
+  ['totallyacdn.fun', 'https://vidora.ac/'],
   ['api.obj3.top', 'https://vidora.ac/'],
   ['suzzy.obj1.top', 'https://vidora.ac/'],
   ['route.transcode.cfd', 'https://vidora.ac/'],
   ['prx-1566-ant-r.vmpx.online', 'https://vidora.ac/'],
   ['vidrock.net', 'https://vidrock.net/'],
   ['streamembed.cc', 'https://vidrock.net/'],
+  ['doomsday.mom', 'https://vidrock.net/'],
   ['cdn.ngcorp.dad', 'https://vidrock.net/'],
   ['cdn1.ngcorp.dad', 'https://vidrock.net/'],
   ['celestialdreamer.lol', 'https://vidrock.net/'],
@@ -196,14 +200,8 @@ const hostReferers = new Map<string, string>([
   ['vidlink.pro', 'https://vidlink.pro/'],
   ['bcdn.hakunaymatata.com', 'https://vidlink.pro/'],
   ['cacdn.hakunaymatata.com', 'https://vidlink.pro/'],
-  ['toustream.xyz', 'https://toustream.xyz/tou/movies/550'],
-  ['streams.toustream.xyz', 'https://toustream.xyz/tou/movies/550'],
-  ['videasy.to', 'https://player.videasy.to/'],
-  ['player.videasy.to', 'https://player.videasy.to/'],
-  ['api.speedracelight.com', 'https://player.videasy.to/'],
 ]);
 
-let lastTouStreamReferer = 'https://toustream.xyz/tou/movies/550';
 
 // ─── Run / job registry (cancellation) ───────────────────────────────────────────────
 // The renderer races several servers at once and tags every extraction with a `runId`.
@@ -396,7 +394,7 @@ async function getTmdbId(imdbId: string, type: 'movie' | 'tv', _http: AxiosInsta
  */
 const imdbIdByTmdb = new Map<string, string>();
 const imdbIdInFlight = new Map<string, Promise<string>>();
-async function getImdbId(tmdbId: number, type: 'movie' | 'tv', _http: AxiosInstance = axios): Promise<string | undefined> {
+async function getImdbId(tmdbId: number | string | undefined, type: 'movie' | 'tv', _http: AxiosInstance = axios): Promise<string | undefined> {
   if (!tmdbId || Number(tmdbId) <= 0) return undefined;
   const key = `${type}:${tmdbId}`;
   const cached = imdbIdByTmdb.get(key);
@@ -498,7 +496,7 @@ function resolveSubtitleLanguage(code?: string): string {
  * Fetch comprehensive multilingual subtitles via OpenSubtitles v3 (direct UTF-8 delivery)
  */
 async function fetchSubtitlesForTitle(params: {
-  tmdbId: number;
+  tmdbId?: number | string;
   imdbId?: string;
   type: 'movie' | 'tv';
   season?: number;
@@ -527,41 +525,6 @@ async function fetchSubtitlesForTitle(params: {
           url,
         });
       }
-    }
-  }
-
-  // 1b. If TouStream, fetch rich multilingual subtitles directly from TouStream
-  if (params.providerId === 'toustream' || params.embedUrl?.includes('toustream.xyz')) {
-    try {
-      const subApi =
-        params.type === 'tv'
-          ? `https://streams.toustream.xyz/tou/subtitles?id=${params.tmdbId}&season=${params.season || 1}&episode=${params.episode || 1}`
-          : `https://streams.toustream.xyz/tou/subtitles?id=${params.tmdbId}`;
-
-      log.info(`[Subtitles] Fetching TouStream subtitles from: ${subApi}`);
-      const subRes = await http.get(subApi, {
-        headers: { 'User-Agent': CHROME_UA, Referer: 'https://toustream.xyz/' },
-        timeout: 4500,
-      });
-
-      if (Array.isArray(subRes.data)) {
-        for (const s of subRes.data) {
-          const url = s.file || s.url;
-          if (!url) continue;
-          const label = s.label || 'Subtitles';
-          const key = `${label}-${url}`;
-          if (!seen.has(key)) {
-            seen.add(key);
-            result.push({
-              label,
-              lang: label.toLowerCase().slice(0, 2),
-              url,
-            });
-          }
-        }
-      }
-    } catch (err: any) {
-      log.warn('[Subtitles] TouStream subtitles fetch error:', err.message);
     }
   }
 
@@ -700,7 +663,7 @@ async function fetchSubtitlesForTitle(params: {
 /**
  * Off-screen sniffer that intercepts video streams from any provider embed.
  * Runs in an isolated session partition with off-screen coordinates (x: -20000, y: -20000, opacity: 0)
- * so Chromium renders the page normally, allowing Cloudflare Turnstile (TouStream) and player scripts to run
+ * so Chromium renders the page normally, allowing embed scripts to run
  * without any visible window appearing on screen.
  */
 function sniffEmbedStreamInner(
@@ -771,8 +734,60 @@ function sniffEmbedStreamInner(
       try { snifferSession.clearCache().catch(() => {}); } catch {}
     };
 
+    const myWcId = snifferWin.webContents.id;
+    const cineflixSeen = new Set<string>();
+    let cineflixLastResort = false;
+    if (embedUrl.startsWith('https://cineflix.click/')) {
+      setTimeout(() => {
+        if (finished || snifferWin.isDestroyed()) return;
+        cineflixLastResort = true;
+        snifferWin.webContents.reload();
+      }, 12000);
+    }
+    const acceptCineflix = async (u: string) => {
+      try {
+        const signal = AbortSignal.timeout(15000);
+        const head = { 'User-Agent': CHROME_UA, Referer: 'https://cineflix.click/' };
+        const master = await readFirstBytes(u, head, 65536, signal);
+        const text = master.data.toString('utf8');
+        // The page also asks for the child playlists of a master; only the master is wanted.
+        const variant = text.match(/#EXT-X-STREAM-INF[^\n]*\n\s*([^#\s]\S*)/)?.[1];
+        log.info(`[StreamSniffer] CineFlix candidate ${new URL(cineflixSource(u) || u).host}: HTTP ${master.status}${variant ? '' : ', no variants'}`);
+        if (master.status !== 200 || !variant) return;
+        const media = new URL(variant, u).href;
+        const key = (await readFirstBytes(media, head, 32768, signal)).data.toString('utf8')
+          .match(/#EXT-X-KEY:[^\n]*URI="([^"]+)"/)?.[1];
+        if (key && (await readFirstBytes(new URL(key, media).href, head, 64, signal)).status !== 200) return;
+        const probe = await probeOne(u, undefined, signal);
+        if (!probe.ok) log.info(`[StreamSniffer] CineFlix candidate refused: ${probe.reason}`);
+        if (!probe.ok || finished) return;
+        log.info('[StreamSniffer] CineFlix source accepted');
+        activeStreamHosts.add('cineflix.click');
+        hostReferers.set('cineflix.click', 'https://cineflix.click/');
+        finished = true;
+        cleanup();
+        resolve({ streamUrls: [u], subtitles: capturedSubs });
+      } catch (e: any) {
+        log.warn('[StreamSniffer] CineFlix source rejected:', e?.message);
+      }
+    };
+
     const filter = (details: any, callback: any) => {
       const u: string = details.url;
+
+      // The pooled partition outlives each window: a late request from the PREVIOUS page in this
+      // slot must not be credited to this provider (it produced false "captures").
+      if (finished || (details.webContentsId != null && details.webContentsId !== myWcId)) {
+        callback({});
+        return;
+      }
+
+      // VidRift's page moves on to the next episode by itself (?autonext=1); its stream must not be
+      // taken for the one that was asked for.
+      if (u.includes('autonext=1') && u !== embedUrl) {
+        callback({ cancel: true });
+        return;
+      }
 
       // Ignore common trackers and analytics
       if (
@@ -793,6 +808,22 @@ function sniffEmbedStreamInner(
         }
       }
 
+      // CineFlix relays several sources and moves to the next when one fails. It starts with vixsrc,
+      // which is limited to 720p and often refused, so that one is held back until the others have
+      // had their turn. Whatever comes must pass the player's own checks (see acceptCineflix).
+      if (u.startsWith('https://cineflix.click/sp/hls/')) {
+        if (!cineflixLastResort && cineflixSource(u).includes('//vixsrc.')) {
+          callback({ cancel: true });
+          return;
+        }
+        if (!cineflixSeen.has(u)) {
+          cineflixSeen.add(u);
+          void acceptCineflix(u);
+        }
+        callback({});
+        return;
+      }
+
       // Check for actual HLS playlist streams: .m3u8 or /playlist/
       // STRICT FILTER: Exclude fragments, init segments, images, html, js, css, and demo videos
       const isM3U8 =
@@ -805,32 +836,21 @@ function sniffEmbedStreamInner(
         !u.endsWith('.jpg') &&
         !u.endsWith('.png') &&
         !u.endsWith('.jpeg') &&
-        !u.includes('demo');
+        !u.includes('demo') &&
+        // Audio-only and subtitle playlists of a master: not something to play on their own.
+        !/\/(audio|subtitles)_[^/]*\.m3u8|\/(audio|subs)\/[^/]+\/index\.m3u8/.test(u);
 
       // Check for direct MP4 video streams (excluding init.mp4, demo videos, or segment mp4)
       const isDirectMp4 =
         u.includes('.mp4') &&
         !u.includes('init.mp4') &&
+        !u.includes('/init-') &&
         !u.includes('demo') &&
         !u.includes('/hls/') &&
         !u.includes('/segment') &&
         !u.endsWith('.ts');
 
-      // Check for TouStream proxy/direct stream endpoint (/tou/bp/?url=...)
-      const isTouStream =
-        (u.includes('streams.toustream.xyz') || u.includes('/tou/bp/')) &&
-        !u.includes('.jpg') &&
-        !u.includes('.png') &&
-        !u.includes('.webp') &&
-        !u.includes('/subtitles') &&
-        !u.includes('/intro');
-
-      // Check for VidEasy streams
-      const isVidEasy =
-        (u.includes('videasy.to') || u.includes('speedracelight.com')) &&
-        (u.includes('.m3u8') || u.includes('.mp4') || u.includes('/stream/'));
-
-      if ((isM3U8 || isDirectMp4 || isTouStream || isVidEasy) && !capturedStreams.includes(u)) {
+      if ((isM3U8 || isDirectMp4) && !capturedStreams.includes(u)) {
         log.info(`[StreamSniffer] Captured valid stream: ${u}`);
         capturedStreams.push(u);
 
@@ -858,24 +878,6 @@ function sniffEmbedStreamInner(
             hostReferers.set('tiktokcdn.com', 'https://vidrock.net/');
             hostReferers.set('p16-ttam-va.ibyteimg.com', 'https://vidrock.net/');
             hostReferers.set('ibyteimg.com', 'https://vidrock.net/');
-          }
-
-          // If stream is from TouStream, register all associated origins
-          if (streamHost.includes('toustream.xyz')) {
-            activeStreamHosts.add('streams.toustream.xyz');
-            activeStreamHosts.add('toustream.xyz');
-            lastTouStreamReferer = embedUrl;
-            hostReferers.set('streams.toustream.xyz', embedUrl);
-            hostReferers.set('toustream.xyz', embedUrl);
-          }
-
-          if (streamHost.includes('videasy.to') || embedUrl.includes('videasy.to')) {
-            activeStreamHosts.add('player.videasy.to');
-            activeStreamHosts.add('videasy.to');
-            activeStreamHosts.add('api.speedracelight.com');
-            hostReferers.set('player.videasy.to', 'https://player.videasy.to/');
-            hostReferers.set('videasy.to', 'https://player.videasy.to/');
-            hostReferers.set('api.speedracelight.com', 'https://player.videasy.to/');
           }
         } catch {}
 
@@ -929,7 +931,12 @@ function sniffEmbedStreamInner(
     });
 
     // Load embed page without overriding user agent to prevent Turnstile mismatch error
-    snifferWin.loadURL(embedUrl).catch((err) => {
+    // FilmU's player (vidly.pro) runs only inside a frame, as on any site that embeds it.
+    const framed = /^https:\/\/vidly\.pro\//.test(embedUrl);
+    const pageUrl = framed
+      ? 'data:text/html,' + encodeURIComponent(`<body style="margin:0"><iframe src="${embedUrl.replace(/"/g, '%22')}" allow="autoplay; fullscreen; encrypted-media" style="border:0;width:100vw;height:100vh"></iframe>`)
+      : embedUrl;
+    snifferWin.loadURL(pageUrl, framed ? { baseURLForDataURL: 'https://embed.invalid/' } : undefined).catch((err) => {
       log.warn(`[StreamSniffer] Load error on ${embedUrl}:`, err.message);
     });
 
@@ -949,7 +956,7 @@ function sniffEmbedStreamInner(
               window.confirm = function() { return true; };
               window.prompt = function() { return null; };
 
-              // 1. Check if provider exposed stream URLs on window.currentStreams (e.g. TouStream)
+              // 1. Check if provider exposed stream URLs on window.currentStreams
               if (window.currentStreams && typeof window.currentStreams === 'object') {
                 const urls = Object.entries(window.currentStreams)
                   .filter(([k, v]) => k !== 'source' && k !== 'isHls' && typeof v === 'string' && v.startsWith('http'))
@@ -963,10 +970,10 @@ function sniffEmbedStreamInner(
                 return { type: 'streams', urls: [vid.src] };
               }
 
-              // 3. VidEasy specific: click the poster / circular play button
-              const videasyBtn = document.querySelector('button.rounded-full') || document.querySelector('div.fixed.cursor-pointer');
-              if (videasyBtn) {
-                try { videasyBtn.click(); } catch(e) {}
+              // 3. Click the poster / circular play button
+              const posterBtn = document.querySelector('button.rounded-full') || document.querySelector('div.fixed.cursor-pointer');
+              if (posterBtn) {
+                try { posterBtn.click(); } catch(e) {}
               }
 
               // 4. Trigger video playback and click play buttons (excluding skip/download)
@@ -995,13 +1002,6 @@ function sniffEmbedStreamInner(
                     const embedOrigin = new URL(embedUrl).origin;
                     hostReferers.set(streamHost, embedOrigin);
                     hostReferers.set(new URL(embedUrl).host, embedOrigin);
-                    if (streamHost.includes('toustream.xyz')) {
-                      activeStreamHosts.add('streams.toustream.xyz');
-                      activeStreamHosts.add('toustream.xyz');
-                      lastTouStreamReferer = embedUrl;
-                      hostReferers.set('streams.toustream.xyz', embedUrl);
-                      hostReferers.set('toustream.xyz', embedUrl);
-                    }
                   } catch {}
                 }
               }
@@ -1036,7 +1036,8 @@ function sniffEmbedStreamInner(
           resolve(null);
         }
       }
-    }, 12000);
+    // CineFlix works through its sources one after the other, so it needs longer than the rest.
+    }, embedUrl.startsWith('https://cineflix.click/') ? 27000 : 12000);
 
     // Cancelled by the renderer (a winner was chosen): stop loading immediately.
     onCancelRef = () => {
@@ -1120,15 +1121,12 @@ export function headersForUrl(rawUrl: string, base: Record<string, any> = {}): R
       host.includes('polaroidfever') ||
       host.includes('crmseraph') ||
       host.includes('lucidmechanism') ||
+      host.includes('ngcloud.app') ||
+      host.includes('doomsday.mom') ||
       host.includes('streamembed.cc') ||
       host.includes('vidrock.net')
     ) {
       return withRef('https://vidrock.net/', 'https://vidrock.net');
-    }
-
-    // 2b. VidEasy CDNs and API
-    if (host.includes('videasy.to') || host.includes('speedracelight.com')) {
-      return withRef('https://player.videasy.to/', 'https://player.videasy.to');
     }
 
     // 2c. Viduki CDNs and multi-language API
@@ -1140,8 +1138,8 @@ export function headersForUrl(rawUrl: string, base: Record<string, any> = {}): R
     }
 
     // 2d. FilmU CDNs and API
-    if (host.includes('filmu.in') || host.includes('rousav.tech') || host.includes('animecurx.tech')) {
-      return withRef('https://embed.filmu.in/', 'https://embed.filmu.in');
+    if (host.includes('filmu.in') || host.includes('vidly.pro') || host.includes('rousav.tech') || host.includes('animecurx.tech')) {
+      return withRef('https://vidly.pro/', 'https://vidly.pro');   // FilmU's new address; the old one gets 404
     }
 
     // 2d'. VidFast CDNs: 403 without the VidFast page as Referer. Without this rule its segments
@@ -1157,13 +1155,21 @@ export function headersForUrl(rawUrl: string, base: Record<string, any> = {}): R
     if (
       host.includes('vidora.ac') ||
       host.includes('hls.lol') ||
-      host.includes('totallyacdn.cc') ||
+      host.includes('totallyacdn.') ||
       host.includes('obj3.top') ||
       host.includes('obj1.top') ||
       host.includes('transcode.cfd') ||
       host.includes('vmpx.online')
     ) {
       return withRef('https://vidora.ac/', 'https://vidora.ac');
+    }
+
+    // 2f. VidRift: playlists (darkbright*.top) 404 and fMP4 segments (x7qv92.top, named .jpeg/.png) 403
+    // without the embed page as Referer.
+    // Segment hosts rotate per title (x7qv92.top, ksiin89.top, ...), so match their path shape too.
+    // Its direct MP4 comes from saltmeadow.link/api/orion/ and answers 403 to any other Referer.
+    if (host.includes('darkbright') || host.includes('vidrift.net') || host.includes('saltmeadow.link') || /^\/hls\/[0-9a-f]{16}\/v[0-9a-f]+-[0-9a-f]+\//.test(pathname)) {
+      return withRef('https://embed.vidrift.net/', 'https://embed.vidrift.net');
     }
 
     // 3. VidLink CDNs (hakunaymatata - MUST NOT send Referer, otherwise 429 is returned)
@@ -1183,15 +1189,6 @@ export function headersForUrl(rawUrl: string, base: Record<string, any> = {}): R
       return withRef('https://cinesrc.st/', 'https://cinesrc.st');
     }
 
-    // 5. TouStream stream proxy and endpoints
-    if (host.includes('toustream.xyz')) {
-      let referer = lastTouStreamReferer || hostReferers.get(host) || 'https://toustream.xyz/tou/movies/550';
-      if (!referer.includes('/tou/') && !referer.includes('/watch/')) {
-        referer = lastTouStreamReferer || 'https://toustream.xyz/tou/movies/550';
-      }
-      return withRef(referer, 'https://toustream.xyz');
-    }
-
     // 6. Other registered streaming hosts
     if (
       activeStreamHosts.has(host) ||
@@ -1207,7 +1204,7 @@ export function headersForUrl(rawUrl: string, base: Record<string, any> = {}): R
 }
 
 // ─── Stream probe: is this extraction result actually playable? ────────────────────────────
-export interface StreamProbeResult { ok: boolean; reason?: string; ms: number; url?: string }
+export interface StreamProbeResult { ok: boolean; reason?: string; ms: number; url?: string; segHost?: string }
 
 /** Read at most `maxBytes` from the start of `url`, then drop the connection. */
 async function readFirstBytes(
@@ -1245,6 +1242,16 @@ async function readFirstBytes(
 }
 
 const looksLikeHtml = (buf: Buffer, contentType: string) => buf.length > 0 && buf[0] === 0x3c && /html/i.test(contentType);
+
+/** The address a CineFlix relay link stands for (it is written, base64url, in the link itself). */
+function cineflixSource(url: string): string {
+  try {
+    const part = new URL(url).pathname.split('/').pop()!.split('.')[0];
+    return String(JSON.parse(Buffer.from(part, 'base64url').toString('utf8')).u || '');
+  } catch {
+    return '';
+  }
+}
 
 async function probeOne(url: string, extra: Record<string, any> | undefined, signal: AbortSignal): Promise<StreamProbeResult> {
   const t0 = Date.now();
@@ -1296,8 +1303,10 @@ async function probeOne(url: string, extra: Record<string, any> | undefined, sig
     const s = await readFirstBytes(segUrl, hdrs(segUrl, { Range: 'bytes=0-2047' }), 2048, signal);
     if (s.status !== 200 && s.status !== 206) return fail(`segment HTTP ${s.status}`);
     if (s.data.length === 0) return fail('empty segment');
+    // Dead TikTok mirrors answer 200 with a 70-byte PNG; a real segment fills the 2 KB asked for.
+    if (s.data.length < 512) return fail('placeholder segment');
     if (looksLikeHtml(s.data, s.contentType)) return fail('segment is an HTML page');
-    return { ok: true, ms: Date.now() - t0, url };
+    return { ok: true, ms: Date.now() - t0, url, segHost: new URL(segUrl).host };
   }
 
   // Not a playlist: direct media (mp4/webm/ts proxy ...)
@@ -1393,6 +1402,7 @@ async function measureStreamQuality(
   url: string,
   extra: Record<string, any> | undefined,
   signal: AbortSignal,
+  maxHeight?: number,
 ): Promise<StreamQuality | null> {
   const hdrs = (u: string, more?: Record<string, any>) =>
     headersForUrl(u, { 'User-Agent': CHROME_UA, Accept: '*/*', ...(extra || {}), ...(more || {}) });
@@ -1427,8 +1437,10 @@ async function measureStreamQuality(
     if (!text.startsWith('#EXTM3U')) return null;
 
     let width = 0, height = 0, fps = 24, mediaUrl = url;
+    let audioUrl = '';   // separate audio playlist of the chosen rendition, when the master has one
     if (/#EXT-X-STREAM-INF/.test(text)) {
-      // Highest declared rendition: the one the player would climb to.
+      // Highest declared rendition: the one the player would climb to. When a height was chosen
+      // (the download picker), measure that rendition instead.
       const lines = text.split(/\r?\n/);
       let best = -1;
       for (let i = 0; i < lines.length; i++) {
@@ -1436,6 +1448,7 @@ async function measureStreamQuality(
         const uri = lines.slice(i + 1).find((l) => l.trim() && !l.startsWith('#'));
         if (!uri) continue;
         const res = /RESOLUTION=(\d+)x(\d+)/.exec(lines[i]);
+        if (maxHeight && res && Number(res[2]) !== maxHeight) continue;
         const px = res ? Number(res[1]) * Number(res[2]) : 0;
         if (px >= best) {
           best = px;
@@ -1443,6 +1456,14 @@ async function measureStreamQuality(
           const f = /FRAME-RATE=([\d.]+)/.exec(lines[i]);
           if (f) fps = Number(f[1]) || 24;
           mediaUrl = new URL(uri.trim(), url).href;
+          const grp = /AUDIO="([^"]+)"/.exec(lines[i])?.[1];
+          audioUrl = '';
+          if (grp) {
+            const media = lines.filter((l) => /^#EXT-X-MEDIA:/.test(l) && /TYPE=AUDIO/.test(l) && l.includes(`GROUP-ID="${grp}"`) && /URI="/.test(l));
+            const pick = media.find((l) => /DEFAULT=YES/.test(l)) || media[0];
+            const au = pick && /URI="([^"]+)"/.exec(pick)?.[1];
+            if (au) audioUrl = new URL(au, url).href;
+          }
         }
       }
       const v = await readFirstBytes(mediaUrl, hdrs(mediaUrl), QUALITY_PLAYLIST_BYTES, signal);
@@ -1482,7 +1503,30 @@ async function measureStreamQuality(
     // total is flagged as a lower bound rather than quietly under-reporting.
     const seconds = segs.reduce((a, x) => a + (x.d || 0), 0);
     const truncated = text.length >= QUALITY_PLAYLIST_BYTES - 2048 && !/#EXT-X-ENDLIST/.test(text);
-    const estimatedBytes = seconds > 0 ? Math.round((bitrate / 8) * seconds) : 0;
+    let estimatedBytes = seconds > 0 ? Math.round((bitrate / 8) * seconds) : 0;
+    // The audio rendition is a second download: count it, measured the same way (three segment sizes).
+    if (audioUrl && seconds > 0) {
+      try {
+        const a = await readFirstBytes(audioUrl, hdrs(audioUrl), QUALITY_PLAYLIST_BYTES, signal);
+        if (a.status < 400) {
+          const al = a.data.toString('utf8').split(/\r?\n/);
+          const asegs: Array<{ d: number; u: string }> = [];
+          for (let i = 0; i < al.length; i++) {
+            const d = /^#EXTINF:([\d.]+)/.exec(al[i]);
+            const nx = al[i + 1];
+            if (d && nx && nx.trim() && !nx.startsWith('#')) { try { asegs.push({ d: Number(d[1]), u: new URL(nx.trim(), audioUrl).href }); } catch {} }
+          }
+          let ab = 0, as = 0;
+          for (const f of [0.15, 0.5, 0.8]) {
+            const sg = asegs[Math.min(asegs.length - 1, Math.floor(asegs.length * f))];
+            if (!sg) continue;
+            const n = await sizeOf(sg.u);
+            if (n != null) { ab += n; as += sg.d; }
+          }
+          if (ab > 0 && as > 0) estimatedBytes += Math.round((ab / as) * seconds);
+        }
+      } catch { /* audio unmeasurable: the video figure stands */ }
+    }
 
     // 0.04 bpp is the floor where an H.264 encode still looks like its claimed resolution.
     return {
@@ -1491,6 +1535,29 @@ async function measureStreamQuality(
       seconds, truncated, estimatedBytes,
     };
   } catch { return null; }
+}
+
+/**
+ * An HLS master plus the playlists it lists (video variants, audio, subtitles) are often captured
+ * together. A listed child played on its own is picture without sound, so only the master is kept.
+ * Returns the list unchanged when no master is among the URLs or it cannot be read.
+ */
+async function dropChildPlaylists(urls: string[]): Promise<string[]> {
+  const master = urls.find(u => /\.m3u8|\/playlist\//i.test(u));
+  if (!master || urls.length < 2) return urls;
+  try {
+    const r = await axios.get(master, { headers: headersForUrl(master, { 'User-Agent': CHROME_UA }), timeout: 6000, responseType: 'text', validateStatus: () => true });
+    const txt = String(r.data || '');
+    if (!txt.includes('#EXT-X-STREAM-INF')) return urls;
+    const children = new Set<string>();
+    for (const line of txt.split(/\r?\n/)) {
+      const uri = line.startsWith('#') ? line.match(/URI="([^"]+)"/)?.[1] : line.trim();
+      if (!uri) continue;
+      try { children.add(new URL(uri, master).pathname); } catch {}
+    }
+    const kept = urls.filter(u => { try { return u === master || !children.has(new URL(u).pathname); } catch { return true; } });
+    return kept.length ? kept : urls;
+  } catch { return urls; }
 }
 
 export function setupStreamExtractorIPC() {
@@ -1514,9 +1581,6 @@ export function setupStreamExtractorIPC() {
       const pathname = urlObj.pathname;
 
       const isMedia =
-        host.includes('toustream.xyz') ||
-        host.includes('videasy.to') ||
-        host.includes('speedracelight.com') ||
         host.includes('nextgencloudfabric.com') ||
         host.includes('hiddenmountaintravelstories') ||
         host.includes('tiktokcdn.com') ||
@@ -1526,6 +1590,8 @@ export function setupStreamExtractorIPC() {
         host.includes('polaroidfever') ||
         host.includes('crmseraph') ||
         host.includes('lucidmechanism') ||
+      host.includes('ngcloud.app') ||
+      host.includes('doomsday.mom') ||
         host.includes('bright67.online') ||
         host.includes('hakunaymatata.com') ||
         host.includes('strem.io') ||
@@ -1536,7 +1602,6 @@ export function setupStreamExtractorIPC() {
         host.includes('transcode.cfd') ||
         host.includes('vmpx.online') ||
         activeStreamHosts.has(host) ||
-        pathname.includes('/tou/bp/') ||
         pathname.includes('/pl/') ||
         pathname.includes('/content/') ||
         pathname.includes('/playlist/') ||
@@ -1733,7 +1798,7 @@ export function setupStreamExtractorIPC() {
           } catch {}
         }
         const res = await extractVidukiStreamElectron({
-          tmdbId,
+          tmdbId: tmdbId ?? '',
           imdbId: resolvedImdb,
           type,
           season,
@@ -1793,84 +1858,50 @@ export function setupStreamExtractorIPC() {
       }
     }
 
-    // Strategy A3: FilmU Multi-Language Extraction
-    if (providerId === 'filmu') {
+    // Strategy A3b: VidZee. Its API gives one full HLS stream per language.
+    if (providerId === 'vidzee' && tmdbId) {
       try {
-        log.info(`[StreamExtractor] Extracting FilmU (Multi-Language) for tmdbId=${tmdbId} type=${type} s=${season} e=${episode}`);
-        let resolvedImdb = imdbId;
-        if (!resolvedImdb) {
-          try {
-            resolvedImdb = await getImdbId(tmdbId, type, http);
-          } catch {}
-        }
-        const res = await extractFilmuStreamElectron({
-          tmdbId,
-          imdbId: resolvedImdb,
-          type,
-          season,
-          episode,
-        });
-
-        if (res.success && res.streamUrls && res.streamUrls.length > 0) {
-          log.info(`[StreamExtractor] FilmU direct extraction returned ${res.languages?.length || res.streamUrls.length} languages/streams`);
-
-          for (const u of res.streamUrls) {
+        const [res, extraSubs] = await Promise.all([
+          extractVidzeeStream({
+            tmdbId, type, season, episode,
+            fetchImpl: (input: any, init?: any) => fetch(input, {
+              ...init,
+              signal: init?.signal ? AbortSignal.any([init.signal, job.controller.signal]) : job.controller.signal,
+            }),
+            log: (m) => log.info(m),
+          }),
+          fetchSubtitlesForTitle({ http, tmdbId, imdbId, type, season, episode }).catch(() => []),
+        ]);
+        if (res.success && res.languages?.length) {
+          for (const item of res.languages) {
             try {
-              const h = new URL(u).host;
+              const h = new URL(item.url).host;
               activeStreamHosts.add(h);
-              hostReferers.set(h, 'https://embed.filmu.in/');
+              hostReferers.set(h, item.headers?.Referer || 'https://player.vidzee.wtf/');
             } catch {}
           }
-
-          if (res.languages) {
-            for (const item of res.languages) {
-              if (item.url) {
-                try {
-                  const h = new URL(item.url).host;
-                  activeStreamHosts.add(h);
-                  const ref = item.headers?.Referer || item.headers?.referer || 'https://embed.filmu.in/';
-                  hostReferers.set(h, ref);
-                } catch {}
-              }
-            }
-          }
-
-          let extractedSubs: Array<{ label: string; lang: string; url: string }> = [];
-          try {
-            extractedSubs = await fetchSubtitlesForTitle({
-              http,
-              tmdbId,
-              imdbId,
-              type,
-              season,
-              episode,
-            });
-          } catch {}
-
-          const combinedSubs: Array<{ label?: string; lang?: string; file?: string; url?: string }> = [
-            ...(res.subtitles || []),
-            ...extractedSubs,
-          ];
-
+          // The selected language leads: callers that ignore languages play streamUrls[0].
+          const languages = [...res.languages].sort((x, y) =>
+            Number(y.language === res.selectedLanguage) - Number(x.language === res.selectedLanguage));
           return {
             success: true,
-            providerId: 'filmu',
+            providerId,
             title: res.title,
-            streamUrls: res.streamUrls,
-            languages: res.languages,
+            streamUrls: languages.map((l) => l.url),
+            languages,
             selectedLanguage: res.selectedLanguage,
-            subtitles: combinedSubs,
+            subtitles: [...extraSubs, ...(res.subtitles || [])],
           };
         }
-
-        log.warn(`[StreamExtractor] FilmU direct extraction returned no streams, falling through to sniffer`);
+        log.warn(`[StreamExtractor] VidZee: ${res.error || 'no stream'}`);
+        return { success: false, providerId, streamUrls: [], error: res.error || 'No working VidZee stream found' } as any;
       } catch (err: any) {
-        log.warn('[StreamExtractor] FilmU direct API error:', err.message);
+        log.warn('[StreamExtractor] VidZee API error:', err.message);
       }
     }
 
     // Strategy A4: Vidora Multi-Language Extraction
-    if (providerId === 'vidora') {
+    if (providerId === 'vidora' || providerId === 'atlantic') {   // atlantic.st is a Vidora front-end (same hls.lol backends)
       try {
         log.info(`[StreamExtractor] Extracting Vidora (Multi-Language) for tmdbId=${tmdbId} type=${type} s=${season} e=${episode}`);
         const res = await extractVidoraStreamElectron({
@@ -1923,9 +1954,9 @@ export function setupStreamExtractorIPC() {
 
           return {
             success: true,
-            providerId: 'vidora',
+            providerId,
             title: res.title,
-            streamUrls: res.streamUrls,
+            streamUrls: providerId === 'atlantic' ? await dropChildPlaylists(res.streamUrls) : res.streamUrls,
             languages: res.languages,
             selectedLanguage: res.selectedLanguage,
             subtitles: combinedSubs,
@@ -2082,60 +2113,16 @@ export function setupStreamExtractorIPC() {
               return 0;
             });
 
-            // Fast concurrent probe to verify stream accessibility AND segment accessibility (discarding dead CDNs like 403 ibyteimg)
-            const workingUrls: string[] = [];
-            await Promise.all(
-              decryptedUrls.map(async (u) => {
-                try {
-                  const checkRes = await http.get(u, {
-                    headers: {
-                      'User-Agent': CHROME_UA,
-                      Referer: 'https://vidrock.net/',
-                    },
-                    timeout: 2500,
-                  });
-                  if (checkRes.status === 200 && typeof checkRes.data === 'string') {
-                    const lines = checkRes.data.split('\n').filter((l: string) => l.trim() && !l.startsWith('#'));
-                    if (lines.length > 0) {
-                      const firstTarget = new URL(lines[0], u).href;
-                      if (firstTarget.includes('.m3u8')) {
-                        const subRes = await http.get(firstTarget, {
-                          headers: { 'User-Agent': CHROME_UA, Referer: 'https://vidrock.net/' },
-                          timeout: 2500,
-                        });
-                        const segLines = subRes.data.split('\n').filter((l: string) => l.trim() && !l.startsWith('#'));
-                        if (segLines.length > 0) {
-                          const segUrl = new URL(segLines[0], firstTarget).href;
-                          const segCheck = await http.get(segUrl, {
-                            headers: { 'User-Agent': CHROME_UA, Referer: 'https://vidrock.net/' },
-                            timeout: 2500,
-                            responseType: 'arraybuffer',
-                          });
-                          if (segCheck.status === 200) {
-                            workingUrls.push(u);
-                          }
-                        } else {
-                          workingUrls.push(u);
-                        }
-                      } else {
-                        const segCheck = await http.get(firstTarget, {
-                          headers: { 'User-Agent': CHROME_UA, Referer: 'https://vidrock.net/' },
-                          timeout: 2500,
-                          responseType: 'arraybuffer',
-                        });
-                        if (segCheck.status === 200) {
-                          workingUrls.push(u);
-                        }
-                      }
-                    } else {
-                      workingUrls.push(u);
-                    }
-                  } else if (checkRes.status === 200) {
-                    workingUrls.push(u);
-                  }
-                } catch {}
-              })
-            );
+            // Same check as the player's probe. The old one downloaded the whole first segment (5-9 MB) in
+            // 2.5 s: the live mirror timed out and the dead one, 70-byte images, passed.
+            const probes = await Promise.all(decryptedUrls.map((u) =>
+              probeOne(u, { Referer: 'https://vidrock.net/' }, AbortSignal.timeout(6000)).catch((e: any) => ({ ok: false, ms: 0, segHost: undefined, reason: String(e?.message || e) }))));
+            const workingUrls = decryptedUrls.filter((_, i) => probes[i].ok);
+            log.info(`[StreamExtractor] VidRock mirrors: ${probes.map((p) => (p.ok ? 'ok' : p.reason)).join(', ')}`);
+            for (const p of probes) if (p.ok && p.segHost) {
+              activeStreamHosts.add(p.segHost);
+              hostReferers.set(p.segHost, 'https://vidrock.net/');
+            }
 
             if (workingUrls.length > 0) {
               for (const u of workingUrls) {
@@ -2179,19 +2166,15 @@ export function setupStreamExtractorIPC() {
       }
     }
 
-    // Strategy C: Headless isolated sniffer for TouStream, VidEasy, VidRock fallback, CineSrc, etc.
+    // Strategy C: Headless isolated sniffer for VidRock fallback, CineSrc, etc.
     let targetEmbed = embedUrl;
     if (!targetEmbed) {
       if (providerId === 'vidrock') {
         targetEmbed = type === 'tv' ? `https://vidrock.net/tv/${tmdbId}/${season}/${episode}` : `https://vidrock.net/movie/${tmdbId}`;
-      } else if (providerId === 'toustream') {
-        targetEmbed = type === 'tv' ? `https://toustream.xyz/tou/tv/${tmdbId}/${season}/${episode}` : `https://toustream.xyz/tou/movies/${tmdbId}`;
-      } else if (providerId === 'videasy') {
-        targetEmbed = type === 'tv' ? `https://player.videasy.to/tv/${tmdbId}/${season}/${episode}` : `https://player.videasy.to/movie/${tmdbId}`;
       } else if (providerId === 'viduki') {
         targetEmbed = type === 'tv' ? `https://viduki.net/2/tv/${tmdbId}/${season}/${episode}` : `https://viduki.net/2/movie/${tmdbId}`;
       } else if (providerId === 'filmu') {
-        targetEmbed = type === 'tv' ? `https://embed.filmu.in/tv/${tmdbId}/${season}/${episode}` : `https://embed.filmu.in/movie/${tmdbId}`;
+        targetEmbed = type === 'tv' ? `https://vidly.pro/tv/${tmdbId}/${season}/${episode}` : `https://vidly.pro/movie/${tmdbId}`;
       } else if (providerId === 'vidora') {
         targetEmbed = type === 'tv' ? `https://vidora.ac/tv/${tmdbId}/${season}/${episode}?autoplay=true` : `https://vidora.ac/movie/${tmdbId}?autoplay=true`;
       } else if (providerId === 'vidfast') {
@@ -2203,12 +2186,6 @@ export function setupStreamExtractorIPC() {
       } else {
         targetEmbed = type === 'tv' ? `https://vaplayer.ru/embed/tv/${tmdbId}/${season}/${episode}` : `https://vaplayer.ru/embed/movie/${tmdbId}`;
       }
-    }
-
-    if ((providerId === 'toustream' || targetEmbed.includes('toustream.xyz')) && !job.cancelled) {
-      lastTouStreamReferer = targetEmbed;
-      hostReferers.set('streams.toustream.xyz', targetEmbed);
-      hostReferers.set('toustream.xyz', targetEmbed);
     }
 
     try {
@@ -2223,12 +2200,7 @@ export function setupStreamExtractorIPC() {
             const h = new URL(u).host;
             activeStreamHosts.add(h);
             const embedOrigin = new URL(targetEmbed).origin;
-            if (h.includes('toustream.xyz') || targetEmbed.includes('toustream.xyz')) {
-              hostReferers.set(h, targetEmbed);
-              lastTouStreamReferer = targetEmbed;
-            } else {
-              hostReferers.set(h, embedOrigin);
-            }
+            hostReferers.set(h, embedOrigin);
           } catch {}
         }
 
@@ -2254,7 +2226,7 @@ export function setupStreamExtractorIPC() {
               try { resolvedImdb = await getImdbId(tmdbId, type, http); } catch {}
             }
             const freshRes = await extractVidukiStreamElectron({
-              tmdbId,
+              tmdbId: tmdbId ?? '',
               imdbId: resolvedImdb,
               type,
               season,
@@ -2270,40 +2242,41 @@ export function setupStreamExtractorIPC() {
           }
         }
 
-        // For FilmU sniffer fallback: attempt fresh extraction to get the proper language list
-        let filmuLanguages: Array<{ language: string; url: string; headers?: Record<string, string> }> | undefined;
-        let filmuSelectedLang: string | undefined;
-        if (providerId === 'filmu') {
-          try {
-            log.info('[StreamExtractor] FilmU sniffer fallback: attempting fresh extraction for language metadata...');
-            let resolvedImdb = imdbId;
-            if (!resolvedImdb) {
-              try { resolvedImdb = await getImdbId(tmdbId, type, http); } catch {}
-            }
-            const freshRes = await extractFilmuStreamElectron({
-              tmdbId,
-              imdbId: resolvedImdb,
-              type,
-              season,
-              episode,
-            });
-            if (freshRes.success && freshRes.languages && freshRes.languages.length > 0) {
-              log.info(`[StreamExtractor] Fresh FilmU extraction returned ${freshRes.languages.length} languages`);
-              filmuLanguages = freshRes.languages;
-              filmuSelectedLang = freshRes.selectedLanguage;
-            }
-          } catch (langErr: any) {
-            log.warn(`[StreamExtractor] FilmU language retry also failed: ${langErr.message}`);
+        // New servers whose HLS master carries several audio renditions (#EXT-X-MEDIA TYPE=AUDIO):
+        // expose each as a language (same shape as FilmU: one entry per track, all on the master).
+        let masterMirrors = sniffedResult.streamUrls;
+        let masterDefault: string | undefined;
+        let masterLanguages: Array<{ language: string; url: string; headers?: Record<string, string> }> | undefined;
+        if (MASTER_AUDIO_PROVIDERS.has(providerId || '')) {
+          const m3u8 = sniffedResult.streamUrls.find(u => /\.m3u8|\/playlist\//i.test(u));
+          if (m3u8) {
+            try {
+              const mr = await http.get(m3u8, { headers: headersForUrl(m3u8, { 'User-Agent': CHROME_UA }), timeout: 6000, responseType: 'text', validateStatus: () => true });
+              const txt = String(mr.data || '');
+              const names: string[] = [];
+              for (const line of txt.split(/\r?\n/)) {
+                if (!/^#EXT-X-MEDIA:.*TYPE=AUDIO/i.test(line)) continue;
+                const nm = audioTrackLabel(line.match(/NAME="([^"]+)"/i)?.[1], line.match(/LANGUAGE="([^"]+)"/i)?.[1]);
+                if (nm && !names.includes(nm)) names.push(nm);
+                if (nm && /DEFAULT=YES/i.test(line)) masterDefault = nm;
+              }
+              if (names.length > 1) {
+                const ref = headersForUrl(m3u8, {}).Referer;
+                masterLanguages = names.map(language => ({ language, url: m3u8, headers: ref ? { Referer: ref } : undefined }));
+              }
+            } catch (e: any) { log.warn(`[StreamExtractor] ${providerId} master audio parse failed: ${e.message}`); }
           }
         }
 
-        const activeLanguages = vidukiLanguages || filmuLanguages;
-        const activeSelectedLang = vidukiSelectedLang || filmuSelectedLang;
+        if (MASTER_AUDIO_PROVIDERS.has(providerId || '')) masterMirrors = await dropChildPlaylists(masterMirrors);
+        const activeLanguages = vidukiLanguages || masterLanguages;
+        const activeSelectedLang = vidukiSelectedLang
+          || masterLanguages?.find(l => /^english\b/i.test(l.language))?.language || masterDefault || masterLanguages?.[0]?.language;
 
         return {
           success: true,
           providerId,
-          streamUrls: activeLanguages ? activeLanguages.map(l => l.url) : sniffedResult.streamUrls,
+          streamUrls: activeLanguages && !masterLanguages ? activeLanguages.map(l => l.url) : masterMirrors,
           title: sniffedResult.title,
           subtitles: extractedSubs,
           languages: activeLanguages,
@@ -2314,8 +2287,8 @@ export function setupStreamExtractorIPC() {
       log.error(`[StreamExtractor] Sniffer failed for ${providerId}:`, err.message);
     }
 
-    // If sniffer on vidrush, vidrock, videasy, vidlink, filmu, or vidora found no streams, seamlessly fall back to VidFast so the custom player plays
-    if (allowFallback && (providerId === 'vidrush' || providerId === 'vidrock' || providerId === 'videasy' || providerId === 'vidlink' || providerId === 'filmu' || providerId === 'vidora')) {
+    // If sniffer on vidrock, vidlink, filmu, or vidora found no streams, seamlessly fall back to VidFast so the custom player plays
+    if (allowFallback && (providerId === 'vidrock' || providerId === 'vidlink' || providerId === 'filmu' || providerId === 'vidora')) {
       log.info(`[StreamExtractor] Provider ${providerId} did not return working direct streams, seamlessly falling back to VidFast`);
       return extractWithJob({ ...params, providerId: 'vidfast' }, job);
     }
@@ -2386,15 +2359,49 @@ export function setupStreamExtractorIPC() {
    * Returns null when it cannot be established, which callers treat as "no opinion" rather than
    * as a bad stream — a server is never rejected just because it would not report its sizes.
    */
-  ipcMain.handle('stream:quality', async (_event, res: ExtractedStreamResult, timeoutMs?: number) => {
+  ipcMain.handle('stream:quality', async (_event, res: ExtractedStreamResult, timeoutMs?: number, maxHeight?: number) => {
     const url = res?.streamUrls?.[0] || res?.languages?.[0]?.url;
     if (!url) return null;
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), Math.max(1000, timeoutMs ?? 5000));
     try {
-      return await measureStreamQuality(url, res?.languages?.[0]?.headers, ctl.signal);
+      return await measureStreamQuality(url, res?.languages?.[0]?.headers, ctl.signal, maxHeight);
     } catch {
       return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  /**
+   * Picture heights an HLS master offers (highest first), so the download picker can list them.
+   * Empty when the URL is not a master with several renditions.
+   */
+  ipcMain.handle('stream:variants', async (_event, url: string, headers?: Record<string, string>) => {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 6000);
+    try {
+      if (!/^https?:/i.test(url || '')) return [];
+      const r = await readFirstBytes(url, headersForUrl(url, { 'User-Agent': CHROME_UA, Accept: '*/*', ...(headers || {}) }), 131072, ctl.signal);
+      if (r.status >= 400) return [];
+      const text = r.data.toString('utf8').trimStart();
+      if (!text.startsWith('#EXTM3U') || !text.includes('#EXT-X-STREAM-INF')) return [];
+      // Renditions that declare the very same bandwidth are one file under two names (FilmU's
+      // "480p" is byte-identical to its 720p): list the larger label once rather than offer a
+      // choice that changes nothing.
+      const byBandwidth = new Map<string, number>();
+      for (const m of text.matchAll(/#EXT-X-STREAM-INF:([^\n]*)/g)) {
+        const attrs = m[1];
+        const h = Number(/RESOLUTION=\d+x(\d+)/.exec(attrs)?.[1] || 0);
+        if (!h) continue;
+        const bw = /(?:^|,)BANDWIDTH=(\d+)/.exec(attrs)?.[1];
+        const avg = /AVERAGE-BANDWIDTH=(\d+)/.exec(attrs)?.[1] ?? '';
+        const key = bw ? `${bw}|${avg}` : `h${h}`;
+        byBandwidth.set(key, Math.max(byBandwidth.get(key) ?? 0, h));
+      }
+      return [...new Set(byBandwidth.values())].sort((a, b) => b - a);
+    } catch {
+      return [];
     } finally {
       clearTimeout(timer);
     }
@@ -2443,10 +2450,6 @@ export function setupStreamExtractorIPC() {
         'User-Agent': CHROME_UA,
         Accept: 'text/vtt, text/plain, */*',
       };
-      if (targetUrl.includes('toustream.xyz')) {
-        headers['Referer'] = 'https://toustream.xyz/';
-        headers['Origin'] = 'https://toustream.xyz';
-      }
       const res = await axios.get(targetUrl, {
         headers,
         timeout: 10000,

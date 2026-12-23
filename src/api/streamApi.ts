@@ -105,11 +105,11 @@ export interface StreamQuality {
  * worked out; callers must read that as "no opinion", never as a bad stream, so a server is not
  * punished for declining to report its segment sizes.
  */
-export async function measureStreamQuality(res: ExtractedStreamData, timeoutMs = 5000): Promise<StreamQuality | null> {
+export async function measureStreamQuality(res: ExtractedStreamData, timeoutMs = 5000, maxHeight?: number): Promise<StreamQuality | null> {
   try {
     const api = (window as any).electronAPI?.stream;
     if (typeof api?.quality !== 'function') return null;
-    const out = await api.quality(res, timeoutMs);
+    const out = await api.quality(res, timeoutMs, maxHeight);
     return out && typeof out.bitrate === 'number' && out.bitrate > 0 ? out : null;
   } catch {
     return null;

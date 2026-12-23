@@ -75,6 +75,10 @@ const ITEM = (active: boolean): React.CSSProperties => PROJECTOR_UI
       transition: 'all 0.12s ease',
     };
 
+/** Ref for a menu's chosen row. Module level on purpose: a new function per render would run again on
+ *  every status update and pull the list back while the viewer scrolls. */
+const revealOnOpen = (el: HTMLElement | null) => el?.scrollIntoView({ block: 'nearest' });
+
 /** Live state of a server during (parallel) stream search. */
 type ServerStatus = 'queued' | 'trying' | 'ok' | 'failed';
 /** Max servers extracted at once (sniffer providers spawn hidden windows/WebViews). */
@@ -146,6 +150,7 @@ export function Player() {
   const navigate = useNavigate();
   const location = useLocation();
   const locationState = location.state as {
+    openRoom?: boolean;
     title?: string;
     poster?: string;
     backdrop?: string;
@@ -295,7 +300,8 @@ export function Player() {
     providers[0];
 
   const [showProviders, setShowProviders] = useState(false);
-  const [showRoom, setShowRoom] = useState(false);
+  // Opened from the title page's Watch Party button: show the new room's code right away.
+  const [showRoom, setShowRoom] = useState(() => !!locationState?.openRoom && !!useWatchPartyStore.getState().roomId);
   const [segments, setSegments] = useState<Segments>([]);
 
   // Providers are addressed by TMDB id. A title opened by IMDb id used to send tmdbId=0, and every
@@ -515,7 +521,7 @@ export function Player() {
   // Auto-failover across servers and mirrors
   const triedProvidersRef = useRef<Set<string>>(new Set());
   const isAutoFailoverRef = useRef<boolean>(true);
-  const loadStreamLockRef = useRef<boolean>(false);
+  const loadStreamLockRef = useRef<string | null>(null);        // what a single-server load is working on
   const [allServersFailed, setAllServersFailed] = useState(false);
   // Parallel server search: per-server status + progress, and run/caching bookkeeping.
   const [serverStatus, setServerStatus] = useState<Record<string, ServerStatus>>({});
@@ -668,17 +674,19 @@ export function Player() {
 
     let chosenLang = '';
     if (preferredLang && extractedLangs.length > 0) {
-      const prefLower = String(preferredLang).trim().toLowerCase();
-      const match = extractedLangs.find(
-        (l: any) => l && l.language && String(l.language).trim().toLowerCase() === prefLower
-      );
+      const norm = (v: unknown) => String(v ?? '').trim().toLowerCase();
+      const pref = norm(preferredLang);
+      // The exact track first, then the same language under another studio's name ("Russian (SET Russia)").
+      const match = extractedLangs.find((l: any) => norm(l?.language) === pref)
+        || extractedLangs.find((l: any) => norm(l?.language).split(' (')[0] === pref.split(' (')[0]);
       if (match) {
         chosenLang = match.language;
       }
     }
 
     if (!chosenLang) {
-      chosenLang = (preferredLang ? String(preferredLang) : '') || res.selectedLanguage || extractedLangs[0]?.language || '';
+      // A language this server does not have must not be kept: the player reloaded for ever looking for it.
+      chosenLang = res.selectedLanguage || extractedLangs[0]?.language || (preferredLang ? String(preferredLang) : '');
     }
 
     setSelectedLanguage(chosenLang);
@@ -759,6 +767,10 @@ export function Player() {
     const t0 = Date.now();
 
     raceRunningRef.current = true;
+    loadStreamLockRef.current = null;              // the search takes over from any single-server load
+    // Nothing is on screen from here on. Without this, a server that had played before and won again
+    // was taken for already loaded, and the page stayed on "Playing from X" for good.
+    appliedProviderRef.current = null;
     setStreamUrls([]);
     setLanguages([]);
     setSubtitles([]);
@@ -870,7 +882,7 @@ export function Player() {
         ordered.forEach((p, i) => {
           if (!passed.has(p.id)) return;
           const q = qualityRef.current.get(p.id);
-          if (!q || !q.plausible) return;
+          if (!q || !q.plausible || !(q.height > 0)) return;   // 0x0: a dead mirror, not a measurement
           if (q.bitrate > bestScore) { bestScore = q.bitrate; bestQualityIdx = i; }
         });
         if (bestQualityIdx >= 0 && bestQualityIdx !== best) {
@@ -915,7 +927,7 @@ export function Player() {
       let probeMs = 0;
       let why = ok ? '' : (res?.error || 'no stream');
       if (ok) {
-        const pr = await probeStream(res);
+        const pr = await probeStream(res, p.id === 'vidzee' ? 9000 : undefined);   // VidZee's first segment takes 6.5-7.5 s
         probeMs = pr.ms;
         if (!pr.ok) { ok = false; why = `probe failed: ${pr.reason || 'unreachable'}`; unproven.set(p.id, res); }
         else applyProbeOrder(res, pr);
@@ -962,8 +974,10 @@ export function Player() {
 
   const loadStream = useCallback(async () => {
     if (!id || !provider) return;
-    // Prevent re-entrant calls during rapid failover cycling
-    if (loadStreamLockRef.current) return;
+    // One load per server and title. A pick of ANOTHER server replaces a load still under way; it
+    // used to be ignored until the first one had finished.
+    const loadKey = [provider.id, mediaType, id, season, episode].join('|');
+    if (loadStreamLockRef.current === loadKey) return;
 
     // Auto-failover mode: search servers in parallel instead of one after another.
     // (Watch-party guests follow the host's server, so they keep the sequential path.)
@@ -997,7 +1011,8 @@ export function Player() {
       return;
     }
 
-    loadStreamLockRef.current = true;
+    loadStreamLockRef.current = loadKey;
+    const replaced = () => loadStreamLockRef.current !== loadKey;
 
     /**
      * A hand-picked server failing is not the end of the road. Only ONE server was ever checked in
@@ -1021,6 +1036,7 @@ export function Player() {
     };
 
     try {
+      appliedProviderRef.current = null;
       setStreamUrls([]);
       setLanguages([]);
       setSubtitles([]);
@@ -1052,6 +1068,7 @@ export function Player() {
         embedUrl,
         imdbId: passedImdbId,
       });
+      if (replaced()) return;
 
       if (res.success && res.streamUrls && res.streamUrls.length > 0) {
         setStatus(provider.id, 'ok');
@@ -1066,6 +1083,7 @@ export function Player() {
         }
       }
     } catch (e: any) {
+      if (replaced()) return;
       console.warn(`[Player] Extraction error for ${provider.name}:`, e);
       setStatus(provider.id, 'failed');
       if (isAutoFailoverRef.current) {
@@ -1074,7 +1092,7 @@ export function Player() {
         fallbackToParallelSearch(e.message || 'Stream extraction error');
       }
     } finally {
-      loadStreamLockRef.current = false;
+      if (!replaced()) loadStreamLockRef.current = null;
     }
   }, [id, mediaType, season, episode, provider, providers, tryNextProvider, startServerRace, setStatus]);
 
@@ -1662,7 +1680,8 @@ export function Player() {
       abortInFlight();                 // stop any extraction still running for the failover
       console.info(`[PlaybackFailover] Switching to ${cand.name} (cached, probed result)`);
       setIsExtracting(false);
-      selectProvider(cand.id);       // loadStream applies the cached result — no new extraction
+      if (selectedIdRef.current === cand.id) applyResultRef.current(resultCacheRef.current.get(cand.id), cand.id);
+      else selectProvider(cand.id);  // loadStream applies the cached result — no new extraction
       return;
     }
     const st = serverStatusRef.current;
@@ -1708,7 +1727,7 @@ export function Player() {
           let ok = !!(res && res.success && res.streamUrls && res.streamUrls.length > 0);
           let probeMs = 0;
           if (ok) {
-            const pr = await probeStream(res);
+            const pr = await probeStream(res, p.id === 'vidzee' ? 9000 : undefined);   // VidZee's first segment takes 6.5-7.5 s
             probeMs = pr.ms;
             if (!pr.ok) ok = false;
             else applyProbeOrder(res, pr);
@@ -1869,10 +1888,11 @@ export function Player() {
           onToggle={() => { setShowRoom(v => !v); setShowSeasons(false); setShowEpisodes(false); setShowProviders(false); }}
           onClose={() => setShowRoom(false)}
           onCreate={async () => {
+            setShowRoom(true);   // the panel shows the wait, then the code
             const id = await wpStore.createRoom({
               tmdbId: partyMediaId, mediaType, season, episode, server: selectedProviderId, timestamp: progressRef.current
             });
-            if (id) setShowRoom(true);
+            if (!id) setShowRoom(false);   // the store has already said why
           }}
         />
       ) : (
@@ -1922,13 +1942,19 @@ export function Player() {
                 animate={PROJECTOR_UI ? undefined : { opacity: 1, y: 0, scale: 1 }}
                 exit={{ opacity: 0, y: -8, scale: 0.97 }}
                 transition={{ duration: 0.15 }}
-                className="ff-solid-menu"
+                className="ff-solid-menu server-menu"
                 style={DROPDOWN}
               >
-                {providers.map(p => (
+                {providers.map(p => {
+                  const { name, tag } = splitProviderName(p.name);
+                  const active = p.id === selectedProviderId;
+                  return (
                   <button
                     key={p.id}
-                    style={ITEM(p.id === selectedProviderId)}
+                    className="server-item"
+                    aria-current={active || undefined}
+                    ref={active ? revealOnOpen : undefined}
+                    style={{ ...ITEM(active), backgroundImage: 'none' }}
                     onClick={() => {
                       userManuallySelectedRef.current = true;
                       isAutoFailoverRef.current = false;
@@ -1936,16 +1962,23 @@ export function Player() {
                       triedProvidersRef.current.clear();
                       setAllServersFailed(false);
                       selectProvider(p.id);
+                      // Picking the server that is already selected changes no state, so nothing
+                      // would load it: with the race just cancelled the player sat on "Starting X"
+                      // for good. Start it directly.
+                      if (p.id === selectedProviderId) { loadStreamLockRef.current = null; void loadStream(); }
                       setShowProviders(false);
                       if (isWPActive && wpStore.isHost) {
                         wpStore.updateRoomState({ server: p.id, mirror: 0, timestamp: progressRef.current });
                       }
                     }}
                   >
-                    <span>{p.name}</span>
-                    <ServerStatusIcon status={serverStatus[p.id]} />
+                    <span className="server-item-tick">{active && <Check size={15} strokeWidth={3} />}</span>
+                    <span className="server-item-name">{name}</span>
+                    <span className="server-item-tag">{tag && `(${tag})`}</span>
+                    <span className="server-item-state"><ServerStatusIcon status={serverStatus[p.id]} /></span>
                   </button>
-                ))}
+                  );
+                })}
               </motion.div>
             )}
           </AnimatePresence>
@@ -2099,7 +2132,7 @@ export function Player() {
                   .rec-act, .rec-row { transition: none; }
                 }
               `}</style>
-              <div style={{ width: '100%', maxWidth: 420 }}>
+              <div className="rec-panel" style={{ width: '100%', maxWidth: 420 }}>
               <h2 style={{ margin: 0, fontSize: 19, fontWeight: 600, color: '#f5f3ff', letterSpacing: '-0.01em' }}>
                 {`No server has this ${mediaType === 'tv' ? 'episode' : 'movie'}`}
               </h2>
@@ -2156,6 +2189,7 @@ export function Player() {
                 <div style={{ fontSize: 12.5, fontWeight: 500, color: '#6f6b7d', marginBottom: 6 }}>
                   Try one server on its own
                 </div>
+                <div className="rec-list">
                 {providers
                   .filter((p) => p.enabled && p.id !== 'vidking')
                   .map((p) => {
@@ -2191,6 +2225,7 @@ export function Player() {
                       </button>
                     );
                   })}
+                </div>
               </div>
               </div>
             </div>
@@ -2407,7 +2442,7 @@ export function Player() {
                 }
               `}</style>
 
-              <div style={{ width: '100%', maxWidth: 420 }}>
+              <div className="rec-panel" style={{ width: '100%', maxWidth: 420 }}>
                 <h2 style={{ margin: 0, fontSize: 19, fontWeight: 600, color: '#f5f3ff', letterSpacing: '-0.01em' }}>
                   No stream from {splitProviderName(provider.name).name}
                 </h2>
@@ -2452,6 +2487,7 @@ export function Player() {
                   <div style={{ fontSize: 12.5, fontWeight: 500, color: '#6f6b7d', marginBottom: 6 }}>
                     Other servers
                   </div>
+                  <div className="rec-list">
                   {providers
                     .filter((p) => p.enabled && p.id !== provider.id && p.id !== 'vidking')
                     .map((p) => {
@@ -2489,6 +2525,7 @@ export function Player() {
                         </button>
                       );
                     })}
+                  </div>
                 </div>
               </div>
             </div>

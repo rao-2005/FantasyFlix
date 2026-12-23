@@ -2,6 +2,34 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 
+/**
+ * Everything needed to start this download again after a pause, a restart or a crash, without
+ * going back to the modal: which server and what was chosen. Never holds cookies or tokens.
+ */
+export interface DownloadJob {
+  /** Provider id ("vidrift"); the row's `providerId` holds the display name instead. */
+  providerId: string;
+  /** Display name sent to the main process (decides how separate audio is handled). */
+  providerName: string;
+  imdbId?: string;
+  /** Picture height chosen in the quality picker. */
+  height?: number;
+  /** Exact audio track label chosen (e.g. "Russian (SET Russia)"). */
+  language?: string;
+  qualityLabel: string;
+  filename: string;
+  /** Every chosen subtitle track, saved after the video. */
+  subtitles: Array<{ url: string; label: string; lang: string }>;
+  /** Their labels, to pick the same ones again when the server is searched anew. */
+  subtitleLabels: string[];
+  /** Servers a fresh batch episode may fall back on when the chosen one has nothing for it. */
+  fallbackIds?: string[];
+  /** 'batch' rows run one at a time, in episode order; a single download starts at once. */
+  lane: 'batch' | 'single';
+  /** The files of the earlier copy this download replaces. */
+  replaces?: { localPath?: string; subtitlePaths?: string[] };
+}
+
 export interface DownloadItem {
   /** Unique key: tmdbId_movie  or  tmdbId_tvS1E2 */
   key: string;
@@ -28,7 +56,7 @@ export interface DownloadItem {
   /** True local file path for offline playback */
   localPath?: string;
   progress?: number;
-  status?: 'queued' | 'downloading' | 'completed' | 'error' | 'cancelled';
+  status?: 'queued' | 'downloading' | 'paused' | 'completed' | 'error' | 'cancelled';
   error?: string;
   /** Total bytes */
   totalBytes?: number;
@@ -48,6 +76,14 @@ export interface DownloadItem {
    * this, replacing a row orphaned the old files the moment the new attempt failed.
    */
   staleFiles?: string[];
+  /** What is needed to run (or resume) this download. Rows without it cannot be resumed. */
+  job?: DownloadJob;
+  /** False while the transfer cannot be paused (finalizing, or the ffmpeg fallback). */
+  pausable?: boolean;
+  /** One line of explanation shown on the row ("started over", "link expired, try again"). */
+  notice?: string;
+  /** The video file is saved; only subtitles remain. */
+  videoSaved?: boolean;
 }
 
 interface DownloadState {
@@ -81,6 +117,10 @@ export const useDownloadStore = create<DownloadState>()(
       },
 
       updateDownload: (key, data) => {
+        // A paused row is only changed by the user (or by finishing): late progress from the run
+        // that was just stopped must not flip it back to downloading.
+        const cur = get().downloads.find((d) => d.key === key);
+        if (cur?.status === 'paused' && data.status && !['paused', 'completed', 'cancelled'].includes(data.status)) return;
         // A cancelled download leaves no trace: it is removed, not kept as a "cancelled" row.
         // Doing it here means every screen that reports progress gets it for free.
         if (data.status === 'cancelled') {
@@ -118,9 +158,10 @@ export const useDownloadStore = create<DownloadState>()(
     {
       name: 'downloads-storage',
       storage: createJSONStorage(() => localStorage),
-      // On launch, drop anything that cannot be real any more: cancelled rows from older
-      // versions, and downloads that were still queued or running when the app last closed
-      // (the process that was running them is gone, so they would sit there as ghosts).
+      // On launch: cancelled rows from older versions are dropped. A download that was still
+      // queued or running when the app last closed (or crashed) comes back PAUSED with the
+      // progress it had, and the user resumes it; only rows that have nothing to resume from
+      // (older versions) are dropped, or kept as a failed row when they own files to clean up.
       merge: (persisted: any, current) => ({
         ...current,
         ...(persisted ?? {}),
@@ -128,14 +169,23 @@ export const useDownloadStore = create<DownloadState>()(
           .filter((d) => d.status !== 'cancelled')
           .flatMap((d): DownloadItem[] => {
             if (d.status !== 'queued' && d.status !== 'downloading') return [d];
-            // Interrupted by closing the app. With nothing else on disk to account for, drop it;
-            // if it was replacing an earlier copy, keep a visible row that still owns those files
-            // so deleting it cleans them up instead of leaving them behind.
+            if (d.job) {
+              return [{ ...d, status: 'paused', speed: 0, waitingForNetwork: false, pausable: undefined,
+                notice: d.notice || 'Interrupted when the app closed. Press Resume to continue.' }];
+            }
             return d.staleFiles?.length
               ? [{ ...d, status: 'error', error: 'Interrupted when the app closed', speed: 0, waitingForNetwork: false, finalizing: false }]
               : [];
           }),
       }),
+      // Temp folders belong to paused rows only; everything else left on disk by a lost run is
+      // cleaned up now that the rows are known (the main process cannot know which are paused).
+      onRehydrateStorage: () => (state) => {
+        setTimeout(() => {
+          const keys = (state?.downloads ?? []).filter((d) => d.status === 'paused').map((d) => d.key);
+          try { (window as any).electronAPI?.download?.sweep?.(keys); } catch { /* not in Electron */ }
+        }, 0);
+      },
     }
   )
 );
@@ -157,4 +207,36 @@ export function buildDownloadKey(params: {
 /** Build a series folder key (groups all episodes of a show) */
 export function buildSeriesKey(tmdbId: number): string {
   return `series_${tmdbId}`;
+}
+
+/**
+ * Fold one progress event from the main process into the row. Every screen that shows progress
+ * used to carry its own copy of this mapping; they all call this one now.
+ */
+export function applyDownloadProgress(data: any): void {
+  // A pause is decided here, by the user's click. The main process also reports it when its run
+  // has fully stopped, which can arrive after the user already resumed, so it is not applied.
+  if (!data || data.status === 'paused') return;
+  const patch: Partial<DownloadItem> = { status: data.status };
+  if (typeof data.progress === 'number') patch.progress = data.progress;
+  if (data.localPath) patch.localPath = data.localPath;
+  if (data.subtitlePath) patch.subtitleLocalPath = data.subtitlePath;
+  if (Array.isArray(data.subtitleTracks) && data.subtitleTracks.length) patch.subtitleTracks = data.subtitleTracks;
+  if (data.status === 'downloading') {
+    if (data.speed > 0) patch.speed = data.speed;
+    patch.error = undefined;
+  } else {
+    patch.speed = 0;
+  }
+  if (typeof data.downloadedBytes === 'number') patch.downloadedBytes = data.downloadedBytes;
+  if (typeof data.totalBytes === 'number') patch.totalBytes = data.totalBytes;
+  patch.waitingForNetwork = !!data.waitingForNetwork;
+  patch.finalizing = !!data.finalizing;
+  if (data.canPause !== undefined) patch.pausable = data.canPause;
+  if (typeof data.notice === 'string') patch.notice = data.notice || undefined;
+  if (data.status === 'completed') patch.notice = undefined;
+  if (data.videoSaved) patch.videoSaved = true;
+  if (data.error) patch.error = data.error;
+  if (data.providerName) patch.providerId = data.providerName;
+  useDownloadStore.getState().updateDownload(data.key, patch);
 }

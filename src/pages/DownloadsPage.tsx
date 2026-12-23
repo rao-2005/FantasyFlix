@@ -1,9 +1,9 @@
-import { useState, useMemo, useEffect, useRef, useLayoutEffect } from 'react';
+import { useState, useMemo, useRef, useLayoutEffect } from 'react';
 import { Download, Trash2, FolderOpen, Film, Tv, Play, FolderClosed, ChevronRight } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useDownloadStore, DownloadItem } from '../store/downloadStore';
 import { formatBytes, posterUrl, isActiveStatus, useWatchProgress, useDownloadActions } from '../components/downloads/helpers';
-import { TransferRow } from '../components/downloads/shared';
+import { TransferRow, PauseAllButtons } from '../components/downloads/shared';
 import { revealLibrary, pressPlay, dealTile } from '../utils/downloadsMotion';
 
 // ─── Library tile (one downloaded title on the shelf) ───────────────────────
@@ -130,7 +130,6 @@ function LibraryTile({
 export function DownloadsPage() {
   const navigate = useNavigate();
   const downloads = useDownloadStore(s => s.downloads);
-  const updateDownload = useDownloadStore(s => s.updateDownload);
   const clearCompleted = useDownloadStore(s => s.clearCompleted);
   const { play, remove, cancel } = useDownloadActions();
 
@@ -150,27 +149,6 @@ export function DownloadsPage() {
 
   const [activeTab, setActiveTab] = useState<'all' | 'movie' | 'tv' | 'active'>('all');
   const pageRef = useRef<HTMLDivElement | null>(null);
-
-  // Live progress from the main process
-  useEffect(() => {
-    const electronAPI = (window as any).electronAPI;
-    if (!electronAPI?.download?.onProgress) return;
-    return electronAPI.download.onProgress((data: any) => {
-      updateDownload(data.key, {
-        status: data.status,
-        progress: data.progress,
-        localPath: data.localPath,
-        ...(data.subtitlePath ? { subtitleLocalPath: data.subtitlePath } : {}),
-        ...(Array.isArray(data.subtitleTracks) && data.subtitleTracks.length ? { subtitleTracks: data.subtitleTracks } : {}),
-        waitingForNetwork: !!data.waitingForNetwork,
-        finalizing: !!data.finalizing,
-        ...(data.status === 'downloading' ? (data.speed > 0 ? { speed: data.speed } : {}) : { speed: 0 }),
-        downloadedBytes: data.downloadedBytes,
-        totalBytes: data.totalBytes,
-        error: data.error,
-      });
-    });
-  }, [updateDownload]);
 
   const { movies, seriesGroups, activeItems, totalBytes } = useMemo(() => {
     const scoped = downloads.filter(d => {
@@ -235,6 +213,7 @@ export function DownloadsPage() {
                     {downloads.length} saved
                     {activeItems.some(d => d.status === 'downloading') && <> · <b className="dl-dot-accent">{activeItems.filter(d => d.status === 'downloading').length} downloading</b></>}
                     {activeItems.some(d => d.status === 'queued') && <> · {activeItems.filter(d => d.status === 'queued').length} queued</>}
+                    {activeItems.some(d => d.status === 'paused') && <> · {activeItems.filter(d => d.status === 'paused').length} paused</>}
                     {totalBytes > 0 && <> · {formatBytes(totalBytes)} on disk</>}
                   </>}
             </p>
@@ -243,6 +222,7 @@ export function DownloadsPage() {
 
         {downloads.length > 0 && (
           <div className="dl-head-acts">
+            <PauseAllButtons items={activeItems} />
             {/* Development only; stripped from production builds (the backend handler is too). */}
             {import.meta.env.DEV && (
               <button
@@ -261,8 +241,8 @@ export function DownloadsPage() {
 
       {/* ── In flight ── */}
       {activeItems.length > 0 && activeTab !== 'active' && (
-        <section className="dl-transfers" data-dl="transfers" aria-label="Downloading now">
-          <h2>Downloading now</h2>
+        <section className="dl-transfers" data-dl="transfers" aria-label="Downloads in progress">
+          <h2>Downloads in progress</h2>
           <div className="dl-transfers-list">
             {activeItems.map(item => (
               <TransferRow key={item.key} item={item} onCancel={cancel} />

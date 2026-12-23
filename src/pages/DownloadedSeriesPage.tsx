@@ -3,7 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, Play, Tv, Trash2, FolderOpen } from 'lucide-react';
 import { useDownloadStore } from '../store/downloadStore';
 import { formatBytes, posterUrl, isActiveStatus, useDownloadActions } from '../components/downloads/helpers';
-import { EpisodeRow } from '../components/downloads/shared';
+import { EpisodeRow, PauseAllButtons } from '../components/downloads/shared';
 import { revealSeries, swapEpisodes } from '../utils/downloadsMotion';
 
 /**
@@ -18,34 +18,11 @@ export function DownloadedSeriesPage() {
   const seriesId = decodeURIComponent(id ?? '');
 
   const downloads = useDownloadStore(s => s.downloads);
-  const updateDownload = useDownloadStore(s => s.updateDownload);
   const { play, remove, cancel } = useDownloadActions();
 
   const [season, setSeason] = useState<number | 'all'>('all');
   const pageRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
-
-  // Live progress from the main process, so an episode downloading in the background
-  // keeps ticking while this page is open.
-  useEffect(() => {
-    const electronAPI = (window as any).electronAPI;
-    if (!electronAPI?.download?.onProgress) return;
-    return electronAPI.download.onProgress((data: any) => {
-      updateDownload(data.key, {
-        status: data.status,
-        progress: data.progress,
-        localPath: data.localPath,
-        ...(data.subtitlePath ? { subtitleLocalPath: data.subtitlePath } : {}),
-        ...(Array.isArray(data.subtitleTracks) && data.subtitleTracks.length ? { subtitleTracks: data.subtitleTracks } : {}),
-        waitingForNetwork: !!data.waitingForNetwork,
-        finalizing: !!data.finalizing,
-        ...(data.status === 'downloading' ? (data.speed > 0 ? { speed: data.speed } : {}) : { speed: 0 }),
-        downloadedBytes: data.downloadedBytes,
-        totalBytes: data.totalBytes,
-        error: data.error,
-      });
-    });
-  }, [updateDownload]);
 
   const episodes = useMemo(
     () => downloads.filter(d => d.media_type === 'tv' && String(d.tmdbId) === seriesId),
@@ -144,6 +121,7 @@ export function DownloadedSeriesPage() {
           </p>
 
           <div className="dl-series-acts">
+            <PauseAllButtons items={episodes} />
             {nextUp && (
               <button className="dl-btn dl-btn--accent" onClick={() => play(nextUp)}>
                 <Play size={15} fill="currentColor" /> Play S{nextUp.season}E{nextUp.episode}
@@ -169,7 +147,7 @@ export function DownloadedSeriesPage() {
 
           <div className="dl-series-tally">
             {readyCount > 0 && <em className="dl-dot-ready">{readyCount} ready</em>}
-            {activeCount > 0 && <em className="dl-dot-accent">{activeCount} downloading</em>}
+            {activeCount > 0 && <em className="dl-dot-accent">{activeCount} unfinished</em>}
           </div>
         </div>
       </header>
