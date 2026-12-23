@@ -12,21 +12,15 @@
     "semantic_hash": ""
   },
   "electron/ipc/downloadManager.ts": {
-    "mtime": 1795591988.4697752,
-    "seen": 1797746627.74234,
-    "ast_hash": "08b068d1689197a8256bcfd25a0f9226",
-    "semantic_hash": ""
-  },
-  "electron/ipc/filmuExtractor.ts": {
-    "mtime": 1795585245.7195013,
-    "seen": 1797746627.742341,
-    "ast_hash": "5e232a0ef6f11d600ad944dfb1341862",
+    "mtime": 1798039411.4443784,
+    "seen": 1798042043.4536152,
+    "ast_hash": "33068cbf3a8f41fd0a2e7acd877c5a62",
     "semantic_hash": ""
   },
   "electron/ipc/hlsParallel.ts": {
-    "mtime": 1795592566.6845992,
-    "seen": 1797746627.742341,
-    "ast_hash": "cc08162035b2abd9500ffd15a858ae09",
+    "mtime": 1798039313.2703474,
+    "seen": 1798042043.4536161,
+    "ast_hash": "09275fdf29f4426e7a8435678f6d4a50",
     "semantic_hash": ""
   },
   "electron/ipc/logger.ts": {
@@ -42,9 +36,9 @@
     "semantic_hash": ""
   },
   "electron/ipc/streamExtractor.ts": {
-    "mtime": 1797143463.4428608,
-    "seen": 1797746627.742343,
-    "ast_hash": "aa20ff9abd3c4dc18461bb00b14f690b",
+    "mtime": 1798040482.8071203,
+    "seen": 1798042043.453619,
+    "ast_hash": "71b9c5802b77c742b929406b1a3b2392",
     "semantic_hash": ""
   },
   "electron/ipc/updater.ts": {
@@ -96,21 +90,21 @@
     "semantic_hash": ""
   },
   "electron/main.ts": {
-    "mtime": 1795892843.5959938,
-    "seen": 1797746627.742347,
-    "ast_hash": "8659d0220abcac3fcb0d093f787d5d86",
+    "mtime": 1798030325.2308254,
+    "seen": 1798042043.4536252,
+    "ast_hash": "b543a16d9f220e3817cfa8ec3bdd2fba",
     "semantic_hash": ""
   },
   "electron/preload.ts": {
-    "mtime": 1795889981.5784698,
-    "seen": 1797746627.742348,
-    "ast_hash": "744f2fefc05164b6724e747fc08ef35f",
+    "mtime": 1798034477.399724,
+    "seen": 1798042043.4536262,
+    "ast_hash": "769730b7a46215586cb8557f2f64ae6d",
     "semantic_hash": ""
   },
   "package.json": {
-    "mtime": 1797169170.084033,
-    "seen": 1797746627.742348,
-    "ast_hash": "5bd3d61a4d434ae9fa9627906acbd4f2",
+    "mtime": 1798041434.448552,
+    "seen": 1798042043.4536269,
+    "ast_hash": "a8fbbb2a7bf013ee3fc04c9342241b6a",
     "semantic_hash": ""
   },
   "scripts/afterPack.js": {
@@ -162,9 +156,9 @@
     "semantic_hash": ""
   },
   "src/api/streamApi.ts": {
-    "mtime": 1797143476.0934172,
-    "seen": 1797746627.7423518,
-    "ast_hash": "e3653dd95b081a89dc7c1a0cbc0ea80a",
+    "mtime": 1798028350.655128,
+    "seen": 1798042043.453632,
+    "ast_hash": "74c4dc14837755766a79ae7d8bf3e8bc",
     "semantic_hash": ""
   },
   "src/api/tmdb.ts": {
@@ -210,15 +204,15 @@
     "semantic_hash": ""
   },
   "src/components/downloads/helpers.ts": {
-    "mtime": 1795672424.2617996,
-    "seen": 1797746627.742356,
-    "ast_hash": "19adcbaae80a40cb50077604e1e8a6e6",
+    "mtime": 1798034624.2339919,
+    "seen": 1798042043.4536371,
+    "ast_hash": "d92d383af630abbe9038c7fc38b59a28",
     "semantic_hash": ""
   },
   "src/components/downloads/shared.tsx": {
-    "mtime": 1795585245.7296753,
-    "seen": 1797746627.742357,
-    "ast_hash": "d8a0b79cad795ddaf1e170075d96012c",
+    "mtime": 1798034641.9335303,
+    "seen": 1798042043.4536371,
+    "ast_hash": "13d9725ade76daf9495a7efcece44fdc",
     "semantic_hash": ""
   },
   "src/components/player/BufferingIndicator.tsx": {
@@ -228,15 +222,15 @@
     "semantic_hash": ""
   },
   "src/components/player/CustomVideoPlayer.tsx": {
-    "mtime": 1797140741.842238,
-    "seen": 1797746627.742357,
-    "ast_hash": "8a296c5387ed607f16abd86f2ef7cca4",
+    "mtime": 1798038142.1328013,
+    "seen": 1798042043.453639,
+    "ast_hash": "45f7a74348dbf435ea8811454ce99725",
     "semantic_hash": ""
   },
   "src/components/player/RoomChip.tsx": {
-    "mtime": 1795585245.731693,
-    "seen": 1797746627.742358,
-    "ast_hash": "5cd4ec5eb933abaa84651da2db53ec7f",
+    "mtime": 1798030581.7593176,
+    "seen": 1798042043.453639,
+    "ast_hash": "f42470eebaca4e78fe35355b485c7573",
     "semantic_hash": ""
   },
   "src/components/player/ScrubPreview.tsx": {
@@ -246,9 +240,9 @@
     "semantic_hash": ""
   },
   "src/components/player/ServerSearchScreen.tsx": {
-    "mtime": 1795585245.731982,
-    "seen": 1797746627.742359,
-    "ast_hash": "ef6ccae40854fecea4a005a8221879bb",
+    "mtime": 1798030650.9354877,
+    "seen": 1798042043.45364,
+    "ast_hash": "3e124ae65c7fba869555a7da438f2a4e",
     "semantic_hash": ""
   },
   "src/components/player/playerMotion.ts": {
@@ -276,15 +270,15 @@
     "semantic_hash": ""
   },
   "src/components/ui/DownloadModal.tsx": {
-    "mtime": 1797143511.377994,
-    "seen": 1797746627.742361,
-    "ast_hash": "3bb82e095522009135ed78ea2fd4dd76",
+    "mtime": 1798034607.658958,
+    "seen": 1798042043.453643,
+    "ast_hash": "6efdcdf3174ce4b5191d4b6517e3e9b0",
     "semantic_hash": ""
   },
   "src/components/ui/DownloadToast.tsx": {
-    "mtime": 1795585245.7329907,
-    "seen": 1797746627.742362,
-    "ast_hash": "9ab957ce58fe09e32cfc6ca7306f4a6b",
+    "mtime": 1798034667.2182531,
+    "seen": 1798042043.453644,
+    "ast_hash": "58dd0f90ef878020a8ce5fcd8948c447",
     "semantic_hash": ""
   },
   "src/components/ui/ErrorBoundary.tsx": {
@@ -312,9 +306,9 @@
     "semantic_hash": ""
   },
   "src/components/ui/LinkDevicesModal.tsx": {
-    "mtime": 1796136961.400352,
-    "seen": 1797746627.742364,
-    "ast_hash": "48d325a81d4dc6515e3db73a1533f50a",
+    "mtime": 1798031994.6397653,
+    "seen": 1798042043.4536471,
+    "ast_hash": "aedcf20f4be9594c77f8ed3d2099f0bd",
     "semantic_hash": ""
   },
   "src/components/ui/Toast.tsx": {
@@ -330,9 +324,9 @@
     "semantic_hash": ""
   },
   "src/components/ui/WatchPartyModal.tsx": {
-    "mtime": 1795693085.2767668,
-    "seen": 1797746627.742365,
-    "ast_hash": "56c661ee5c1d3073470a2decfbc260ec",
+    "mtime": 1798031667.0952425,
+    "seen": 1798042043.4536488,
+    "ast_hash": "28aa12337e7ab2fdf1583d35b3a9c827",
     "semantic_hash": ""
   },
   "src/components/ui/WatchPartyNotice.tsx": {
@@ -353,12 +347,6 @@
     "ast_hash": "5cc5aad8e374324c8dd00935200c5179",
     "semantic_hash": ""
   },
-  "src/constants/ThemeContext.tsx": {
-    "mtime": 1795585245.7343981,
-    "seen": 1797746627.742367,
-    "ast_hash": "7388cfba1d35c308025784eb337ffad8",
-    "semantic_hash": ""
-  },
   "src/constants/config.ts": {
     "mtime": 1795585245.7344725,
     "seen": 1797746627.742368,
@@ -372,9 +360,9 @@
     "semantic_hash": ""
   },
   "src/constants/providers.ts": {
-    "mtime": 1795587589.6637926,
-    "seen": 1797746627.742369,
-    "ast_hash": "1eb551dea98c18cecd68e1e4db163be2",
+    "mtime": 1798032225.151268,
+    "seen": 1798042043.453653,
+    "ast_hash": "e224af64f15e8909a51b1d0cecedef9c",
     "semantic_hash": ""
   },
   "src/constants/theme.ts": {
@@ -390,27 +378,27 @@
     "semantic_hash": ""
   },
   "src/pages/DownloadedSeriesPage.tsx": {
-    "mtime": 1795585245.7352092,
-    "seen": 1797746627.7423701,
-    "ast_hash": "d565a7fe8c423f94bbd3fb66352ef4e3",
+    "mtime": 1798034670.3217595,
+    "seen": 1798042043.453655,
+    "ast_hash": "a701298c0c3669809471801a7a49e51e",
     "semantic_hash": ""
   },
   "src/pages/DownloadsPage.tsx": {
-    "mtime": 1795594333.47569,
-    "seen": 1797746627.7423701,
-    "ast_hash": "db6131dae0a0a9b02f96fd407263c2b6",
+    "mtime": 1798034676.541539,
+    "seen": 1798042043.453655,
+    "ast_hash": "c6c42a99ecf3a0b20d5b3a73ce977e55",
     "semantic_hash": ""
   },
   "src/pages/FavoritesPage.tsx": {
-    "mtime": 1795687748.2244332,
-    "seen": 1797746627.742371,
-    "ast_hash": "47c254e31e00dcf610d4fc6b41e67a91",
+    "mtime": 1798030286.477787,
+    "seen": 1798042043.453656,
+    "ast_hash": "ae224b0987eb1ab0a7cd60ad3ced1f14",
     "semantic_hash": ""
   },
   "src/pages/HistoryPage.tsx": {
-    "mtime": 1795687748.2237685,
-    "seen": 1797746627.742371,
-    "ast_hash": "f898a00eeb6b753f6a808c288b8f3593",
+    "mtime": 1798030286.4771247,
+    "seen": 1798042043.453656,
+    "ast_hash": "26fb05b0d1259e95584988ed821265f7",
     "semantic_hash": ""
   },
   "src/pages/HomePage.tsx": {
@@ -420,15 +408,15 @@
     "semantic_hash": ""
   },
   "src/pages/LinkDevicesPage.tsx": {
-    "mtime": 1796136914.7800276,
-    "seen": 1797746627.742372,
-    "ast_hash": "1dab018c982978c0a45e6b9ef25a1243",
+    "mtime": 1798033771.9225025,
+    "seen": 1798042043.453658,
+    "ast_hash": "51ce8866575d10b032b86d38fccf1cf8",
     "semantic_hash": ""
   },
   "src/pages/MediaDetails.tsx": {
-    "mtime": 1797442944.659643,
-    "seen": 1797746627.7423732,
-    "ast_hash": "b0aecc8733851ac3e0336523bc9d9e1a",
+    "mtime": 1798030534.533095,
+    "seen": 1798042043.453658,
+    "ast_hash": "e0d5c86a269ab01eeb311b1e947cc76a",
     "semantic_hash": ""
   },
   "src/pages/NoNetworkPage.tsx": {
@@ -438,27 +426,27 @@
     "semantic_hash": ""
   },
   "src/pages/Player.tsx": {
-    "mtime": 1797167111.0684886,
-    "seen": 1797746627.742374,
-    "ast_hash": "5c1e0e4a512290188b380265ae234b35",
+    "mtime": 1798036787.3207302,
+    "seen": 1798042043.4536588,
+    "ast_hash": "5ffdc50096e21654b244a00bb3a3ec68",
     "semantic_hash": ""
   },
   "src/pages/SearchPage.tsx": {
-    "mtime": 1795687748.224025,
-    "seen": 1797746627.742374,
-    "ast_hash": "0c5ba904b8a82eb90c080db70ce4eb67",
+    "mtime": 1798030286.4783146,
+    "seen": 1798042043.45366,
+    "ast_hash": "02fee169270aa1d2dcd2c795836ba4de",
     "semantic_hash": ""
   },
   "src/pages/SettingsPage.tsx": {
-    "mtime": 1796136972.0612268,
-    "seen": 1797746627.742375,
-    "ast_hash": "6b38c315a65ddcc8cbe8af6e81eb1bf2",
+    "mtime": 1798030286.4773567,
+    "seen": 1798042043.45366,
+    "ast_hash": "7d8b895b35b8fda97625e3aaff370741",
     "semantic_hash": ""
   },
   "src/pages/WatchPartyPage.tsx": {
-    "mtime": 1795585245.736857,
-    "seen": 1797746627.742375,
-    "ast_hash": "69e17e4a087f59cf5c8f5f282e68c415",
+    "mtime": 1798033779.7167687,
+    "seen": 1798042043.453661,
+    "ast_hash": "88e4f227f03a868b58d38bfb71a13213",
     "semantic_hash": ""
   },
   "src/store/appStore.ts": {
@@ -480,9 +468,9 @@
     "semantic_hash": ""
   },
   "src/store/downloadStore.ts": {
-    "mtime": 1795585245.737313,
-    "seen": 1797746627.742377,
-    "ast_hash": "9ed19c79abe12083b26cc2b14e9ccae5",
+    "mtime": 1798037721.717205,
+    "seen": 1798042043.453664,
+    "ast_hash": "d7266f13ade74301d4e879b6d4457236",
     "semantic_hash": ""
   },
   "src/store/effectsStore.ts": {
@@ -510,8 +498,8 @@
     "semantic_hash": ""
   },
   "src/store/playerPreferencesStore.ts": {
-    "mtime": 1796385478.1173108,
-    "seen": 1797746627.742379,
+    "mtime": 1798031702.6935642,
+    "seen": 1798042043.4536672,
     "ast_hash": "133f397eaebf0385d922198965f441c3",
     "semantic_hash": ""
   },
@@ -546,9 +534,9 @@
     "semantic_hash": ""
   },
   "src/store/watchPartyStore.ts": {
-    "mtime": 1795693047.2129028,
-    "seen": 1797746627.742382,
-    "ast_hash": "51539d7fcb0cbf6b19805859b27c47d6",
+    "mtime": 1798030554.7170742,
+    "seen": 1798042043.4536698,
+    "ast_hash": "221598f833b4d69f1bf923a4c0d2f6ae",
     "semantic_hash": ""
   },
   "src/types/electron.d.ts": {
@@ -660,15 +648,15 @@
     "semantic_hash": ""
   },
   "tsconfig.json": {
-    "mtime": 1795585245.7396135,
-    "seen": 1797746627.742391,
-    "ast_hash": "0ae30e40e3c5158b36aa279e47ca6e8c",
+    "mtime": 1798032475.7425427,
+    "seen": 1798042043.453683,
+    "ast_hash": "6b0318b9b75bbb74c7893a0e5ebfd76a",
     "semantic_hash": ""
   },
   "tsconfig.node.json": {
-    "mtime": 1795585245.739674,
-    "seen": 1797746627.742391,
-    "ast_hash": "aafd73b13e621835d0d54be2091b2fb5",
+    "mtime": 1798032475.7426803,
+    "seen": 1798042043.4536839,
+    "ast_hash": "5fe4627ff306677121564c444554f513",
     "semantic_hash": ""
   },
   "vercel.json": {
@@ -741,6 +729,24 @@
     "mtime": 1795585245.7285414,
     "seen": 1797746627.7423968,
     "ast_hash": "6561a8862293c744c7da2fd53ae134bb",
+    "semantic_hash": ""
+  },
+  "electron/ipc/vidzeeExtractor.ts": {
+    "mtime": 1798030047.502801,
+    "seen": 1798042043.453623,
+    "ast_hash": "4bb26298d6de89fb0d134be0219ddfd2",
+    "semantic_hash": ""
+  },
+  "src/utils/audioTrackLabel.ts": {
+    "mtime": 1798032460.1189241,
+    "seen": 1798042043.453673,
+    "ast_hash": "08526f43cfcb56d63d2b242546cfd65d",
+    "semantic_hash": ""
+  },
+  "src/utils/downloadJobs.ts": {
+    "mtime": 1798039223.6672046,
+    "seen": 1798042043.453676,
+    "ast_hash": "fed5d5bb029d91bbb57327e534020f75",
     "semantic_hash": ""
   },
   "pnpm-lock.yaml": {
