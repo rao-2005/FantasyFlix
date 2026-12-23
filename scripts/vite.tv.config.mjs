@@ -122,6 +122,19 @@ const OVERRIDES = [
   if (required && isOlder(APP_VERSION, required)) return <UpdateRequired minimum={required} />;`,
   },
   {
+    // Android TV is let in as soon as a name is entered, like desktop; the entry is still written to
+    // Firestore and the admin can block it later (the status poll picks that up).
+    file: /src[\\/]components[\\/]DeviceGuard\.tsx$/,
+    from: "return getOS() !== 'androidtv';",
+    to: 'return true;',
+  },
+  {
+    // ...even when the box reports no machine id (the desktop rule needs one to enforce a block).
+    file: /src[\\/]components[\\/]DeviceGuard\.tsx$/,
+    from: 'status:     isAutoApproved() && !!machineId,',
+    to: 'status:     isAutoApproved(),',
+  },
+  {
     // Device name for access requests: always registered as "<name>_Android_TV" ("tom" -> "tom_Android_TV").
     file: /src[\\/]components[\\/]DeviceGuard\.tsx$/,
     from: "if (os === 'androidtv') return name;",
