@@ -437,12 +437,20 @@ export function Player() {
   }, [providers, reqLower]);
   const resumeMatchRef = useRef(resumeMatch);
   resumeMatchRef.current = resumeMatch;
-  const hasRestoredProvider = useRef(false);
+  const isMatchingHistoryRef = useRef(isMatchingHistory);
+  isMatchingHistoryRef.current = isMatchingHistory;
+  // The title/episode the saved server was last resolved for (see the effect below).
+  const hasRestoredProvider = useRef<string | null>(null);
   const userManuallySelectedRef = useRef(false);
   useEffect(() => {
     if (providers.length === 0) return;
-    // Once the user has manually selected a server, never override their choice
-    if (hasRestoredProvider.current || userManuallySelectedRef.current) return;
+    // Resolved ONCE per title/episode, when it opens (before anyone can pick a server by hand).
+    // It used to be a boolean that the title-change reset also cleared on first open, so when the
+    // search then chose a different server this ran again, switched back to the saved one and
+    // started a second search over a stream that was already playing.
+    const titleKey = [id, mediaType, season, episode].join('|');
+    if (hasRestoredProvider.current === titleKey) return;
+    hasRestoredProvider.current = titleKey;
     const targetKey = resumeProviderId || resumeProvider;
     if (targetKey) {
       const targetLower = String(targetKey).toLowerCase();
@@ -454,7 +462,6 @@ export function Player() {
         if (selectedProviderId !== match.id) {
           selectProvider(match.id);
         }
-        hasRestoredProvider.current = true;
         return;
       }
     }
@@ -464,14 +471,10 @@ export function Player() {
         if (selectedProviderId !== providers[idx].id) {
           selectProvider(providers[idx].id);
         }
-        hasRestoredProvider.current = true;
         return;
       }
     }
-    if (resumeProvider || resumeProviderId || resumeProviderIndex !== null) {
-      hasRestoredProvider.current = true;
-    }
-  }, [providers, resumeProvider, resumeProviderId, resumeProviderIndex, selectProvider, selectedProviderId]);
+  }, [providers, resumeProvider, resumeProviderId, resumeProviderIndex, selectProvider, selectedProviderId, id, mediaType, season, episode]);
 
   useEffect(() => {
     if (locationState?.title && !movieTitle) setMovieTitle(locationState.title);
@@ -608,14 +611,10 @@ export function Player() {
     // picked by hand, held a working server back for the full grace). A manual pick and a restore
     // belong to the title they were made on, so clear them whenever the title/episode changes.
     userManuallySelectedRef.current = false;
-    hasRestoredProvider.current = false;
-    // `resumeProviderId`/`resumeProvider` come from THIS title's own history entry (or an explicit
-    // link/hand-off). When they are absent the title has never been played, so nothing deserves to
-    // go first: reset to plain list order and let every server be raced from a clean slate.
-    const requestedServer = resumeProviderId || resumeProvider;
-    if (!requestedServer && providers.length > 0 && selectedProviderId !== providers[0].id) {
-      selectProvider(providers[0].id);
-    }
+    // The selection itself is NOT reset to providers[0] here: the server that last played stays
+    // selected and leads the next title's search as a head start (see loadStream). Resetting it
+    // (added after v1.0.56) made every fresh title search from cold, which was slower and often
+    // landed on a different server than the one that had been working.
   }, [id, mediaType, season, episode]);
 
   const tryNextProvider = useCallback(() => {
@@ -740,7 +739,8 @@ export function Player() {
    */
   const startServerRace = useCallback((preferredId?: string, stickyResume = false, preferredIsExplicit = false) => {
     if (raceRunningRef.current) return;
-    const list = providers.filter(p => p.enabled && p.id !== 'vidking');
+    // Servers whose stream already failed to PLAY for this title are not offered again.
+    const list = providers.filter(p => p.enabled && p.id !== 'vidking' && !playbackFailedRef.current.has(p.id));
     if (list.length === 0) {
       setAllServersFailed(true);
       setIsExtracting(false);
@@ -992,7 +992,10 @@ export function Player() {
       }
       if (!raceRunningRef.current) {
         const saved = !userManuallySelectedRef.current ? resumeMatchRef.current : null;
-        const sticky = !!saved && !stickyUsedRef.current;
+        // The solo try (RESUME_SOLO_MS) is only for a server saved for THIS episode/movie. A show's
+        // server saved from another episode still goes first, but everything else starts with it:
+        // waiting on it alone cost 13 s when it failed slowly on the next episode.
+        const sticky = !!saved && isMatchingHistoryRef.current && !stickyUsedRef.current;
         stickyUsedRef.current = true;
         // Order of preference: this title's own saved server, then a server picked by hand this
         // playback, then `provider.id`, the server that last played (as v1.0.56 did). That last
@@ -1072,6 +1075,22 @@ export function Player() {
       if (replaced()) return;
 
       if (res.success && res.streamUrls && res.streamUrls.length > 0) {
+        // A hand-picked server skipped the playability check, so a dead link (placeholder image
+        // instead of video, 403/502 on its files) was only noticed after the player's own timeouts.
+        // Only definite verdicts send it away; a timeout or network error still goes to the player,
+        // because some servers only answer the player itself.
+        if (!isAutoFailoverRef.current) {
+          const pr = await probeStream(res, provider.id === 'vidzee' ? 9000 : undefined);
+          if (replaced()) return;
+          if (!pr.ok && /placeholder|HTTP [45]\d\d|HTML|web page|empty|no segments|not a playlist/i.test(pr.reason || '')) {
+            console.warn(`[Player] ${provider.name} returned a dead stream (${pr.reason}) after a manual pick`);
+            setStatus(provider.id, 'failed');
+            playbackFailedRef.current.add(provider.id);
+            fallbackToParallelSearch(`${provider.name} has no working stream (${pr.reason}).`);
+            return;
+          }
+          if (pr.ok) applyProbeOrder(res, pr);
+        }
         setStatus(provider.id, 'ok');
         applyResultRef.current(res, provider.id);
       } else {
@@ -1746,8 +1765,22 @@ export function Player() {
   };
 
   const handleAllMirrorsFailed = useCallback(() => {
-    if (!isAutoFailoverRef.current) return;        // user chose this server: stay on it
     const isWpGuest = wpStoreRef.current.roomId !== null && !wpStoreRef.current.isHost;
+    if (!isAutoFailoverRef.current) {
+      if (isWpGuest) return;                       // guests follow the host's server
+      // A server picked by hand whose stream cannot be played at all. Staying on it left the viewer
+      // on "Trying another server…" that never came, with one mirror and nothing to switch to.
+      // Treat it like a hand-picked server whose extraction fails: search the others.
+      const failedId = selectedIdRef.current;
+      if (!failedId || raceRunningRef.current) return;
+      playbackFailedRef.current.add(failedId);
+      setStatus(failedId, 'failed');
+      console.warn(`[Player] ${failedId} could not be played after a manual pick — searching the other servers`);
+      isAutoFailoverRef.current = true;
+      userManuallySelectedRef.current = false;
+      startServerRace(undefined, false, false);
+      return;
+    }
     if (isWpGuest) { tryNextProvider(); return; }  // guests keep the sequential behaviour
     const failedId = selectedIdRef.current;
     if (!failedId || playbackFailedRef.current.has(failedId)) return;   // never loop / double-fire
@@ -1755,7 +1788,7 @@ export function Player() {
     setStatus(failedId, 'failed');
     waitingFailoverRef.current = true;
     advanceFailoverRef.current();
-  }, [tryNextProvider, setStatus]);
+  }, [tryNextProvider, setStatus, startServerRace]);
 
   // Close header menus (season, episode, provider) on Escape key
   useEffect(() => {

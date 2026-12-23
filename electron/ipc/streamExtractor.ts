@@ -722,6 +722,7 @@ function sniffEmbedStreamInner(
       if (job && onCancelRef) job.onCancel.delete(onCancelRef);
       try {
         snifferSession.webRequest.onBeforeRequest(null);
+        snifferSession.webRequest.onHeadersReceived(null);
       } catch {}
       try {
         if (!snifferWin.isDestroyed()) {
@@ -894,7 +895,8 @@ function sniffEmbedStreamInner(
           // but not so fast that a genuine second CDN arriving right behind it is lost.
           const settleMs = /master\.m3u8/i.test(u) ? 600 : 1200;
           setTimeout(() => {
-            if (finished) return;
+            // Every capture so far failed: keep listening (the next capture arms a new timer).
+            if (finished || capturedStreams.length === 0) return;
             finished = true;
             cleanup();
             resolve({
@@ -910,6 +912,19 @@ function sniffEmbedStreamInner(
 
     // Attach request filter ONLY to the isolated sniffer session
     snifferSession.webRequest.onBeforeRequest(filter);
+
+    // A stream is captured when it is REQUESTED, before anyone knows whether it works. VidFast's
+    // page asks its servers one after another (403, 500, ... then one that plays); taking the first
+    // request handed the player a dead link with no second mirror. Drop a capture whose own
+    // response failed, so the sniffer keeps listening for the page's next server.
+    snifferSession.webRequest.onHeadersReceived((details: any, callback: any) => {
+      const i = capturedStreams.indexOf(details.url);
+      if (!finished && i >= 0 && details.statusCode >= 400) {
+        capturedStreams.splice(i, 1);
+        log.info(`[StreamSniffer] Dropped capture that answered HTTP ${details.statusCode}: ${details.url.slice(0, 100)}`);
+      }
+      callback({});
+    });
 
     // Spoof visibility so Turnstile and background page scripts run fully
     snifferWin.webContents.on('dom-ready', () => {
