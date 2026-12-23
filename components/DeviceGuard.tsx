@@ -191,6 +191,7 @@ export default function DeviceGuard({ children }: { children: React.ReactNode })
           const status = normalizeStatus(docResult.data?.status, 'allowed');
           setDeviceData({ ...docResult.data, status });
           await AsyncStorage.setItem('auth_device_status', status);
+          await AsyncStorage.setItem('show_downloads_folder', String(!!docResult.data?.showDownloadsFolder));
           log(`Step3: status=${status} ✔`);
         }
       } catch (error) {
@@ -234,6 +235,9 @@ export default function DeviceGuard({ children }: { children: React.ReactNode })
       const existing = await getDocument('devices', current);
       if (existing.networkError) throw new Error('Could not reach the server');
 
+      // Only a brand-new entry is auto-approved. An older entry keeps whatever status the admin
+      // gave it (the app cannot change its own status), so a still-pending one stays pending.
+      let created = false;
       if (existing.exists) {
         // Registered before name-based ids (doc id == device id): keep that document.
         await mergeDocument('devices', current, { name: trimmed });
@@ -249,7 +253,7 @@ export default function DeviceGuard({ children }: { children: React.ReactNode })
           const now = new Date().toISOString();
             const ok = await setDocument('devices', newDocId, {
             id: deviceId,
-            status: false,   // boolean: false = pending, true = allowed
+            status: true,    // auto-approved on name entry; admin can still block later via poll
             name: trimmed,
             os: Platform.OS,
             osVersion: Device.osVersion || 'Unknown',
@@ -260,6 +264,7 @@ export default function DeviceGuard({ children }: { children: React.ReactNode })
             lastActive: now,
             });
             if (!ok) throw new Error('Could not send the request');
+            created = true;
             break;
           }
           if (clash.data?.id === deviceId) {
@@ -273,7 +278,12 @@ export default function DeviceGuard({ children }: { children: React.ReactNode })
         await AsyncStorage.setItem(STORAGE_DOC_ID, newDocId);
         setDocId(newDocId);
       }
-      setDeviceData((prev: any) => ({ ...prev, name: trimmed }));
+if (created) {
+        await AsyncStorage.setItem('auth_device_status', 'allowed');
+        setDeviceData((prev: any) => ({ ...prev, name: trimmed, status: 'allowed' }));
+      } else {
+        setDeviceData((prev: any) => ({ ...prev, name: trimmed }));
+      }
     } catch (error) {
       console.error("Failed to update name:", error);
     } finally {
@@ -301,6 +311,7 @@ export default function DeviceGuard({ children }: { children: React.ReactNode })
           setDeviceData((prev: any) => {
             if (prev?.status !== newStatus) {
               AsyncStorage.setItem('auth_device_status', newStatus).catch(() => { });
+              AsyncStorage.setItem('show_downloads_folder', String(!!docResult.data?.showDownloadsFolder)).catch(() => { });
               return { ...prev, ...docResult.data, status: newStatus };
             }
             return prev;
@@ -372,9 +383,9 @@ export default function DeviceGuard({ children }: { children: React.ReactNode })
       return (
         <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={[styles.container, { backgroundColor: isDarkMode ? '#000' : '#F2F2F7' }]}>
           <MaterialIcons name="person-add" size={80} color="#FF3B30" />
-          <Text style={[styles.title, { color: isDarkMode ? '#FFF' : '#000' }]}>Who are you?</Text>
+          <Text style={[styles.title, { color: isDarkMode ? "#FFF" : "#000" }]}>Welcome to FantasyFlix</Text>
           <Text style={[styles.subtitle, { color: isDarkMode ? '#EBEBF5' : '#3C3C43', marginBottom: 32 }]}>
-            This app requires admin approval. Please enter your name to request access.
+            Enter your name to get started.
           </Text>
           <View style={styles.inputContainer}>
             <TextInput
@@ -398,7 +409,7 @@ export default function DeviceGuard({ children }: { children: React.ReactNode })
               {isSubmitting ? (
                 <ActivityIndicator color="#FFF" size="small" />
               ) : (
-                <Text style={styles.buttonText}>Request Access</Text>
+                <Text style={styles.buttonText}>Continue</Text>
               )}
             </TouchableOpacity>
           </View>

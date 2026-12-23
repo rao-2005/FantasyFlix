@@ -27,6 +27,7 @@ import type { ThemeTokens } from '../themes';
 import { DownloadItem, formatBytes, formatDuration, useDownloadStore } from '../store/downloadStore';
 import { cancelDownload, deleteDownloadFiles, pauseAllDownloads, pauseDownload, resolvePlayableUri, resumeAllDownloads, resumeDownload } from '../store/downloadService';
 import BetaTag from '../components/ui/BetaTag';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
 type SectionKey = 'active' | 'ready' | 'failed';
 interface Section { key: SectionKey; title: string; data: DownloadItem[] }
@@ -42,6 +43,8 @@ export default function DownloadsScreen() {
   const removeDownload = useDownloadStore((s) => s.removeDownload);
   const clearDownloads = useDownloadStore((s) => s.clearDownloads);
   const openedAt = useRef(Date.now()).current;
+  const [showFolder, setShowFolder] = useState(false);
+  useEffect(() => { AsyncStorage.getItem('show_downloads_folder').then(v => setShowFolder(v === 'true')).catch(() => {}); }, []);
 
   // Downloads started before sizeBytes existed (older builds) have no stored
   // size. Best-effort backfill: stat the local file once and remember it.
@@ -244,6 +247,12 @@ export default function DownloadsScreen() {
           </Text>
           <BetaTag color={theme.colors.accent} />
         </View>
+        {showFolder ? (
+          <TouchableOpacity onPress={() => router.push('/downloads-folder')} accessibilityRole="button" style={{ marginTop: 10, alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <Ionicons name="folder-open-outline" size={16} color={theme.colors.accent} />
+            <Text style={{ color: theme.colors.accent, fontFamily: fonts.bodyMedium, fontSize: 14 }}>Show downloads folder</Text>
+          </TouchableOpacity>
+        ) : null}
         {summary ? (
           <Text style={[styles.summary, { color: theme.colors.textSecondary, fontFamily: fonts.body }]}>{summary}</Text>
         ) : null}

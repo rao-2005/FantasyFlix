@@ -17,6 +17,7 @@ import Animated, { useAnimatedStyle, useSharedValue, withTiming, runOnJS } from 
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import DeviceGuard from '../components/DeviceGuard';
+import AppAccessGate from '../components/AppAccessGate';
 import UpdateModal from '../components/ui/UpdateModal';
 import { ScrollProvider } from '../constants/ScrollContext';
 import { ThemeProvider, useTheme } from '../constants/ThemeContext';
@@ -191,6 +192,7 @@ function InnerRootLayout() {
     <View style={{ flex: 1 }}>
       <GestureHandlerRootView style={{ flex: 1 }}>
         <ScrollProvider>
+          <AppAccessGate>
           <DeviceGuard>
             <View style={{ flex: 1, paddingBottom: isAndroidButtonNav ? insets.bottom : 0, backgroundColor: theme.colors.bg }}>
               <StatusBar style={isDark ? 'light' : 'dark'} animated />
@@ -219,6 +221,7 @@ function InnerRootLayout() {
               />
             </View>
           </DeviceGuard>
+          </AppAccessGate>
         </ScrollProvider>
       </GestureHandlerRootView>
     </View>
