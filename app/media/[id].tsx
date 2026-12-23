@@ -3,7 +3,7 @@ import { cancelDownload, pauseDownload, resumeDownload } from '../../store/downl
 import * as Haptics from 'expo-haptics';
 import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import React, { useEffect, useState, useRef, useMemo, useCallback } from 'react';
 import {
@@ -42,6 +42,10 @@ import { useTheme } from '../../constants/ThemeContext';
 import { useAppStore } from '../../store/appStore';
 import { useHistoryStore, historyMatches } from '../../store/historyStore';
 import { useDownloadStore, buildDownloadKey, DownloadItem } from '../../store/downloadStore';
+import { useProviderStore } from '../../store/providerStore';
+import { completedDownload } from '../../store/downloadService';
+import { startServerSearch, cancelServerSearches, pickSearchLeader } from '../../api/serverSearch';
+import { SearchProgressBar } from '../../components/movies/SearchProgressBar';
 import { DownloadSheet, DownloadSheetTarget } from '../../components/movies/DownloadSheet';
 import BetaTag from '../../components/ui/BetaTag';
 
@@ -209,6 +213,55 @@ export default function MediaDetailsScreen() {
       .catch(() => { /* unknown date never blocks playback */ });
     return () => { live = false; };
   }, [movie, mediaType, season, episode]);
+
+  // ── Quiet server search ──
+  // Opening a title starts the same server search Play would start (the movie, or the episode
+  // shown on the button), silently in hidden pages, with a thin bar under Play. Pressing Play
+  // hands the result (or the search still running) to the player, which does not search again.
+  // Leaving the screen any other way cancels it at once and the hidden pages go with it.
+  const providers = useProviderStore(s => s.providers);
+  const lastPlayedServerId = useProviderStore(s => s.selectedProviderId);
+  const [screenFocused, setScreenFocused] = useState(true);
+  useFocusEffect(useCallback(() => {
+    setScreenFocused(true);
+    return () => { setScreenFocused(false); cancelServerSearches(); };
+  }, []));
+  useEffect(() => () => { cancelServerSearches(); }, []);
+  const [searchBar, setSearchBar] = useState<{ done: number; total: number } | null>(null);
+  // Another screen (a second copy of this title, the player) can cancel the shared search while
+  // this one is still wanted; bumping this runs the effect below again.
+  const [searchEpoch, setSearchEpoch] = useState(0);
+  const focusedRef = useRef(true);
+  focusedRef.current = screenFocused;
+  const lastPlayedRef = useRef(lastPlayedServerId);
+  lastPlayedRef.current = lastPlayedServerId;
+  const histRef = useRef(histItem);
+  histRef.current = histItem;
+  useEffect(() => {
+    // While the player is up it owns the search (it adopted this one); nothing to show here.
+    if (!movie || isPlaying || notYetOut || !screenFocused || providers.length === 0) { setSearchBar(null); return; }
+    if (completedDownload(buildDownloadKey({ tmdbId: movie.id, mediaType, season, episode }))) { setSearchBar(null); return; }
+    const key = `${movie.id}:${mediaType}:${season}:${episode}`;
+    const leader = pickSearchLeader({
+      providers, history: histRef.current, type: mediaType, season, episode, lastPlayedId: lastPlayedRef.current,
+    });
+    cancelServerSearches(key);   // another episode's search (the season was changed) is dropped
+    const session = startServerSearch({
+      key,
+      target: { tmdbId: movie.id, imdbId: movie.imdb_id || movie.external_ids?.imdb_id, type: mediaType, season, episode },
+      providers,
+      preferredId: leader.preferredId,
+      stickyResume: leader.stickyResume,
+      preferredIsExplicit: leader.preferredIsExplicit,
+    });
+    const sync = (sn: typeof session) => {
+      setSearchBar(sn.outcome || sn.cancelled ? null : (sn.progress ?? { done: 0, total: 0 }));
+      if (sn.cancelled && !sn.outcome && focusedRef.current) setTimeout(() => { if (focusedRef.current) setSearchEpoch(e => e + 1); }, 0);
+    };
+    const unsub = session.subscribe(sync);
+    sync(session);
+    return () => { unsub(); };
+  }, [movie?.id, mediaType, season, episode, isPlaying, notYetOut, screenFocused, providers, searchEpoch]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Track download state for the current media
   const downloadKey = useMemo(() => {
@@ -773,6 +826,12 @@ export default function MediaDetailsScreen() {
                 </TouchableOpacity>
               )}
             </View>
+
+            {searchBar && !isPlaying && !notYetOut && (
+              <View style={{ alignSelf: 'center', width: 150, marginTop: -22, marginBottom: 26 }}>
+                <SearchProgressBar done={searchBar.done} total={searchBar.total} color={theme.colors.accent} label="Checking servers" />
+              </View>
+            )}
 
             {/* Why Play is dead: it is not out yet. Says exactly when it will be. */}
             {notYetOut && !isPlaying && (

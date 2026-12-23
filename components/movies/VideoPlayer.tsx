@@ -51,11 +51,15 @@ import {
   ExtractedStreamData,
   SubtitleTrack,
 } from '../../api/streamExtraction';
-import { runServerRace, RACEABLE_SERVERS, type ServerStatus } from '../../api/serverRace';
-import { HiddenWebJobsHost, sniffEmbed, runPageScript, cancelAllWebJobs } from './HiddenWebJobs';
-import { MUTE_MEDIA_JS } from '../../constants/snifferScripts';
-import { extractVidoraStream } from '../../api/vidoraExtraction';
-import { extractVidzeeForPlayer } from '../../api/vidzeeExtraction';
+import { RACEABLE_SERVERS, type ServerStatus } from '../../api/serverRace';
+import {
+  startServerSearch, getServerSearch, cancelServerSearches, pickSearchLeader,
+  sniffServer, vidoraServer, vidukiBridgeServer, type SearchSession,
+} from '../../api/serverSearch';
+import { probeStream, applyProbeOrder } from '../../api/streamProbe';
+import { SearchProgressBar } from './SearchProgressBar';
+import { HiddenWebJobsHost, cancelWebJobsByTag } from './HiddenWebJobs';
+import { MUTE_MEDIA_JS, SILENT_WEBVIEW_PROPS } from '../../constants/snifferScripts';
 import { fetchSegments, type Segments } from '../../api/segmentsApi';
 
 // The inline player is only shown in portrait, so size it from the screen's SHORT side. Reading
@@ -305,35 +309,6 @@ interface Season {
   season_number: number;
   episode_count: number;
   name: string;
-}
-
-interface DirectExtractParams {
-  tmdbId: number | string;
-  type: 'movie' | 'tv';
-  season?: number;
-  episode?: number;
-  imdbId?: string;
-}
-
-/**
- * The servers with a direct REST extraction path, by id. These are plain `fetch` calls with no
- * WebView, which is what makes the parallel race in `api/serverRace.ts` possible: they can all run
- * at once. Everything else (cinesrc, vidfast, filmu, vidstuck...) needs the sniffer
- * WebView, of which there is one, and so stays on the sequential path.
- *
- * Viduki is absent on purpose: it needs WebAssembly, and on a Hermes build without it the
- * extraction has to go through a WebView bridge, which cannot be raced. It is added below only
- * when `WebAssembly` is actually available.
- */
-const DIRECT_EXTRACTORS: Record<string, (p: DirectExtractParams) => Promise<ExtractedStreamData>> = {
-  vaplayer: extractVaPlayerStream,
-  vidrock: extractVidRockStream,
-  vidlink: extractVidLinkStream,
-  vidora: extractVidoraStream,
-  vidzee: extractVidzeeForPlayer,
-};
-if (typeof WebAssembly !== 'undefined') {
-  DIRECT_EXTRACTORS.viduki = extractVidukiStream;
 }
 
 interface VideoPlayerProps {
@@ -939,48 +914,32 @@ export function VideoPlayer({
   selectedIdRef.current = selectedId;
   const providersReady = providers.length > 0;
 
+  // Everything this player opens in a hidden page carries one tag, so leaving tears it all down.
+  const playerTagRef = useRef(`player-${Math.random().toString(36).slice(2, 8)}`);
+  const searchTarget = { tmdbId, imdbId, type: mediaType, season, episode } as const;
+  /** Servers whose stream failed to PLAY for this title/episode; later searches skip them. */
+  const failedServersRef = useRef<Set<string>>(new Set());
+  const failedKeyRef = useRef(raceKey);
+  if (failedKeyRef.current !== raceKey) {
+    failedKeyRef.current = raceKey;
+    failedServersRef.current = new Set();
+  }
+  /** Bumped to run the search again (a hand-picked server turned out dead). */
+  const [searchEpoch, setSearchEpoch] = useState(0);
+  const restartSearch = useCallback(() => {
+    getServerSearch(raceKey)?.cancel();
+    raceKeyRef.current = null;
+    raceCacheRef.current = new Map();
+    setRaceResult(null);
+    setSearchEpoch(e => e + 1);
+  }, [raceKey]);
+
   // Extractors that need a real browser page. Results use the same shape as the HTTP extractors.
   const providerList_vidora = () => providersRef.current.find(p => p.id === 'vidora');
   const extractInWebView = {
-    /** Sniff-only servers: load the embed in a hidden, muted page and capture its stream. */
-    sniff: async (provider?: ProviderConfig, timeoutMs = 14000): Promise<ExtractedStreamData> => {
-      if (!provider) return { success: false, providerId: 'unknown', error: 'Server is not configured' } as ExtractedStreamData;
-      const template = mediaType === 'tv' ? (provider.tvUrl || provider.movieUrl) : provider.movieUrl;
-      const url = buildEmbedUrl(template, { tmdbId, imdbId, season, episode });
-      // Masters first: a captured variant playlist (index-s1080p-…) has no quality or audio choice.
-      const rank = (u: string) => (/\/init-|init\.mp4|\/(audio|subtitles?|subs)_[^/]*\.m3u8|\/(audio|subs|subtitles?)\/[^/]+\/index\.m3u8/i.test(u) ? 3 : /master|\/playlist\//i.test(u) ? 0 : /index-s\d+p|video_\d+p|\/v\d+\/|audio_\d/i.test(u) ? 2 : 1);
-      const ranked = (await sniffEmbed(url, timeoutMs)).filter(u => rank(u) < 3).sort((a, b) => rank(a) - rank(b));
-      // With a master in hand, its video-only variants add nothing (alone they are silent).
-      const urls = ranked.some(u => rank(u) === 0) ? ranked.filter(u => rank(u) < 2) : ranked;
-      if (urls.length === 0) return { success: false, providerId: provider.id, error: `No stream found on ${provider.name}` } as ExtractedStreamData;
-      console.info(`[ParallelSearch] ${provider.name} sniffed ${urls.length} stream(s): ${urls[0]}`);
-      const subtitles = await fetchSubtitlesForTitle({ tmdbId, imdbId, type: mediaType, season, episode, defaultSubs: [], providerId: provider.id, embedUrl: url });
-      return { success: true, providerId: provider.id, streamUrls: urls, subtitles, embedUrl: url } as ExtractedStreamData;
-    },
-    /**
-     * Vidora: its hls.lol backends answer 403 to anything that is not its own page (checked
-     * 2026-12-23), so when they give nothing the embed page is sniffed like any other site.
-     */
-    vidora: async (): Promise<ExtractedStreamData> => {
-      const direct = await extractVidoraStream({ tmdbId, type: mediaType, season, episode, imdbId }).catch(() => null);
-      if (direct?.success && direct.streamUrls?.length) return direct;
-      return extractInWebView.sniff(providerList_vidora(), 22000);
-    },
-    viduki: async (): Promise<ExtractedStreamData> => {
-      const result = await runPageScript<any>(
-        VIDUKI_BRIDGE_PAGE,
-        getVidukiWasmExtractorScript({ tmdbId, imdbId, type: mediaType, season, episode }),
-        (data) => data?.type === 'VIDUKI_SUCCESS' ? data.result : data?.type === 'VIDUKI_ERROR' ? null : undefined,
-        null,
-        15000,
-      );
-      if (!result?.streamUrls?.length) return { success: false, providerId: 'viduki', error: 'No stream found on Viduki' } as ExtractedStreamData;
-      const subtitles = await fetchSubtitlesForTitle({ tmdbId, imdbId, type: mediaType, season, episode, providerId: 'viduki' });
-      return {
-        success: true, providerId: 'viduki', streamUrls: result.streamUrls, languages: result.languages,
-        selectedLanguage: result.selectedLanguage, title: result.title, subtitles,
-      } as ExtractedStreamData;
-    },
+    sniff: (provider?: ProviderConfig, timeoutMs = 14000) => sniffServer(provider, searchTarget, timeoutMs, playerTagRef.current),
+    vidora: () => vidoraServer(providerList_vidora(), searchTarget, playerTagRef.current),
+    viduki: () => vidukiBridgeServer(searchTarget, playerTagRef.current),
   };
 
   useEffect(() => {
@@ -991,9 +950,7 @@ export function VideoPlayer({
     if (raceKeyRef.current === raceKey) return;       // already raced this title/episode
 
     const providerList = providersRef.current;
-    const eligible = providerList
-      .filter(p => p.enabled && RACEABLE_SERVERS.includes(p.id as any))
-      .map(p => ({ id: p.id, name: p.name }));
+    const eligible = providerList.filter(p => p.enabled && RACEABLE_SERVERS.includes(p.id as any) && !failedServersRef.current.has(p.id));
     if (eligible.length === 0) {
       console.warn('[ParallelSearch] no eligible direct-API servers; using the sequential path');
       setRaceStatuses({});
@@ -1010,38 +967,40 @@ export function VideoPlayer({
 
     const runId = ++raceIdRef.current;
     const stale = () => raceIdRef.current !== runId;
+    // A search left over for another title/episode (a next-episode check nobody used) is dropped.
+    cancelServerSearches(raceKey);
 
-    // The server this title played on last time leads the race and gets a head start; the viewer
-    // having picked one by hand counts as an explicit choice and earns the longer grace.
-    const historyItem = getHistoryItem(titleId);
-    const remembered = historyItem?.selectedProvider
-      ? providerList.find(p => p.name === historyItem.selectedProvider)
-      : undefined;
-    const preferred = eligible.find(s => s.id === remembered?.id) ? remembered!.id : undefined;
+    // The server saved for this title leads (solo only if saved for this exact episode); without
+    // one, the server that played last leads as a head start.
+    const leader = pickSearchLeader({
+      providers: providerList,
+      history: getHistoryItem(titleId),
+      type: mediaType, season, episode,
+      lastPlayedId: selectedIdRef.current,
+    });
+    // The details screen (or the previous episode) may already be searching or have finished:
+    // adopt that instead of starting over.
+    const session = getServerSearch(raceKey) ?? startServerSearch({
+      key: raceKey,
+      target: searchTarget,
+      providers: providerList,
+      preferredId: leader.preferredId,
+      stickyResume: leader.stickyResume,
+      preferredIsExplicit: leader.preferredIsExplicit,
+      exclude: failedServersRef.current,
+    });
 
-    console.info(`[ParallelSearch] starting for ${raceKey} across ${eligible.length} server(s)`);
-
-    runServerRace({
-      servers: eligible,
-      preferredId: preferred,
-      stickyResume: !!preferred,
-      preferredIsExplicit: !!preferred,
-      isStale: stale,
-      onStatus: setRaceStatuses,
-      onProgress: (done, total) => setRaceProgress({ done, total }),
-      extract: (server) => {
-        // Browser-only servers race through the hidden WebView pool (see HiddenWebJobs).
-        if (server.id === 'viduki' && !DIRECT_EXTRACTORS.viduki) return extractInWebView.viduki();
-        if (server.id === 'vidora') return extractInWebView.vidora();
-        if (DIRECT_EXTRACTORS[server.id]) return DIRECT_EXTRACTORS[server.id]({ tmdbId, type: mediaType, season, episode, imdbId });
-        return extractInWebView.sniff(providerList.find(p => p.id === server.id));
-      },
-    }).then(outcome => {
-      if (stale()) return;
-      // The race is decided: stop the hidden pages still loading losers (desktop aborts its
-      // losers the same way), so they stop using memory, CPU and data behind the playback.
-      cancelAllWebJobs();
-      setRaceProgress(null);
+    let handled = false;
+    let unsub: (() => void) | null = null;
+    const sync = (s: SearchSession) => {
+      if (stale() || handled) { unsub?.(); return; }
+      setRaceStatuses(s.statuses);
+      setRaceProgress(s.progress);
+      if (s.cancelled && !s.outcome) { unsub?.(); return; }
+      const outcome = s.outcome;
+      if (!outcome) return;
+      handled = true;
+      unsub?.();
       raceCacheRef.current = outcome.cache;
       if (!outcome.providerId) {
         // No direct server has it. The sequential sniffer path is still untried, so this is not
@@ -1055,13 +1014,20 @@ export function VideoPlayer({
       if (!manualPickRef.current && outcome.providerId !== selectedIdRef.current) {
         selectProvider(outcome.providerId);
       }
-    });
+    };
+    unsub = session.subscribe(sync);
+    sync(session);
     // No cleanup that cancels the run: a re-render must not abandon a search that is still going.
-    // A new title/episode bumps `raceKey`, and the branch below invalidates the previous run.
-  }, [raceKey, providersReady, fallbackToWebPlayer, isWPGuest, notReleased, isOffline, tmdbId, mediaType, season, episode, imdbId, getHistoryItem, selectProvider]);
+    // A new title/episode bumps `raceKey`, and the branch above invalidates the previous run.
+  }, [raceKey, searchEpoch, providersReady, fallbackToWebPlayer, isWPGuest, notReleased, isOffline, idReady, tmdbId, mediaType, season, episode, imdbId, getHistoryItem, selectProvider]);
 
-  // Abandon any in-flight race when the player goes away for good.
-  useEffect(() => () => { raceIdRef.current++; }, []);
+  // Leaving the player for good: no search (this one or a next-episode check) and no hidden page
+  // may outlive it.
+  useEffect(() => () => {
+    raceIdRef.current++;
+    cancelServerSearches();
+    cancelWebJobsByTag(playerTagRef.current);
+  }, []);
 
   // The gate can answer after a race has already begun (the date was not passed in). Drop that
   // race, and every hidden page it opened, the moment the date says the episode is not out.
@@ -1069,7 +1035,8 @@ export function VideoPlayer({
     if (!notReleased) return;
     raceIdRef.current++;
     raceKeyRef.current = null;
-    cancelAllWebJobs();
+    cancelServerSearches();
+    cancelWebJobsByTag(playerTagRef.current);
     setRaceProgress(null);
     setRaceStatuses({});
     // No WebView will load, so nothing would ever clear the "Loading player…" overlay.
@@ -1547,6 +1514,65 @@ export function VideoPlayer({
     };
   }, [selectedProvider?.id, tmdbId, mediaType, season, episode, imdbId, fallbackToWebPlayer, playerKey, embedUrl, racePending, notReleased, isOffline, offlineSrc, resumeKey === mediaKey]);
 
+  // A hand-picked server skipped the search's playability check, so a dead link (a placeholder
+  // image instead of video, 403/502 on its files) was only noticed after the player's own
+  // timeouts. Check it now: only a DEFINITE verdict sends the search to the other servers; a
+  // timeout or network error stays with the player, since some servers only answer the player.
+  const probedRef = useRef<ExtractedStreamData | null>(null);
+  useEffect(() => {
+    const d = extractedStreamData;
+    if (!d || !manualPickRef.current || isWPGuest || isOffline || d.providerId === 'offline') return;
+    if (raceCacheRef.current.get(d.providerId) === d || probedRef.current === d) return;
+    probedRef.current = d;
+    let live = true;
+    probeStream(d, d.providerId === 'vidzee' ? 9000 : undefined).then(pr => {
+      if (!live || !manualPickRef.current || pr.ok) return;
+      if (!/placeholder|HTTP [45]\d\d|HTML|web page|empty|no segments|not a playlist/i.test(pr.reason || '')) return;
+      console.warn(`[Player] ${d.providerId} returned a dead stream (${pr.reason}) after a manual pick; searching the others`);
+      failedServersRef.current.add(d.providerId);
+      manualPickRef.current = false;
+      setExtractedStreamData(null);
+      setExtractError(null);
+      restartSearch();
+    }).catch(() => {});
+    return () => { live = false; };
+  }, [extractedStreamData, isWPGuest, isOffline, restartSearch]);
+
+  // ─── Next-episode prep ────────────────────────────────────────────────────
+  // Near the end of an episode (the last 3 minutes, or once the credits start when the title has
+  // them) the next episode is searched quietly: the server playing now first, the rest only if it
+  // fails. The result waits in the search registry, and the next episode's player adopts it, so
+  // Next Episode / auto-next starts at once. Leaving the player cancels it with every other search.
+  const prepKeyRef = useRef<string | null>(null);
+  const prepOwnerRef = useRef(raceKey);
+  if (prepOwnerRef.current !== raceKey) { prepOwnerRef.current = raceKey; prepKeyRef.current = null; }
+  const prepNextEpisode = useCallback((cur: number, dur: number) => {
+    if (mediaType !== 'tv' || !(dur > 120) || isOffline || isWPActive || notReleased || fallbackToWebPlayer) return;
+    // Within the season only: whether the next season's first episode has aired is not known here.
+    if (episode >= maxEpisodes) return;
+    const nextEp = episode + 1;
+    const credits = segments.find(sg => sg.kind === 'credits');
+    if (!(dur - cur <= 180 || (credits && cur >= credits.start))) return;
+    const nextKey = `${titleId}:${mediaType}:${season}:${nextEp}`;
+    if (prepKeyRef.current === nextKey) return;
+    const aired = seasonData?.episodes?.find((e: any) => e.episode_number === nextEp)?.air_date;
+    if (isUnreleased(aired)) return;
+    if (completedDownload(buildDownloadKey({ tmdbId: titleId, mediaType, season, episode: nextEp }))) return;
+    prepKeyRef.current = nextKey;
+    const current = selectedIdRef.current;
+    const raceable = RACEABLE_SERVERS.includes(current as any);
+    console.info(`[NextEpisodePrep] checking S${season}E${nextEp} (${raceable ? `${current} first` : 'all servers'})`);
+    startServerSearch({
+      key: nextKey,
+      target: { tmdbId, imdbId, type: mediaType, season, episode: nextEp },
+      providers: providersRef.current,
+      preferredId: raceable ? current : undefined,
+      stickyResume: raceable,
+      preferredIsExplicit: raceable,
+      exclude: failedServersRef.current,
+    });
+  }, [mediaType, isOffline, isWPActive, notReleased, fallbackToWebPlayer, episode, maxEpisodes, segments, titleId, season, seasonData, tmdbId, imdbId]);
+
   // A failed server is not the end. After a manual pick, fall back to the race's winner (as desktop
   // falls back into the parallel search). In auto mode after the race found nothing, move on to the
   // next untried sniffer-only server; only when those run out does the error screen stay up.
@@ -1890,6 +1916,7 @@ export function VideoPlayer({
             onTimeUpdate={(cur, dur) => {
               localProgressRef.current = cur;
               if (dur > 0) durationRef.current = dur;
+              prepNextEpisode(cur, dur);
               if (isWPActive && wpStore.isHost) {
                 if (!wpStore.isPlaying || Math.abs(wpStore.timestamp - cur) > 5) {
                   wpStore.updateRoomState({ timestamp: cur, isPlaying: true });
@@ -1929,6 +1956,19 @@ export function VideoPlayer({
                 console.warn('[Player] The downloaded file could not be played; streaming instead');
                 setOffline({ key: mediaKey, source: null });
                 return;
+              }
+              // This server's stream cannot be played: later searches for this title skip it. A
+              // server picked by hand used to sit here on an error with one mirror; it now sends
+              // the search out over the others, as an automatic pick does.
+              if (selectedProvider && !isWPGuest) {
+                failedServersRef.current.add(selectedProvider.id);
+                if (manualPickRef.current) {
+                  console.warn(`[Player] ${selectedProvider.name} could not be played after a manual pick; searching the other servers`);
+                  manualPickRef.current = false;
+                  setExtractError(null);
+                  restartSearch();
+                  return;
+                }
               }
               setExtractError(`All stream mirrors failed on ${selectedProvider?.name || 'this server'}.`);
             }}
@@ -2064,14 +2104,11 @@ export function VideoPlayer({
               ref={snifferWebViewRef}
               source={{ uri: sniffingUrl }}
               injectedJavaScriptBeforeContentLoaded={MUTE_MEDIA_JS + SNIFFER_INJECTED_JS}
-              injectedJavaScriptBeforeContentLoadedForMainFrameOnly={false}
+              {...SILENT_WEBVIEW_PROPS}
               injectedJavaScript={SNIFFER_INJECTED_JS}
-              injectedJavaScriptForMainFrameOnly={false}
               onMessage={handleSnifferMessage}
               javaScriptEnabled={true}
               domStorageEnabled={true}
-              mediaPlaybackRequiresUserAction={false}
-              allowsInlineMediaPlayback={true}
               userAgent={userAgent}
               onShouldStartLoadWithRequest={(req) => {
                 const u = req.url;
@@ -2118,6 +2155,8 @@ export function VideoPlayer({
             <WebView
               ref={vidukiWebViewRef}
               source={{ uri: VIDUKI_BRIDGE_PAGE }}
+              {...SILENT_WEBVIEW_PROPS}
+              injectedJavaScriptBeforeContentLoaded={MUTE_MEDIA_JS}
               injectedJavaScript={getVidukiWasmExtractorScript(vidukiExtractorParams)}
               onMessage={handleVidukiExtractorMessage}
               javaScriptEnabled={true}
@@ -2143,6 +2182,11 @@ export function VideoPlayer({
               />
             )}
             <ActivityIndicator size="large" color={accentColor} />
+            {racePending && !manualPickRef.current && !isWPGuest && (
+              <View style={{ width: 160, marginTop: 14 }}>
+                <SearchProgressBar done={raceProgress?.done ?? 0} total={raceProgress?.total ?? 0} color={accentColor} />
+              </View>
+            )}
             <Text
               style={[
                 styles.overlayText,

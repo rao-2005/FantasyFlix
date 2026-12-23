@@ -16,7 +16,7 @@ import { View, Dimensions } from 'react-native';
 const WIN = Dimensions.get('window');
 import WebView from 'react-native-webview';
 import { create } from 'zustand';
-import { MUTE_MEDIA_JS } from '../../constants/snifferScripts';
+import { MUTE_MEDIA_JS, SILENT_WEBVIEW_PROPS } from '../../constants/snifferScripts';
 import { acceptCineflixLink, CINEFLIX_PAGE, CINEFLIX_TIMEOUT_MS } from '../../api/cineflixCheck';
 
 type Settle = (data: any) => void;
@@ -37,6 +37,8 @@ interface Job {
   framed?: boolean;
   /** Survives cancelAllWebJobs(): a download in the background must outlive the player screen. */
   keep?: boolean;
+  /** Owner of the job (a server search); cancelWebJobsByTag() ends every job with the tag. */
+  tag?: string;
   resolve: Settle;
 }
 
@@ -69,7 +71,7 @@ function finish(job: Job, value: any) {
  * rest wait their turn (their timeout starts when they start, not when they were queued).
  */
 const MAX_PAGES = 3;
-const waiting: Array<{ run: () => void; drop: () => void; keep?: boolean }> = [];
+const waiting: Array<{ run: () => void; drop: () => void; keep?: boolean; tag?: string }> = [];
 let running = 0;
 function startNext() {
   while (running < MAX_PAGES && waiting.length) { running++; waiting.shift()!.run(); }
@@ -90,6 +92,7 @@ export function runWebJob<T>(opts: Omit<Job, 'id' | 'resolve'>): { promise: Prom
       // Never started: resolve without touching the running count.
       drop: () => resolve(opts.onTimeout()),
       keep: opts.keep,
+      tag: opts.tag,
     });
     startNext();
   });
@@ -111,6 +114,14 @@ export function cancelAllWebJobs(all = false) {
     if (all || !waiting[i].keep) waiting.splice(i, 1)[0].drop();
   }
   for (const job of [...useJobs.getState().jobs]) if (all || !job.keep) finish(job, job.onTimeout());
+}
+
+/** Cancel the jobs (running and queued) that belong to one server search. */
+export function cancelWebJobsByTag(tag: string) {
+  for (let i = waiting.length - 1; i >= 0; i--) {
+    if (waiting[i].tag === tag) waiting.splice(i, 1)[0].drop();
+  }
+  for (const job of [...useJobs.getState().jobs]) if (job.tag === tag) finish(job, job.onTimeout());
 }
 
 /** Rendition playlists of a master (alone they are silent or subtitle-only), never a mirror. */
@@ -167,10 +178,29 @@ const SNIFF_JS = `
       }
     });
   } catch (e) {}
+  // A stream is captured when it is REQUESTED, before anyone knows it works. A page that asks its
+  // servers one after another (403, 500, then one that plays) would hand over the first, dead one.
+  // Tell the app when a captured URL's own response failed so it can drop it and keep listening.
+  function bad(u, status) {
+    try { window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'FX_STREAM_BAD', url: u, status: status })); } catch (e) {}
+  }
   var f = window.fetch;
-  if (f) window.fetch = function(i) { try { var fu = typeof i === 'string' ? i : (i && i.url); if (cfHeld(fu)) return Promise.reject(new TypeError('blocked')); check(fu); } catch (e) {} return f.apply(this, arguments); };
+  if (f) window.fetch = function(i) {
+    var fu; try { fu = typeof i === 'string' ? i : (i && i.url); if (cfHeld(fu)) return Promise.reject(new TypeError('blocked')); check(fu); } catch (e) {}
+    var pr = f.apply(this, arguments);
+    try { pr.then(function(r) { if (r && r.status >= 400 && fu) bad(fu, r.status); }, function() {}); } catch (e) {}
+    return pr;
+  };
   var o = XMLHttpRequest.prototype.open;
-  XMLHttpRequest.prototype.open = function(m, u) { try { if (cfHeld(u)) return o.call(this, m, CF_BLOCKED); check(u); } catch (e) {} return o.apply(this, arguments); };
+  XMLHttpRequest.prototype.open = function(m, u) {
+    try {
+      if (cfHeld(u)) return o.call(this, m, CF_BLOCKED);
+      check(u);
+      var xhr = this;
+      xhr.addEventListener('loadend', function() { try { if (xhr.status >= 400) bad(u, xhr.status); } catch (e) {} });
+    } catch (e) {}
+    return o.apply(this, arguments);
+  };
   window.alert = function() {}; window.confirm = function() { return true; }; window.open = function() { return null; };
   var seenRes = {};
   setInterval(function() {
@@ -179,6 +209,7 @@ const SNIFF_JS = `
       // listed in the page's resource timing.
       performance.getEntriesByType('resource').forEach(function(e) {
         if (!seenRes[e.name]) { seenRes[e.name] = 1; check(e.name); }
+        if (e.responseStatus >= 400 && !seenRes['bad:' + e.name]) { seenRes['bad:' + e.name] = 1; bad(e.name, e.responseStatus); }
       });
     } catch (e) {}
     try {
@@ -202,12 +233,12 @@ true;
  * short quiet window (providers often load a teaser first), or with whatever was captured by the
  * deadline. Never rejects; an empty list means nothing was found.
  */
-export function sniffEmbed(uri: string, timeoutMs = 12000): Promise<string[]> {
-  return sniffEmbedJob(uri, timeoutMs).promise;
+export function sniffEmbed(uri: string, timeoutMs = 12000, tag?: string): Promise<string[]> {
+  return sniffEmbedJob(uri, timeoutMs, false, tag).promise;
 }
 
 /** As sniffEmbed, but can be cancelled (resolving at once with what was captured) and can be kept alive for a download. */
-export function sniffEmbedJob(uri: string, timeoutMs = 12000, keep = false): { promise: Promise<string[]>; cancel: () => void } {
+export function sniffEmbedJob(uri: string, timeoutMs = 12000, keep = false, tag?: string): { promise: Promise<string[]>; cancel: () => void } {
   const found: string[] = [];
   // CineFlix tries its sources one after the other, so it gets longer than the rest, and a link is
   // taken only once it has passed the checks in api/cineflixCheck.ts.
@@ -223,15 +254,25 @@ export function sniffEmbedJob(uri: string, timeoutMs = 12000, keep = false): { p
     earlyScript: SNIFF_JS,
     timeoutMs,
     keep,
+    tag,
     framed,
     onTimeout: () => found.slice(),
     onMessage: (data) => {
+      if (data?.type === 'FX_STREAM_BAD' && data.url) {
+        // That capture answered HTTP 4xx/5xx: not a mirror. Keep listening for the page's next one.
+        const i = found.indexOf(data.url);
+        if (i >= 0) {
+          found.splice(i, 1);
+          console.info(`[Sniffer] dropped capture that answered HTTP ${data.status}: ${String(data.url).slice(0, 90)}`);
+        }
+        return undefined;
+      }
       if (data?.type !== 'FX_STREAM' || !data.url || found.includes(data.url)) return undefined;
       const take = (u: string) => {
         if (found.includes(u)) return;
         found.push(u);
         if (quiet) clearTimeout(quiet);
-        quiet = setTimeout(() => job.finishNow(found.slice()), 900);
+        quiet = setTimeout(() => { if (found.length > 0) job.finishNow(found.slice()); }, 900);
       };
       if (!cineflix) { take(data.url); return undefined; }
       // Only master playlists of the relay are candidates; each is checked once.
@@ -251,8 +292,8 @@ export function sniffEmbedJob(uri: string, timeoutMs = 12000, keep = false): { p
  * Run a bridge script inside a real page and resolve with the first message `pick` accepts.
  * Resolves with `fallback` on timeout. Never rejects.
  */
-export function runPageScript<T>(uri: string, script: string, pick: (data: any) => T | undefined, fallback: T, timeoutMs = 15000): Promise<T> {
-  return runWebJob<T>({ uri, script, timeoutMs, onTimeout: () => fallback, onMessage: pick }).promise;
+export function runPageScript<T>(uri: string, script: string, pick: (data: any) => T | undefined, fallback: T, timeoutMs = 15000, tag?: string): Promise<T> {
+  return runWebJob<T>({ uri, script, timeoutMs, tag, onTimeout: () => fallback, onMessage: pick }).promise;
 }
 
 const MOBILE_UA =
@@ -296,15 +337,11 @@ export function HiddenWebJobsHost() {
             userAgent={MOBILE_UA}
             javaScriptEnabled
             domStorageEnabled
-            mediaPlaybackRequiresUserAction={false}
-            allowsInlineMediaPlayback
-            allowsFullscreenVideo={false}
+            {...SILENT_WEBVIEW_PROPS}
             originWhitelist={['*']}
             mixedContentMode="always"
             injectedJavaScriptBeforeContentLoaded={MUTE_MEDIA_JS + (job.earlyScript || '')}
-            injectedJavaScriptBeforeContentLoadedForMainFrameOnly={false}
             injectedJavaScript={job.script || 'true;'}
-            injectedJavaScriptForMainFrameOnly={false}
             onShouldStartLoadWithRequest={(req) => {
               const u = req.url;
               // Some players (VidRift) jump to the next episode by themselves, which would make the

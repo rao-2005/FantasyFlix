@@ -95,6 +95,60 @@ export const MUTE_MEDIA_JS = `
       window.Audio = PatchedAudio;
     }
   } catch (_) {}
+  // Mute on the very first moment an element exists, not on the next 250 ms sweep. An element
+  // with the autoplay attribute starts by itself and never calls play(), so until the sweep it
+  // was audible, and the browser asked the system for audio focus (pausing the user's music).
+  try {
+    var muteEl = function(el) {
+      try { el.muted = true; el.defaultMuted = true; el.volume = 0; el.autoplay = false; } catch (_) {}
+    };
+    ['loadstart', 'loadedmetadata', 'canplay', 'playing', 'volumechange'].forEach(function(ev) {
+      document.addEventListener(ev, function(e) { if (e.target && e.target.tagName) muteEl(e.target); }, true);
+    });
+    new MutationObserver(function(muts) {
+      for (var i = 0; i < muts.length; i++) {
+        var added = muts[i].addedNodes;
+        for (var j = 0; j < added.length; j++) {
+          var n = added[j];
+          if (!n || n.nodeType !== 1) continue;
+          if (n.tagName === 'VIDEO' || n.tagName === 'AUDIO') muteEl(n);
+          else if (n.querySelectorAll) { var l = n.querySelectorAll('video,audio'); for (var k = 0; k < l.length; k++) muteEl(l[k]); }
+        }
+      }
+    }).observe(document, { childList: true, subtree: true });
+  } catch (_) {}
+  // Media session: a hidden page must never appear on the lock screen / Now Playing, nor take the
+  // media keys. The page gets a stand-in that accepts everything and does nothing.
+  try {
+    var fakeSession = {
+      metadata: null, playbackState: 'none',
+      setActionHandler: function() {}, setPositionState: function() {},
+      setCameraActive: function() {}, setMicrophoneActive: function() {},
+    };
+    Object.defineProperty(Navigator.prototype, 'mediaSession', { get: function() { return fakeSession; }, configurable: true });
+  } catch (_) {}
+  // Speech and the Audio Output API are other ways to make sound that no media element reports.
+  try { if (window.speechSynthesis) window.speechSynthesis.speak = function() {}; } catch (_) {}
 })();
 true;
 `;
+
+
+/**
+ * WebView props for every hidden page (race jobs, the player's sniffers, the Viduki bridge).
+ *
+ * `mediaPlaybackRequiresUserAction` is the engine-level guard: the browser refuses to start any
+ * UNMUTED playback without a user gesture, so nothing can sound (or take Android audio focus /
+ * activate the iOS audio session) in the gap before MUTE_MEDIA_JS has run. Muted video autoplay is
+ * still allowed, which is all stream capture needs. AirPlay and picture-in-picture are off so the
+ * page cannot hand itself to another output either.
+ */
+export const SILENT_WEBVIEW_PROPS = {
+  mediaPlaybackRequiresUserAction: true,
+  allowsInlineMediaPlayback: true,
+  allowsFullscreenVideo: false,
+  allowsAirPlayForMediaPlayback: false,
+  allowsPictureInPictureMediaPlayback: false,
+  injectedJavaScriptBeforeContentLoadedForMainFrameOnly: false,
+  injectedJavaScriptForMainFrameOnly: false,
+} as const;
