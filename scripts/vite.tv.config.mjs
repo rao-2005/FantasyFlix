@@ -318,24 +318,8 @@ const OVERRIDES = [
     from: 'const RESUME_SOLO_MS = 15000;',
     to: 'const RESUME_SOLO_MS = 0; // TV build override: no solo head start (FantasyFlix-tv scripts/vite.tv.config.mjs)',
   },
-  {
-    // Playback failover. Desktop only fails over while the search is still in "auto" mode, and the
-    // player flips that mode off the moment a frame plays or the viewer picks a server by hand.
-    // After that a dead stream left the viewer on the error with the remote having to find the
-    // server menu. On TV a dead stream always falls back: re-arm auto mode, queue every server
-    // that has no status yet, and let advanceFailover() take a cached result or extract the rest.
-    file: /src[\\/]pages[\\/]Player\.tsx$/,
-    from: '    if (!isAutoFailoverRef.current) return;        // user chose this server: stay on it',
-    to: [
-      '    if (!isAutoFailoverRef.current) {   // TV build override: never strand the viewer on a dead server',
-      '      isAutoFailoverRef.current = true;',
-      '      userManuallySelectedRef.current = false;',
-      '      providers.forEach(p => {',
-      "        if (p.enabled && p.id !== 'vidking' && !serverStatusRef.current[p.id]) setStatus(p.id, 'queued');",
-      '      });',
-      '    }',
-    ].join('\n'),
-  },
+  // (Removed: desktop be0ce2b made a dead hand-picked server search the others itself, which is what the
+  // old "Playback failover" override here did for the TV.)
   {
     // "No server has this ..." screen. On a TV (540 CSS px tall) the server list is taller than the
     // screen: centred, its heading was cut off for good and "Check all servers" / "Back" sat behind the
@@ -357,12 +341,6 @@ const OVERRIDES = [
                 backgroundColor: '#000',
                 padding: '12px 24px 24px',
                 overflowY: 'auto',`,
-  },
-  {
-    // handleAllMirrorsFailed now reads `providers`; without it in the deps it would use a stale list.
-    file: /src[\\/]pages[\\/]Player\.tsx$/,
-    from: '  }, [tryNextProvider, setStatus]);',
-    to: '  }, [tryNextProvider, setStatus, providers]);',
   },
 ];
 

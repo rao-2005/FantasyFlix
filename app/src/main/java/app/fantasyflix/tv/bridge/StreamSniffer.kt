@@ -46,6 +46,7 @@ class StreamSniffer(
     private val main = Handler(Looper.getMainLooper())
     private val streams = ArrayList<String>()
     private val subs = ArrayList<String>()
+    private val deadStreams: MutableSet<String> = java.util.Collections.synchronizedSet(HashSet())
     @Volatile private var finished = false
     private var webView: WebView? = null
     private var clickRunnable: Runnable? = null
@@ -67,7 +68,8 @@ class StreamSniffer(
         wv.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
-            mediaPlaybackRequiresUserGesture = false
+            // Hidden page: never allowed to start audible playback. Muted autoplay (what MUTE_JS forces) still works.
+            mediaPlaybackRequiresUserGesture = true
             javaScriptCanOpenWindowsAutomatically = false
             setSupportMultipleWindows(false)
             mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
@@ -86,6 +88,15 @@ class StreamSniffer(
             wv, FrameLayout.LayoutParams(1280, 720)
         )
         wv.visibility = View.VISIBLE
+        // Never takes D-pad focus, never exposed to accessibility / screen readers.
+        wv.isFocusable = false
+        wv.isFocusableInTouchMode = false
+        wv.isClickable = false
+        wv.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        // Silence: the script must run before ANY page script, so register it as a document-start script.
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            runCatching { androidx.webkit.WebViewCompat.addDocumentStartJavaScript(wv, MUTE_JS, setOf("*")) }
+        }
 
         wv.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(
@@ -121,7 +132,13 @@ class StreamSniffer(
                 if (!isCineflix) main.postDelayed({ giveUp() }, RUN_MS)   // CineFlix has its own, longer limit
             }
 
+            // Fallback for WebViews without DOCUMENT_START_SCRIPT: as early as a page lets us.
+            override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                view.evaluateJavascript(MUTE_JS, null)
+            }
+
             override fun onPageFinished(view: WebView, url: String) {
+                view.evaluateJavascript(MUTE_JS, null)
                 view.evaluateJavascript(SPOOF_JS, null)
             }
 
@@ -135,6 +152,18 @@ class StreamSniffer(
             override fun onReceivedHttpError(
                 view: WebView, request: WebResourceRequest, errorResponse: WebResourceResponse
             ) {
+                // A stream is captured when REQUESTED, before anyone knows it works (VidFast asks its servers
+                // one after another: 403, 500, ... then one that plays). Drop a capture whose own response
+                // failed so the sniffer keeps listening for the page's next server. Only requests the
+                // WebView itself makes are visible here; a URL the page merely holds in a variable is not.
+                if (errorResponse.statusCode >= 400 && !finished) {
+                    val failed = request.url.toString()
+                    val removed = synchronized(streams) { streams.remove(failed) }
+                    if (removed) {
+                        deadStreams.add(failed)
+                        android.util.Log.i("StreamSniffer", "Dropped capture that answered HTTP ${errorResponse.statusCode}: ${failed.take(100)}")
+                    }
+                }
                 if (request.isForMainFrame && (errorResponse.statusCode == 404 || errorResponse.statusCode == 410) &&
                     synchronized(streams) { streams.isEmpty() }
                 ) main.post { finish(false) }
@@ -234,12 +263,16 @@ class StreamSniffer(
         if (!(isM3U8 || isDirectMp4)) return
         val isNew = synchronized(streams) { if (streams.contains(u)) false else { streams.add(u); true } }
         if (!isNew) return
+        if (deadStreams.contains(u)) { synchronized(streams) { streams.remove(u) }; return }
 
         registerHosts(u)
         // Wait for additional mirror/quality manifests, then resolve. A master playlist already lists
         // its variants, so what follows it is mostly its own children: wait half as long (as desktop).
         val settleMs = if (u.contains("master.m3u8", ignoreCase = true)) 600L else 1200L
-        main.postDelayed({ if (!finished) finish(true) }, settleMs)
+        main.postDelayed({
+            // Every capture so far failed: keep listening (the next capture arms a new timer).
+            if (!finished && synchronized(streams) { streams.isNotEmpty() }) finish(true)
+        }, settleMs)
     }
 
     private fun registerHosts(u: String) {
@@ -265,11 +298,11 @@ class StreamSniffer(
             var added = false
             for (i in 0 until arr.length()) {
                 val u = arr.optString(i)
-                if (u.isEmpty()) continue
+                if (u.isEmpty() || deadStreams.contains(u)) continue
                 val isNew = synchronized(streams) { if (streams.contains(u)) false else { streams.add(u); true } }
                 if (isNew) { registerHosts(u); added = true }
             }
-            if (added || streams.isNotEmpty()) finish(true)
+            if (added || synchronized(streams) { streams.isNotEmpty() }) finish(true)
         } catch (_: Exception) { /* ignore malformed probe output */ }
     }
 
@@ -325,6 +358,36 @@ class StreamSniffer(
         /** CineFlix works through its sources one after the other, so it gets longer (desktop: 27 s). */
         private const val CINEFLIX_MAX_MS = 27_000L
         private const val CINEFLIX_RELAY = "https://cineflix.click/sp/hls/"
+
+        /** Forces every media element and audio path of a hidden page silent; nobody should hear or see these. */
+        private const val MUTE_JS = """
+            (function(){try{
+              if(window.__flixMuted)return;window.__flixMuted=true;
+              var M=HTMLMediaElement.prototype;
+              var dM=Object.getOwnPropertyDescriptor(M,'muted'),dV=Object.getOwnPropertyDescriptor(M,'volume');
+              var setM=dM&&dM.set,setV=dV&&dV.set;
+              function hush(e){try{setM&&setM.call(e,true);setV&&setV.call(e,0);}catch(x){}}
+              if(dM)Object.defineProperty(M,'muted',{get:function(){return true},set:function(){hush(this)},configurable:true});
+              if(dV)Object.defineProperty(M,'volume',{get:function(){return 0},set:function(){hush(this)},configurable:true});
+              var play=M.play;
+              M.play=function(){hush(this);return play.apply(this,arguments)};
+              try{Object.defineProperty(M,'defaultMuted',{get:function(){return true},set:function(){},configurable:true})}catch(e){}
+              ['loadstart','loadedmetadata','canplay','playing','volumechange'].forEach(function(t){
+                document.addEventListener(t,function(ev){if(ev.target&&ev.target.tagName)hush(ev.target)},true)});
+              // Web Audio: nothing may reach the speakers.
+              var C=window.AudioContext||window.webkitAudioContext;
+              if(window.AudioNode&&AudioNode.prototype.connect){
+                var con=AudioNode.prototype.connect;
+                AudioNode.prototype.connect=function(t){
+                  if(window.AudioDestinationNode&&t instanceof AudioDestinationNode)return t;
+                  return con.apply(this,arguments)};
+              }
+              try{window.speechSynthesis.speak=function(){};}catch(e){}
+              // No media session: no Now Playing card, no transport-control capture.
+              var ms={metadata:null,playbackState:'none',setActionHandler:function(){},setPositionState:function(){},setCameraActive:function(){},setMicrophoneActive:function(){}};
+              try{Object.defineProperty(navigator,'mediaSession',{get:function(){return ms},configurable:true})}catch(e){}
+            }catch(e){}})();
+        """
 
         private const val SPOOF_JS = """
             (function(){try{

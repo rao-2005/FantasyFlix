@@ -271,6 +271,7 @@ class ExtractBridge(
             ) { res -> emit(q.cb, res) }
             holder[0] = sn
             activeSniffers.add(sn)
+            android.util.Log.d("ExtractBridge", "sniffers active=${activeSniffers.size} queued=${sniffQueue.size}")
             // A sniffer that cannot even build its WebView must not keep its slot: with only
             // MAX_CONCURRENT_SNIFFERS of them, a leaked slot stops every later sniff in the session.
             val startError = runCatching { sn.start() }.exceptionOrNull()
@@ -343,6 +344,7 @@ class ExtractBridge(
         activity.runOnUiThread {
             dropQueued { it.runId == runId }
             activeSniffers.filter { it.runId == runId }.forEach { it.cancel() }   // copy: cancel() edits the list
+            android.util.Log.d("ExtractBridge", "cancelRun $runId -> sniffers active=${activeSniffers.size} queued=${sniffQueue.size}")
         }
     }
 
@@ -554,14 +556,13 @@ class ExtractBridge(
 
     companion object {
         /**
-         * Hidden sniffer WebViews allowed at once; more queue. Was 2: with ~8 servers falling back to
-         * a sniff, the later ones sat in the queue (up to [SNIFF_QUEUE_TIMEOUT_MS]) and looked like
-         * servers checked one after another. 6 lets the whole race start together.
+         * Hidden sniffer WebViews allowed at once (3); more queue by priority. Each one is a full web
+         * player that must stay silent and invisible, so more would only starve the player on screen.
          */
-        private const val MAX_CONCURRENT_SNIFFERS = 6
+        private const val MAX_CONCURRENT_SNIFFERS = 3
 
         /** The same for boxes with about 2 GB of RAM or less. */
-        private const val MAX_SNIFFERS_LOW_RAM = 4
+        private const val MAX_SNIFFERS_LOW_RAM = 3
 
         /** How long a sniff may wait for a slot before it is answered with "nothing found". */
         private const val SNIFF_QUEUE_TIMEOUT_MS = 25_000L
