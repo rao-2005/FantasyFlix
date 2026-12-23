@@ -342,6 +342,14 @@ const OVERRIDES = [
                 padding: '12px 24px 24px',
                 overflowY: 'auto',`,
   },
+  {
+    // Title-page server search + next-episode prep are gated to desktop upstream (PROJECTOR_UI is false on TV
+    // because of the visual player redesign). The TV shim provides stream.extractStream/probe/cancelRun with
+    // runId + priority, so the search itself runs on TV too.
+    file: /src[\\/]utils[\\/]streamPrefetch\.ts$/,
+    from: '  return PROJECTOR_UI && !!(window as any).electronAPI?.stream?.extractStream;',
+    to: '  return !!(window as any).electronAPI?.stream?.extractStream;   // TV build override: search on TV too',
+  },
 ];
 
 function tvOverrides() {
