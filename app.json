@@ -2,7 +2,7 @@
   "expo": {
     "name": "FantasyFlix",
     "slug": "MovieRecommendation",
-    "version": "1.3.3",
+    "version": "1.3.4",
     "orientation": "default",
     "icon": "./assets/images/icon.png",
     "scheme": "movierecommendation",
@@ -18,7 +18,7 @@
         "NSSupportsLiveActivitiesFrequentUpdates": true,
         "UIBackgroundModes": ["fetch", "audio"]
       },
-      "buildNumber": "1.3.3",
+      "buildNumber": "1.3.4",
       "runtimeVersion": "1.1.0"
     },
     "android": {
@@ -38,7 +38,7 @@
         "com.samsung.android.multistar.keep_process_alive": "true",
         "google_analytics_automatic_screen_reporting_enabled": "false"
       },
-      "versionCode": 133,
+      "versionCode": 134,
       "permissions": [
         "android.permission.REQUEST_INSTALL_PACKAGES"
       ]
